@@ -30,8 +30,8 @@ $backupRoot = Join-Path $rimworldRoot ".rimturbo-workshop-dev-backup"
 $backupItemsDir = Join-Path $backupRoot "items"
 $markerPath = Join-Path $backupRoot "modroot.txt"
 
-# Ensure CWD is never inside a subdirectory being moved (e.g. scripts\)
-Set-Location -LiteralPath $ModRoot
+# Ensure PowerShell's own CWD is completely outside $ModRoot so no subfolder handles are held
+Set-Location -LiteralPath $rimworldRoot
 
 function Write-Step([string]$msg) {
     Write-Host "[RimTurbo Workshop] $msg" -ForegroundColor Cyan
@@ -52,7 +52,7 @@ function Restore-DevWorkspace {
         Write-Host "[RimTurbo Workshop] Backup directory not found at '$backupItemsDir' — workspace is already in dev mode." -ForegroundColor Yellow
         return
     }
-    Set-Location -LiteralPath $ModRoot
+    Set-Location -LiteralPath $rimworldRoot
     Write-Step "Restoring development files (.git, Source, Benchmarks, docs, scripts, Workshop) into '$ModRoot'..."
     $entries = Get-ChildItem -LiteralPath $backupItemsDir -Force
     foreach ($entry in $entries) {
@@ -249,11 +249,27 @@ function Enter-WorkshopStaging {
     New-Item -ItemType Directory -Path $backupItemsDir -Force | Out-Null
     Set-Content -LiteralPath $markerPath -Value $ModRoot -Encoding UTF8
 
-    $allTopEntries = Get-ChildItem -LiteralPath $ModRoot -Force
-    foreach ($entry in $allTopEntries) {
-        if ($releaseWhitelist -notcontains $entry.Name) {
-            Move-Item -LiteralPath $entry.FullName -Destination (Join-Path $backupItemsDir $entry.Name) -Force
+    $movedNames = New-Object System.Collections.Generic.List[string]
+    try {
+        $allTopEntries = Get-ChildItem -LiteralPath $ModRoot -Force
+        foreach ($entry in $allTopEntries) {
+            if ($releaseWhitelist -notcontains $entry.Name) {
+                Move-Item -LiteralPath $entry.FullName -Destination (Join-Path $backupItemsDir $entry.Name) -Force
+                $movedNames.Add($entry.Name)
+            }
         }
+    }
+    catch {
+        Write-Host "[RimTurbo Workshop] File lock detected while moving dev folders — rolling back staging transaction..." -ForegroundColor Red
+        foreach ($name in $movedNames) {
+            $backedUp = Join-Path $backupItemsDir $name
+            $origDest = Join-Path $ModRoot $name
+            if ((Test-Path -LiteralPath $backedUp) -and -not (Test-Path -LiteralPath $origDest)) {
+                Move-Item -LiteralPath $backedUp -Destination $origDest -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Remove-Item -LiteralPath $backupRoot -Recurse -Force -ErrorAction SilentlyContinue
+        throw "Could not move all dev folders out of '$ModRoot' because another terminal, IDE, or process has an open handle inside one of them (make sure your terminal's cd is NOT inside Mods\RimTurbo\scripts or Mods\RimTurbo\Source). Original error: $($_.Exception.Message)"
     }
 
     # Drop a 1-click Restore-Dev.cmd inside the backup folder as an extra safety net
