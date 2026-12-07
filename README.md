@@ -170,7 +170,7 @@ powershell -ExecutionPolicy Bypass -File scripts\Prepare-Workshop.ps1 -Interacti
 ```
 *(или дважды кликните `scripts\Interactive-Workshop-Upload.cmd`)*
 
-Скрипт проверит все 12 требований Steam Workshop, соберёт чистый релизный архив `Dist\RimTurbo-v1.0.0.zip`, временно вынесет `.git` и dev-папки из `Mods\RimTurbo` на время нажатия кнопки **«Опубликовать в Мастерской Steam»** в игре, а затем мгновенно вернёт весь рабочий репозиторий на место, сохранив выданный Steam идентификатор `About\PublishedFileId.txt`.
+Скрипт проверит все 12 требований Steam Workshop, соберёт чистый релизный архив `Dist\RimTurbo-v1.0.0.zip`, временно вынесет `.git` и dev-папки из `Mods\RimTurbo` на время нажатия кнопки **«Расширенные настройки... → Загрузить в Мастерскую Steam»** в игре, а затем мгновенно вернёт весь рабочий репозиторий на место, сохранив выданный Steam идентификатор `About\PublishedFileId.txt`.
 
 Подробная пошаговая инструкция с готовыми BBCode-описаниями — в [**`docs/STEAM_WORKSHOP.md`**](docs/STEAM_WORKSHOP.md).
 

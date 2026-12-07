@@ -12,6 +12,7 @@ Benchmarks/Results_1.6/
 Dist/
 Release/
 .workshop-backup/
+.rimturbo-workshop-dev-backup/
 
 # IDE & OS artifacts
 .vs/

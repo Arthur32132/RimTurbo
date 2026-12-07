@@ -5,33 +5,226 @@ param(
     [switch]$StageForUpload,
     [switch]$RestoreDev,
     [switch]$InteractiveUpload,
+    [switch]$PauseAfterRestore,
     [string]$ModRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
 
-# Resolve ModRoot safely whether invoked from Mods\RimTurbo\scripts or from .rimturbo-workshop-dev-backup\scripts
+function Read-TextTrimmed([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) {
+        return ""
+    }
+    return [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8).Trim()
+}
+
+# Resolve ModRoot safely whether invoked from Mods\RimTurbo\scripts, %TEMP%, or .rimturbo-workshop-dev-backup\items\scripts
 if ([string]::IsNullOrWhiteSpace($ModRoot)) {
     $parentDir = Split-Path -Path $PSScriptRoot -Parent
     if ((Split-Path -Path $parentDir -Leaf) -eq "items") {
         $backupRootCandidate = Split-Path -Path $parentDir -Parent
         $markerFile = Join-Path $backupRootCandidate "modroot.txt"
-        if (Test-Path -LiteralPath $markerFile) {
-            $ModRoot = (Get-Content -LiteralPath $markerFile -Raw).Trim()
+        $fromMarker = Read-TextTrimmed $markerFile
+        if (-not [string]::IsNullOrWhiteSpace($fromMarker)) {
+            $ModRoot = $fromMarker
         }
     }
     if ([string]::IsNullOrWhiteSpace($ModRoot)) {
         $ModRoot = $parentDir
     }
 }
-$ModRoot = [System.IO.Path]::GetFullPath($ModRoot)
-$rimworldRoot = [System.IO.Path]::GetFullPath((Join-Path $ModRoot "..\.."))
-$backupRoot = Join-Path $rimworldRoot ".rimturbo-workshop-dev-backup"
+$ModRoot = [System.IO.Path]::GetFullPath($ModRoot.TrimEnd('\', '/'))
+
+# Place .rimturbo-workshop-dev-backup in <RimWorld>\ when inside <RimWorld>\Mods\RimTurbo
+# (so RimWorld's ModLister never scans Mods\.rimturbo-workshop-dev-backup as a mod),
+# or directly alongside $ModRoot when cloned into an external directory.
+$modParent = Split-Path -Path $ModRoot -Parent
+if ([string]::IsNullOrWhiteSpace($modParent)) {
+    throw "ModRoot '$ModRoot' cannot be a drive root."
+}
+$isInsideModsFolder = ((Split-Path -Path $modParent -Leaf) -ieq "Mods")
+$safeWorkingDir = if ($isInsideModsFolder -and -not [string]::IsNullOrWhiteSpace((Split-Path -Path $modParent -Parent))) {
+    [System.IO.Path]::GetFullPath((Split-Path -Path $modParent -Parent))
+} else {
+    [System.IO.Path]::GetFullPath($modParent)
+}
+$backupRoot = Join-Path $safeWorkingDir ".rimturbo-workshop-dev-backup"
 $backupItemsDir = Join-Path $backupRoot "items"
 $markerPath = Join-Path $backupRoot "modroot.txt"
 
-# Ensure PowerShell's own CWD is completely outside $ModRoot so no subfolder handles are held
-Set-Location -LiteralPath $rimworldRoot
+# Ensure BOTH PowerShell's $PWD and the Win32 process CurrentDirectory handle are outside $ModRoot and $backupRoot
+Set-Location -LiteralPath $env:TEMP
+[System.IO.Directory]::SetCurrentDirectory($env:TEMP)
+
+if (-not ("RimTurboStagingGuard" -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+public static class RimTurboStagingGuard
+{
+    public delegate bool ConsoleCtrlDelegate(uint ctrlType);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetConsoleCtrlHandler(ConsoleCtrlDelegate handlerRoutine, bool add);
+
+    private static readonly object Sync = new object();
+
+    private static bool IsReplaceableName(string name)
+    {
+        return string.Equals(name, "Thumbs.db", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "Desktop.ini", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, ".DS_Store", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "Dist", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static ConsoleCtrlDelegate _handler;
+    private static string _modRoot;
+    private static string _backupRoot;
+    private static string _backupItemsDir;
+    private static bool _armed;
+
+    public static void Arm(string modRoot, string backupRoot, string backupItemsDir)
+    {
+        lock (Sync)
+        {
+            _modRoot = modRoot;
+            _backupRoot = backupRoot;
+            _backupItemsDir = backupItemsDir;
+            _armed = true;
+            if (_handler == null)
+            {
+                _handler = new ConsoleCtrlDelegate(OnConsoleCtrl);
+                SetConsoleCtrlHandler(_handler, true);
+                AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+            }
+        }
+    }
+
+    public static int Restore(string modRoot, string backupRoot, string backupItemsDir, out string errorMessage)
+    {
+        lock (Sync)
+        {
+            _armed = false;
+            return PerformRestoreCore(modRoot, backupRoot, backupItemsDir, out errorMessage);
+        }
+    }
+
+    private static void OnProcessExit(object sender, EventArgs e)
+    {
+        lock (Sync)
+        {
+            if (_armed)
+            {
+                _armed = false;
+                string ignored;
+                PerformRestoreCore(_modRoot, _backupRoot, _backupItemsDir, out ignored);
+            }
+        }
+    }
+
+    private static bool OnConsoleCtrl(uint ctrlType)
+    {
+        lock (Sync)
+        {
+            if (_armed)
+            {
+                _armed = false;
+                string ignored;
+                PerformRestoreCore(_modRoot, _backupRoot, _backupItemsDir, out ignored);
+            }
+        }
+        return false;
+    }
+
+    private static int PerformRestoreCore(string modRoot, string backupRoot, string backupItemsDir, out string errorMessage)
+    {
+        errorMessage = null;
+        int movedCount = 0;
+        List<string> errors = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(backupItemsDir) && Directory.Exists(backupItemsDir))
+        {
+            Directory.CreateDirectory(modRoot);
+            FileSystemInfo[] entries = new DirectoryInfo(backupItemsDir).GetFileSystemInfos();
+            foreach (FileSystemInfo entry in entries)
+            {
+                string dest = Path.Combine(modRoot, entry.Name);
+                try
+                {
+                    if (Directory.Exists(dest) || File.Exists(dest))
+                    {
+                        if (IsReplaceableName(entry.Name))
+                        {
+                            if (Directory.Exists(dest)) Directory.Delete(dest, true);
+                            else File.Delete(dest);
+                        }
+                        else
+                        {
+                            errors.Add("Target already exists: " + dest);
+                            continue;
+                        }
+                    }
+
+                    if (entry is DirectoryInfo)
+                    {
+                        Directory.Move(entry.FullName, dest);
+                    }
+                    else
+                    {
+                        File.Move(entry.FullName, dest);
+                    }
+                    movedCount++;
+                }
+                catch (Exception ex)
+                {
+                    errors.Add(entry.Name + ": " + ex.Message);
+                }
+            }
+
+            if (errors.Count == 0)
+            {
+                try { Directory.Delete(backupItemsDir, true); } catch { }
+            }
+        }
+
+        if (errors.Count == 0 && !string.IsNullOrWhiteSpace(backupRoot) && Directory.Exists(backupRoot))
+        {
+            foreach (string auxFile in new[] { "modroot.txt", "Restore-Dev.cmd" })
+            {
+                string p = Path.Combine(backupRoot, auxFile);
+                try { if (File.Exists(p)) File.Delete(p); } catch { }
+            }
+
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                try
+                {
+                    if (Directory.Exists(backupRoot))
+                    {
+                        Directory.Delete(backupRoot, true);
+                    }
+                    break;
+                }
+                catch
+                {
+                    Thread.Sleep(40);
+                }
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            errorMessage = string.Join("; ", errors);
+        }
+        return movedCount;
+    }
+}
+"@
+}
 
 function Write-Step([string]$msg) {
     Write-Host "[RimTurbo Workshop] $msg" -ForegroundColor Cyan
@@ -47,49 +240,95 @@ function Assert-Condition([bool]$cond, [string]$failMsg) {
     }
 }
 
-function Restore-DevWorkspace {
+function Test-HasBackedUpItems {
     if (-not (Test-Path -LiteralPath $backupItemsDir)) {
-        Write-Host "[RimTurbo Workshop] Backup directory not found at '$backupItemsDir' — workspace is already in dev mode." -ForegroundColor Yellow
+        return $false
+    }
+    return (@(Get-ChildItem -LiteralPath $backupItemsDir -Force -ErrorAction SilentlyContinue).Count -gt 0)
+}
+
+function Restore-DevWorkspace {
+    Set-Location -LiteralPath $env:TEMP
+    [System.IO.Directory]::SetCurrentDirectory($env:TEMP)
+    $hadItems = Test-HasBackedUpItems
+    $hadBackupRoot = Test-Path -LiteralPath $backupRoot
+
+    if (-not $hadItems -and -not $hadBackupRoot) {
+        Write-Host "[RimTurbo Workshop] Backup directory not found at '$backupRoot' — workspace is already in dev mode." -ForegroundColor Yellow
         return
     }
-    Set-Location -LiteralPath $rimworldRoot
-    Write-Step "Restoring development files (.git, Source, Benchmarks, docs, scripts, Workshop) into '$ModRoot'..."
-    $entries = Get-ChildItem -LiteralPath $backupItemsDir -Force
-    foreach ($entry in $entries) {
-        $dest = Join-Path $ModRoot $entry.Name
-        if (Test-Path -LiteralPath $dest) {
-            throw "Cannot restore '$($entry.Name)' because '$dest' already exists in '$ModRoot'."
-        }
-        Move-Item -LiteralPath $entry.FullName -Destination $dest -Force
+
+    if ($hadItems) {
+        Write-Step "Restoring development files (.git, Source, Benchmarks, docs, scripts, Workshop) into '$ModRoot'..."
     }
-    Remove-Item -LiteralPath $backupRoot -Recurse -Force
+
+    $restoreErr = $null
+    $movedCount = [RimTurboStagingGuard]::Restore($ModRoot, $backupRoot, $backupItemsDir, [ref]$restoreErr)
+    if (-not [string]::IsNullOrWhiteSpace($restoreErr)) {
+        throw "Partial or failed workspace restore: $restoreErr"
+    }
+
     $pfidPath = Join-Path $ModRoot "About\PublishedFileId.txt"
     if (Test-Path -LiteralPath $pfidPath) {
-        $pfid = (Get-Content -LiteralPath $pfidPath -Raw).Trim()
-        Write-Pass "Development workspace restored! Preserved Steam PublishedFileId.txt ($pfid)."
+        $pfid = Read-TextTrimmed $pfidPath
+        Write-Pass "Development workspace restored ($movedCount items)! Preserved Steam PublishedFileId.txt ($pfid)."
+    } elseif ($hadItems) {
+        Write-Pass "Development workspace restored cleanly ($movedCount items)."
     } else {
-        Write-Pass "Development workspace restored cleanly."
+        Write-Pass "Cleaned up leftover empty staging directory '$backupRoot'."
     }
 }
 
 if ($RestoreDev) {
     Restore-DevWorkspace
+    if ($PauseAfterRestore -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+        Write-Host ""
+        [void](Read-Host "Нажмите [Enter], чтобы закрыть окно")
+    }
     exit 0
 }
 
-if (Test-Path -LiteralPath $backupRoot) {
-    throw "Workspace is ALREADY staged for Workshop upload (backup exists at '$backupRoot'). Run with -RestoreDev first before re-running."
+# Auto-clean empty shell $backupRoot if items were already restored (prevents permanent lockout if Explorer held a view handle)
+if ((Test-Path -LiteralPath $backupRoot) -and -not (Test-HasBackedUpItems)) {
+    $cleanupErr = $null
+    [void][RimTurboStagingGuard]::Restore($ModRoot, $backupRoot, $backupItemsDir, [ref]$cleanupErr)
+}
+
+if (Test-HasBackedUpItems) {
+    throw "Workspace is ALREADY staged for Workshop upload (active backup exists at '$backupRoot'). Run '$backupRoot\Restore-Dev.cmd' or invoke Prepare-Workshop.ps1 -RestoreDev first."
 }
 
 # 1. Optional Release Build
 $csprojPath = Join-Path $ModRoot "Source\RimTurbo\RimTurbo.csproj"
+$targetDllPath = Join-Path $ModRoot "1.7\Assemblies\RimTurbo.dll"
 if (-not $SkipBuild -and -not $ValidateOnly) {
     Assert-Condition (Test-Path -LiteralPath $csprojPath) "Missing project file: $csprojPath"
-    Write-Step "Building Release assembly via dotnet build..."
-    & dotnet build $csprojPath -c Release --nologo
-    Assert-Condition ($LASTEXITCODE -eq 0) "dotnet build failed with exit code $LASTEXITCODE"
-    Remove-Item -LiteralPath (Join-Path $ModRoot "1.7\Assemblies\RimTurbo.deps.json") -Force -ErrorAction SilentlyContinue
-    Write-Pass "Release build succeeded (1.7\Assemblies\RimTurbo.dll)."
+    $dllLocked = $false
+    if (Test-Path -LiteralPath $targetDllPath) {
+        try {
+            $fs = [System.IO.File]::Open($targetDllPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            $fs.Dispose()
+        }
+        catch {
+            $dllLocked = $true
+        }
+    }
+
+    if ($dllLocked) {
+        $dllWriteUtc = (Get-Item -LiteralPath $targetDllPath).LastWriteTimeUtc
+        $latestCs = Get-ChildItem -LiteralPath (Join-Path $ModRoot "Source") -Filter "*.cs" -Recurse -File | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if ($null -ne $latestCs -and $dllWriteUtc -lt $latestCs.LastWriteTimeUtc) {
+            throw "1.7\Assemblies\RimTurbo.dll is locked by running RimWorld.exe AND C# source '$($latestCs.Name)' was modified more recently than RimTurbo.dll. Close RimWorld first so the updated code can be compiled (or pass -SkipBuild)."
+        }
+        Write-Host "[RimTurbo Workshop] RimWorld.exe is running (RimTurbo.dll is open and up-to-date with all C# sources) — skipping rebuild and using existing Release DLL." -ForegroundColor Yellow
+    }
+    else {
+        Write-Step "Building Release assembly via dotnet build..."
+        & dotnet build $csprojPath -c Release --nologo
+        Assert-Condition ($LASTEXITCODE -eq 0) "dotnet build failed with exit code $LASTEXITCODE"
+        Remove-Item -LiteralPath (Join-Path $ModRoot "1.7\Assemblies\RimTurbo.deps.json") -Force -ErrorAction SilentlyContinue
+        Write-Pass "Release build succeeded (1.7\Assemblies\RimTurbo.dll)."
+    }
 }
 
 # 2. Comprehensive 12-Point Steam Workshop & RimWorld 1.7 Pre-Flight Validation
@@ -153,12 +392,12 @@ $ih = ([int]$iconBytes[20] -shl 24) -bor ([int]$iconBytes[21] -shl 16) -bor ([in
 Assert-Condition ($iw -eq $ih -and $iw -ge 32 -and $iw -le 256) "About\ModIcon.png must be square 32..256px (found ${iw}x${ih})"
 Write-Pass "Check 6/12: About\ModIcon.png valid square PNG (${iw}x${ih}, $([math]::Round($iconBytes.Length / 1KB, 1)) KB)."
 
-# Check 7: PublishedFileId.txt sanity (if present, must be positive uint64 > 0; must NOT be placeholder 0/empty)
+# Check 7: PublishedFileId.txt sanity (if present, must be positive uint64 > 0; handles empty 0-byte files safely)
 $pfidFile = Join-Path $ModRoot "About\PublishedFileId.txt"
 if (Test-Path -LiteralPath $pfidFile) {
-    $pfidRaw = (Get-Content -LiteralPath $pfidFile -Raw).Trim()
+    $pfidRaw = Read-TextTrimmed $pfidFile
     [uint64]$parsedPfid = 0
-    $okPfid = [uint64]::TryParse($pfidRaw, [ref]$parsedPfid) -and ($parsedPfid -gt 0)
+    $okPfid = (-not [string]::IsNullOrWhiteSpace($pfidRaw)) -and [uint64]::TryParse($pfidRaw, [ref]$parsedPfid) -and ($parsedPfid -gt 0)
     Assert-Condition $okPfid "About\PublishedFileId.txt contains invalid value '$pfidRaw'. Delete it before initial Workshop upload!"
     Write-Pass "Check 7/12: About\PublishedFileId.txt valid existing Workshop ID ($parsedPfid -> Update mode)."
 } else {
@@ -177,12 +416,16 @@ foreach ($rel in $v17Folders) {
 }
 Write-Pass "Check 8/12: LoadFolders.xml valid (<v1.7>: $($v17Folders -join ', '))."
 
-# Check 9: Assemblies folder contains RimTurbo.dll and NO leaked game/Harmony DLLs
+# Check 9: Assemblies folder contains ONLY RimTurbo.dll (and optional RimTurbo.pdb) — zero leaked DLLs or stray files
 $asmDir = Join-Path $ModRoot "1.7\Assemblies"
-$dllFiles = @(Get-ChildItem -LiteralPath $asmDir -Filter "*.dll" -File)
-Assert-Condition ($dllFiles.Count -eq 1 -and $dllFiles[0].Name -eq "RimTurbo.dll") "1.7\Assemblies must contain ONLY RimTurbo.dll (found: $($dllFiles.Name -join ', '))"
-Assert-Condition ($dllFiles[0].Length -gt 50000) "RimTurbo.dll appears abnormally small ($($dllFiles[0].Length) bytes)"
-Write-Pass "Check 9/12: 1.7\Assemblies clean (RimTurbo.dll = $([math]::Round($dllFiles[0].Length / 1KB, 1)) KB, zero leaked dependency DLLs)."
+Assert-Condition (Test-Path -LiteralPath $asmDir) "Missing 1.7\Assemblies directory"
+$asmEntries = @(Get-ChildItem -LiteralPath $asmDir -Force)
+$allowedAsmNames = @("RimTurbo.dll", "RimTurbo.pdb")
+$unexpectedAsm = @($asmEntries | Where-Object { $allowedAsmNames -notcontains $_.Name })
+Assert-Condition ($unexpectedAsm.Count -eq 0) "1.7\Assemblies contains unexpected file(s): $($unexpectedAsm.Name -join ', ')"
+$dllFile = Get-Item -LiteralPath (Join-Path $asmDir "RimTurbo.dll") -ErrorAction SilentlyContinue
+Assert-Condition ($null -ne $dllFile -and $dllFile.Length -gt 50000) "1.7\Assemblies\RimTurbo.dll is missing or abnormally small"
+Write-Pass "Check 9/12: 1.7\Assemblies clean (RimTurbo.dll = $([math]::Round($dllFile.Length / 1KB, 1)) KB, zero leaked dependency or junk files)."
 
 # Check 10: Defs XML validation
 $defFiles = @(Get-ChildItem -LiteralPath (Join-Path $ModRoot "1.7\Defs") -Filter "*.xml" -Recurse -File)
@@ -206,21 +449,31 @@ $diffKeys = @(Compare-Object -ReferenceObject $enKeys -DifferenceObject $ruKeys)
 Assert-Condition ($diffKeys.Count -eq 0) "Keyed translation mismatch between English and Russian: $($diffKeys | Out-String)"
 Write-Pass "Check 11/12: Localization XML valid with 100% EN/RU key parity ($($enKeys.Count) keys + Russian Scenario DefInjected)."
 
-# Check 12: Steam BBCode Workshop descriptions exist & fit within Steam's 8000 UTF-8 byte limit
+# Check 12: Steam BBCode Workshop descriptions & changelog fit Steam's 8000-byte limit (including CRLF) & have no broken inline [code] tags
 foreach ($bbFile in @("Workshop\STEAM_DESCRIPTION_RU.bbcode", "Workshop\STEAM_DESCRIPTION_EN.bbcode")) {
     $bbPath = Join-Path $ModRoot $bbFile
     Assert-Condition (Test-Path -LiteralPath $bbPath) "Missing $bbFile"
-    $bbBytes = [System.Text.Encoding]::UTF8.GetByteCount((Get-Content -LiteralPath $bbPath -Raw -Encoding UTF8))
-    Assert-Condition ($bbBytes -gt 200 -and $bbBytes -lt 8000) "$bbFile UTF-8 size ($bbBytes bytes) exceeds Steam 8000-byte limit"
+    $bbText = [System.IO.File]::ReadAllText($bbPath, [System.Text.Encoding]::UTF8)
+    $bbCrlfText = ($bbText -replace "`r?`n", "`r`n")
+    $bbBytes = [System.Text.Encoding]::UTF8.GetByteCount($bbCrlfText)
+    Assert-Condition ($bbBytes -gt 200 -and $bbBytes -lt 8000) "$bbFile CRLF UTF-8 size ($bbBytes bytes) must be between 201 and 7999 bytes"
+    $inlineCodeMatch = [regex]::Match($bbText, '(?m)(?:[^\r\n\s]+\s*\[code\]|\[/code\]\s*[^\r\n\s]+)')
+    Assert-Condition (-not $inlineCodeMatch.Success) "$bbFile contains inline [code]...[/code] ('$($inlineCodeMatch.Value)') which renders as a broken block box in Steam BBCode"
 }
-Write-Pass "Check 12/12: Steam Workshop BBCode descriptions (RU & EN) verified (< 8000 UTF-8 bytes)."
+$changelogPath = Join-Path $ModRoot "Workshop\CHANGELOG_v$modVersion.txt"
+if (Test-Path -LiteralPath $changelogPath) {
+    $clText = ([System.IO.File]::ReadAllText($changelogPath, [System.Text.Encoding]::UTF8) -replace "`r?`n", "`r`n")
+    $clBytes = [System.Text.Encoding]::UTF8.GetByteCount($clText)
+    Assert-Condition ($clBytes -gt 20 -and $clBytes -lt 8000) "Workshop\CHANGELOG_v$modVersion.txt CRLF UTF-8 size ($clBytes bytes) must be between 21 and 7999 bytes"
+}
+Write-Pass "Check 12/12: Steam Workshop BBCode descriptions (RU & EN) and change notes verified (< 8000 UTF-8 bytes, clean BBCode)."
 
 if ($ValidateOnly) {
     Write-Host "`nAll 12 Steam Workshop pre-flight checks PASSED!" -ForegroundColor Green
     exit 0
 }
 
-# 3. Package clean Dist\RimTurbo folder and Dist\RimTurbo-v<version>.zip
+# 3. Package clean Dist\RimTurbo folder and standards-compliant Dist\RimTurbo-v<version>.zip (forward-slash ZIP paths)
 $releaseWhitelist = @("1.7", "About", "Languages", "LoadFolders.xml", "LICENSE")
 $distRoot = Join-Path $ModRoot "Dist"
 $distModDir = Join-Path $distRoot "RimTurbo"
@@ -238,16 +491,39 @@ foreach ($item in $releaseWhitelist) {
 }
 Remove-Item -LiteralPath (Join-Path $distModDir "1.7\Assemblies\RimTurbo.deps.json") -Force -ErrorAction SilentlyContinue
 
-Compress-Archive -Path $distModDir -DestinationPath $zipPath -CompressionLevel Optimal -Force
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zipArchive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    $distFiles = @(Get-ChildItem -LiteralPath $distModDir -Recurse -File | Sort-Object FullName)
+    foreach ($f in $distFiles) {
+        $relInsideMod = $f.FullName.Substring($distModDir.Length).TrimStart('\', '/').Replace('\', '/')
+        $entryName = "RimTurbo/$relInsideMod"
+        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $zipArchive,
+            $f.FullName,
+            $entryName,
+            [System.IO.Compression.CompressionLevel]::Optimal
+        )
+    }
+}
+finally {
+    $zipArchive.Dispose()
+}
+
 $distSizeKB = [math]::Round(((Get-ChildItem -LiteralPath $distModDir -Recurse -File | Measure-Object -Property Length -Sum).Sum) / 1KB, 1)
 $zipSizeKB = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1KB, 1)
-Write-Pass "Clean release package created: Dist\RimTurbo ($distSizeKB KB unpacked) & Dist\RimTurbo-v$modVersion.zip ($zipSizeKB KB)."
+Write-Pass "Clean release package created: Dist\RimTurbo ($distSizeKB KB unpacked) & Dist\RimTurbo-v$modVersion.zip ($zipSizeKB KB, POSIX '/' ZIP paths)."
 
 # 4. Stage Mods\RimTurbo in-place for RimWorld's Steam Workshop Uploader if requested
 function Enter-WorkshopStaging {
-    Write-Step "Staging '$ModRoot' for clean Steam Workshop upload (moving .git & dev files to temporary sibling backup)..."
+    if (-not $isInsideModsFolder) {
+        Write-Host "[RimTurbo Workshop] NOTE: '$ModRoot' is not inside a 'Mods' folder — RimWorld only lists local mods placed inside '<RimWorld>\Mods\RimTurbo'." -ForegroundColor Yellow
+    }
+    Write-Step "Staging '$ModRoot' for clean Steam Workshop upload (moving .git & dev files to '$backupRoot')..."
     New-Item -ItemType Directory -Path $backupItemsDir -Force | Out-Null
-    Set-Content -LiteralPath $markerPath -Value $ModRoot -Encoding UTF8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($markerPath, $ModRoot, $utf8NoBom)
 
     $movedNames = New-Object System.Collections.Generic.List[string]
     try {
@@ -269,17 +545,32 @@ function Enter-WorkshopStaging {
             }
         }
         Remove-Item -LiteralPath $backupRoot -Recurse -Force -ErrorAction SilentlyContinue
-        throw "Could not move all dev folders out of '$ModRoot' because another terminal, IDE, or process has an open handle inside one of them (make sure your terminal's cd is NOT inside Mods\RimTurbo\scripts or Mods\RimTurbo\Source). Original error: $($_.Exception.Message)"
+        throw "Could not move all dev folders out of '$ModRoot' because another terminal, IDE, or process has an open handle inside one of them (close any open IDE/Explorer/terminal inside Mods\RimTurbo\Source or Mods\RimTurbo\scripts). Original error: $($_.Exception.Message)"
     }
 
-    # Drop a 1-click Restore-Dev.cmd inside the backup folder as an extra safety net
-    $restoreCmdPath = Join-Path $backupRoot "Restore-Dev.cmd"
+    # Drop a CWD-isolated, Unicode-safe 1-click Restore-Dev.cmd inside the backup folder as an emergency safety net
+    $script:restoreCmdPath = Join-Path $backupRoot "Restore-Dev.cmd"
     $restoreScriptInBackup = Join-Path $backupItemsDir "scripts\Prepare-Workshop.ps1"
-    @"
-@echo off
-powershell -NoProfile -ExecutionPolicy Bypass -File "$restoreScriptInBackup" -RestoreDev -ModRoot "$ModRoot"
-pause
-"@ | Set-Content -LiteralPath $restoreCmdPath -Encoding ASCII
+    $restoreCmdContent = @(
+        "@echo off",
+        "chcp 65001 >nul",
+        "if /I not `"%~dp0`"==`"%TEMP%\`" (",
+        "    copy /Y `"%~f0`" `"%TEMP%\RimTurbo-Restore-Runner.cmd`" >nul",
+        "    cd /d `"%TEMP%`"",
+        "    `"%TEMP%\RimTurbo-Restore-Runner.cmd`"",
+        ")",
+        "title RimTurbo 1.7 - Emergency Dev Workspace Restore",
+        "set `"BACKUP_PS1=$restoreScriptInBackup`"",
+        "set `"MOD_ROOT=$ModRoot`"",
+        "set `"TMP_PS1=%TEMP%\RimTurbo-Restore-%RANDOM%%RANDOM%.ps1`"",
+        "copy /Y `"%BACKUP_PS1%`" `"%TMP_PS1%`" >nul",
+        "cd /d `"%TEMP%`"",
+        "powershell -NoProfile -ExecutionPolicy Bypass -File `"%TMP_PS1%`" -RestoreDev -PauseAfterRestore -ModRoot `"%MOD_ROOT%`"",
+        "set `"ERR=%ERRORLEVEL%`"",
+        "del /Q `"%TMP_PS1%`" >nul 2>&1",
+        "exit /b %ERR%"
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($script:restoreCmdPath, $restoreCmdContent + "`r`n", $utf8NoBom)
 
     $stagedSizeKB = [math]::Round(((Get-ChildItem -LiteralPath $ModRoot -Recurse -Force -File | Measure-Object -Property Length -Sum).Sum) / 1KB, 1)
     Write-Pass "Mods\RimTurbo is now purely staged ($stagedSizeKB KB total; zero .git, zero SaveData, zero obj)."
@@ -287,25 +578,33 @@ pause
 
 if ($StageForUpload) {
     Enter-WorkshopStaging
-    Write-Host "`nTo restore dev files after uploading in RimWorld, run:" -ForegroundColor Yellow
+    Write-Host "`nTo restore dev files after uploading in RimWorld, double-click:" -ForegroundColor Yellow
+    Write-Host "  $script:restoreCmdPath" -ForegroundColor White
+    Write-Host "Or run:" -ForegroundColor Yellow
     Write-Host "  powershell -ExecutionPolicy Bypass -File `"$backupItemsDir\scripts\Prepare-Workshop.ps1`" -RestoreDev" -ForegroundColor White
     exit 0
 }
 
 if ($InteractiveUpload) {
     Enter-WorkshopStaging
+    [RimTurboStagingGuard]::Arm($ModRoot, $backupRoot, $backupItemsDir)
     try {
         Write-Host ""
         Write-Host "==========================================================================" -ForegroundColor Green
         Write-Host "  ГОТОВО К ПУБЛИКАЦИИ В STEAM WORKSHOP! (Чистый размер мода: ~$distSizeKB KB)" -ForegroundColor Green
         Write-Host "==========================================================================" -ForegroundColor Green
-        Write-Host "  1. Запустите Steam и RimWorld 1.7."
-        Write-Host "  2. Откройте: Настройки -> Режим разработчика (ВКЛ)."
-        Write-Host "  3. Откройте: Моды -> выберите 'RimTurbo 1.7' (локальная папка)."
-        Write-Host "  4. Нажмите: Дополнительно (More actions) -> Опубликовать в Мастерской Steam."
-        Write-Host "     (галочки Build asset pack / Tag as translation оставьте ВЫКЛЮЧЕННЫМИ)."
-        Write-Host "  5. Подтвердите авторство после 6-секундного таймера и дождитесь открытия"
-        Write-Host "     страницы мода в Steam (игра создаст About\PublishedFileId.txt)."
+        Write-Host "  1. Запустите клиент Steam и игру RimWorld 1.7."
+        Write-Host "  2. Откройте: Настройки (Options) -> Режим разработчика (Development mode: ВКЛ)."
+        Write-Host "  3. Откройте: Моды (Mods) -> выберите 'RimTurbo 1.7' (локальная папка)."
+        Write-Host "  4. Нажмите: Расширенные настройки... (Advanced...) ->"
+        Write-Host "              Загрузить в Мастерскую Steam (Upload to Steam Workshop)"
+        Write-Host "     (при обновлении — Обновить в Мастерской Steam / Update on Steam Workshop)."
+        Write-Host "  5. В окне подтверждения снимите галочку 'Build asset pack', оставьте"
+        Write-Host "     выключенной 'Отметить как перевод' (Tag as translation) и нажмите"
+        Write-Host "     Подтвердить (Confirm) -> подождите 6 сек таймера -> Да (Yes)."
+        Write-Host "  6. Дождитесь открытия страницы мода в Steam (создастся About\PublishedFileId.txt)."
+        Write-Host "--------------------------------------------------------------------------" -ForegroundColor DarkGray
+        Write-Host "  Аварийный возврат при сбое питания: $script:restoreCmdPath" -ForegroundColor DarkGray
         Write-Host "==========================================================================" -ForegroundColor Green
         Write-Host ""
         [void](Read-Host "Нажмите [Enter] ПОСЛЕ завершения загрузки в Steam, чтобы вернуть .git и исходники на место")

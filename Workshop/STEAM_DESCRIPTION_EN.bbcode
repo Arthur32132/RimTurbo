@@ -11,11 +11,11 @@ Unlike aggressive tick-throttling mods that skip pawn AI or degrade simulation a
 [h2]Key Features[/h2]
 [list]
 [*][b]Multi-Core Parallel Pre-Tick & Hybrid P-Core Spin Pool:[/b] Detects hybrid CPU topology, pins simulation workers to fast physical P-cores with EcoQoS throttling disabled, and parallelizes movement/delay/sleep/warmup steps and cache warming with deterministic main-thread commits.
-[*][b]Two-Tier Lock-Free Stat & Thought Caching (L1 + SeqLock L2):[/b] Eliminates redundant [code]StatWorker[/code], situational/Precept thought, room beauty, style dominance, and reservation scans using per-Thing version counters and instant invalidation on gear, health, power, or role changes.
+[*][b]Two-Tier Lock-Free Stat & Thought Caching (L1 + SeqLock L2):[/b] Eliminates redundant [b]StatWorker[/b], situational/Precept thought, room beauty, style dominance, and reservation scans using per-Thing version counters and instant invalidation on gear, health, power, or role changes.
 [*][b]Sparse PathFinder A*, WorkGiver, Stockpile & Raid Acceleration:[/b] Delta-cleared path grids (no full 250k-cell resets), spatial haulable & stockpile priority indices, zero-allocation segmented crop scanning, and ultra-fast aiming & friendly-fire cone evaluation during massive raids.
 [*][b]Smart Work Tab "Auto-Assign" (1–4):[/b] One-click mathematical priority assignment in the [i]Work[/i] tab header powered by Ricardian comparative advantage + 2-opt swap balancing. Includes 3 right-click presets ([i]Balanced[/i], [i]Strict Specialization / Max TPS[/i], [i]Passion & Growth[/i]) plus unarmed/explosive hunter safety guards.
-[*][b]Smart ColonistBar Portrait Grouping:[/b] Collapses 100+ tiny portraits into clean clickable category chips ([i]Roles, Combat, Status, Fixed Squads[/i]) so active portraits stay large without blocking half your screen. Features an auto-expanding [b]Alerts[/b] priority chip for downed, bleeding, burning, or break-risk colonists, multi-map/caravan chips, [code]Ctrl+Click[/code] selection, and a right-click tactical squad menu (Select, Draft/Undraft, Pin).
-[*][b]"Expedition: 100 Colonists" Scenario & Live TPS Overlay:[/b] Instant 100-colonist + 600 survival meal starting scenario (with viewport-culled 100-pawn setup UI), live bottom-right [code]TPS / ms / FPS / Pawns[/code] HUD counter, and optional uncapped Speed 4 ([i]Ultrafast Boost[/i]).
+[*][b]Smart ColonistBar Portrait Grouping:[/b] Collapses 100+ tiny portraits into clean clickable category chips ([i]Roles, Combat, Status, Fixed Squads[/i]) so active portraits stay large without blocking half your screen. Features an auto-expanding [b]Alerts[/b] priority chip for downed, bleeding, burning, or break-risk colonists, multi-map/caravan chips, [b]Ctrl+Click[/b] / [b]Shift+Click[/b] selection, and a right-click tactical squad menu (Select, Draft/Undraft, Pin).
+[*][b]"Expedition: 100 Colonists" Scenario & Live TPS Overlay:[/b] Instant 100-colonist + 600 survival meal starting scenario (with viewport-culled 100-pawn setup UI), live bottom-right [b]TPS / ms / FPS / Pawns[/b] HUD counter, and optional uncapped Speed 4 ([i]Ultrafast Boost[/i]).
 [/list]
 
 [hr][/hr]
@@ -71,7 +71,7 @@ Unlike aggressive tick-throttling mods that skip pawn AI or degrade simulation a
 [h2]Load Order & Compatibility[/h2]
 [list]
 [*][b]Requirements:[/b] RimWorld [b]1.7[/b] and [b]Harmony[/b]. All 5 official DLCs are fully supported and optional.
-[*][b]Load Order:[/b] [code]Harmony[/code] -> [code]Core[/code] -> [code]Official DLCs[/code] -> other mods -> [b][code]RimTurbo 1.7[/code][/b] (recommended near the bottom of your mod list).
+[*][b]Load Order:[/b] [b]Harmony[/b] -> [b]Core[/b] -> [b]Official DLCs[/b] -> other mods -> [b]RimTurbo 1.7[/b] (recommended near the bottom of your mod list).
 [*][b]Live Modular Settings:[/b] Every subsystem, thread count, portrait grouping mode, Auto-Assign button, and HUD overlay can be toggled live in [i]Options -> Mod Settings -> RimTurbo 1.7[/i].
 [*][b]Languages:[/b] English, Русский (full localization).
 [/list]
