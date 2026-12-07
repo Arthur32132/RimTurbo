@@ -1,0 +1,93 @@
+using System;
+using HarmonyLib;
+using RimTurbo.Benchmarks;
+using RimTurbo.Core;
+using RimTurbo.UI;
+using RimTurbo.Work;
+using UnityEngine;
+using Verse;
+
+namespace RimTurbo;
+
+public class RimTurboMod : Mod
+{
+    public static RimTurboSettings Settings { get; private set; }
+    public static Harmony HarmonyInstance { get; private set; }
+    public static string BenchMode { get; private set; }
+    public static bool OptimizationsActive { get; internal set; }
+
+    public RimTurboMod(ModContentPack content) : base(content)
+    {
+        Settings = GetSettings<RimTurboSettings>();
+        HarmonyInstance = new Harmony("rimturbo.perf17");
+
+        if (GenCommandLine.TryGetCommandLineArg("rimturbo-bench", out string benchMode) && !string.IsNullOrWhiteSpace(benchMode))
+        {
+            BenchMode = benchMode.Trim().ToLowerInvariant();
+        }
+
+        bool forceOptOff = BenchMode == "generate" || BenchMode == "generate-multimap" || BenchMode == "baseline" ||
+                           ((BenchMode == "profile" || BenchMode == "generate-scenario") && !GenCommandLine.CommandLineArgPassed("rimturbo-opt"));
+
+        OptimizationsActive = !forceOptOff && Settings.enableOptimizations;
+
+        Log.Message($"[RimTurbo 1.7] Initializing on .NET {Environment.Version} ({Environment.ProcessorCount} logical CPUs). BenchMode={BenchMode ?? "none"}, OptimizationsActive={OptimizationsActive}");
+
+        if (BenchMode != null)
+        {
+            BenchmarkRunner.InstallHooks(HarmonyInstance, BenchMode);
+        }
+
+        if (BenchMode == "profile")
+        {
+            DeepTickProfiler.Install(HarmonyInstance);
+        }
+
+        if (OptimizationsActive)
+        {
+            ApplyOptimizationPatches(HarmonyInstance);
+        }
+        else if (BenchMode == null)
+        {
+            // Still install UI overlay / Speed4 hook so user can toggle Settings live in-game
+            ApplyOptimizationPatches(HarmonyInstance);
+        }
+    }
+
+    private static void ApplyOptimizationPatches(Harmony harmony)
+    {
+        SafeInstall("TurboSpinPool", () => TurboSpinPool.Install(harmony));
+        SafeInstall("FastStatCache", () => FastStatCache.Install(harmony));
+        SafeInstall("FastReservationCache", () => FastReservationCache.Install(harmony));
+        SafeInstall("FastThingCompPatches", () => FastThingCompPatches.Install(harmony));
+        SafeInstall("FastColonyThoughtCache", () => FastColonyThoughtCache.Install(harmony));
+        SafeInstall("MapSpatialCache", () => MapSpatialCache.Install(harmony));
+        SafeInstall("FastPawnTickPatches", () => FastPawnTickPatches.Install(harmony));
+        SafeInstall("FastPathFinderPatches", () => FastPathFinderPatches.Install(harmony));
+        SafeInstall("FastWorkAndSearchPatches", () => FastWorkAndSearchPatches.Install(harmony));
+        SafeInstall("ParallelPreTickEngine", () => ParallelPreTickEngine.Install(harmony));
+        SafeInstall("OverlayAndSpeedPatches", () => OverlayAndSpeedPatches.Install(harmony));
+        SafeInstall("WorkAutoAssigner", () => WorkAutoAssigner.Install(harmony));
+        SafeInstall("ColonistBarGrouping", () => ColonistBarGrouping.Install(harmony));
+        Log.Message("[RimTurbo 1.7] Installed all multi-core, algorithmic, Work UI & ColonistBar Grouping patches.");
+    }
+
+    private static void SafeInstall(string moduleName, Action installAction)
+    {
+        try
+        {
+            installAction();
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[RimTurbo 1.7] Failed to install module {moduleName}: {ex}");
+        }
+    }
+
+    public override string SettingsCategory() => "RimTurbo 1.7";
+
+    public override void DoSettingsWindowContents(Rect inRect)
+    {
+        Settings.DoWindowContents(inRect);
+    }
+}

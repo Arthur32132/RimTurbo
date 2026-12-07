@@ -1,0 +1,17 @@
+RimTurbo 1.7 — v1.0.0 (Initial Release / Первый релиз)
+
+[RU]
+• Релиз многоядерного и алгоритмического оптимизатора для RimWorld 1.7 (Waylith / .NET) под колонии на 100+ пешек (Ваниль + все 5 DLC, 100% паритет симуляции).
+• Многоядерный ParallelPreTickEngine + пул P-ядер TurboSpinPool без EcoQoS-троттлинга.
+• Двухуровневый lock-free кэш характеристик FastStatCache (L1 + SeqLock L2), разреженный PathFinder A*, ускорение WorkGiver, складов, мыслей и боя.
+• Кнопка «Авто-назначение» (1–4) во вкладке «Работа» (сравнительное преимущество Рикардо + 2-opt, 3 пресета).
+• Умная группировка портретов ColonistBar (Роли, Бой, Статус, Отряды) с приоритетной авто-вкладкой «Тревога».
+• Стартовый сценарий «Экспедиция: 100 колонистов» (100 пешек + 600 сухпайков), живой оверлей TPS/мс/FPS и полная локализация (Русский + English).
+
+[EN]
+• Initial release for RimWorld 1.7 (Waylith / .NET) targeting 100+ colonist colonies across Core + all 5 DLCs with 100% simulation parity.
+• Multi-core ParallelPreTickEngine & hybrid P-core TurboSpinPool.
+• Two-tier lock-free FastStatCache (L1 + SeqLock L2), delta-cleared PathFinder A*, spatial haul/stockpile indices, colony thought caches, and raid combat acceleration.
+• Smart Work Tab "Auto-Assign" (1–4) button with 3 mathematical presets.
+• Smart ColonistBar portrait grouping with auto-expanding "Alerts" priority tab, multi-map/caravan chips, and tactical squad actions.
+• "Expedition: 100 Colonists" starting scenario, live TPS/ms/FPS HUD overlay, uncapped Speed 4, and full English & Russian localization.

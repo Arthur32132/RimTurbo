@@ -1,0 +1,1865 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading;
+using HarmonyLib;
+using RimWorld;
+using RimWorld.Planet;
+using UnityEngine;
+using Verse;
+using Verse.AI;
+
+namespace RimTurbo.Core;
+
+public static class ParallelPreTickEngine
+{
+    private enum ParallelOpKind : byte
+    {
+        FullPawnStepDelay = 1,
+        FullPawnStepWalk = 2,
+        FullPawnStepSleep = 3,
+        PreTickActionsLightCommit = 4,
+        VerifyAndWarmOnly = 5,
+        WalkWithPreTickActions = 6,
+        FullPawnStepCooldown = 7,
+        CooldownWithLightCommit = 8,
+        FullPawnStepWarmup = 9,
+        WarmupWithLightCommit = 10
+    }
+
+    [Flags]
+    private enum WarmFlags : byte
+    {
+        None = 0,
+        VerifyEndOrFail = 1 << 0,
+        MoveStat = 1 << 1,
+        WorkStats = 1 << 2,
+        IntervalStats = 1 << 3,
+        Beauty = 1 << 4,
+        Style = 1 << 5,
+        SituationalThoughts = 1 << 6,
+        RoomSize = 1 << 7
+    }
+
+    // Pad each item to a full 64-byte cache line so worker cores never suffer MESI false-sharing stalls on _parallelItems!
+    [StructLayout(LayoutKind.Sequential, Size = 64)]
+    private struct ParallelPawnWork
+    {
+        public Pawn Pawn;
+        public JobDriver Driver;
+        public Toil CurToil;
+        public StatDef JobStat;
+        public Effecter WorkerEffecter;
+        public Verse.Sound.Sustainer WorkerSustainer;
+        public float WalkCost;
+        public ParallelOpKind Kind;
+        public WarmFlags Warm;
+        public bool FallbackToMain;
+        public bool ReadyForLightCommit;
+        public bool NeedsIntervalCommit;
+        public bool NeedsHoldersCommit;
+        public bool NeedsWarmupSustainerMaintain;
+        public bool IsOffscreenEffecter;
+        public byte WorkerSpecialsMask; // bit 0 = pure-counter hediffs, bit 1 = gatherable body-resource comp
+    }
+
+    private readonly struct ToilPreActionAccessor
+    {
+        public readonly byte Kind; // 0 = unknown, 1 = PlaySustainerOrSound, 2 = WithEffect, 3 = JumpIf
+        public readonly Func<object, Verse.Sound.Sustainer> GetSustainer;
+        public readonly Func<object, Effecter> GetEffecter;
+        public readonly Func<object, Func<bool>> GetJumpCond;
+
+        public ToilPreActionAccessor(
+            byte kind,
+            Func<object, Verse.Sound.Sustainer> getSustainer,
+            Func<object, Effecter> getEffecter,
+            Func<object, Func<bool>> getJumpCond = null)
+        {
+            Kind = kind;
+            GetSustainer = getSustainer;
+            GetEffecter = getEffecter;
+            GetJumpCond = getJumpCond;
+        }
+    }
+
+    private static readonly ConcurrentDictionary<Type, ToilPreActionAccessor> ToilPreActionCache = new();
+    private static readonly ConcurrentDictionary<ushort, bool> DefHasMoteEmitterCache = new();
+
+    private const int PawnSlotMask = 0xFFFF;
+    private static readonly int[] EndCheckPassedTick = new int[PawnSlotMask + 1];
+    private static readonly int[] EndCheckPawnId = new int[PawnSlotMask + 1];
+
+    private static ParallelPawnWork[] _parallelItems = new ParallelPawnWork[512];
+    private static Thing[] _mainThreadThings = new Thing[4096];
+    private static int _currentParallelTick = -1;
+    private static bool _parallelAnySelected;
+    private static bool _parallelEnableStats;
+    private static bool _parallelEnableNeeds;
+    internal static volatile bool InParallelPhase;
+    internal static readonly Exception DeferToMainThreadSignal = new("RimTurbo_DeferToMainThread");
+    private static readonly Action<int> ExecuteIndexDelegate = ExecuteAtIndex;
+
+    private static readonly Action<Pawn> CallPawnTick =
+        AccessTools.Method(typeof(Pawn), "Tick", Type.EmptyTypes).CreateDelegate<Action<Pawn>>();
+
+    private static readonly Action<Pawn, int> CallPawnTickInterval =
+        AccessTools.Method(typeof(Pawn), "TickInterval", new[] { typeof(int) }).CreateDelegate<Action<Pawn, int>>();
+
+    private static readonly Action<Mote> CallMoteTick =
+        AccessTools.Method(typeof(Mote), "Tick", Type.EmptyTypes).CreateDelegate<Action<Mote>>();
+
+    // WorldPawns fast mothball state
+    private static Game _lastMothballSyncedGame;
+    private static readonly List<Pawn> TmpWorldPawns = new(256);
+    private static readonly List<Pawn> TmpDeadRemove = new(16);
+    private static readonly ConcurrentDictionary<Type, bool> SimpleBaseMoteTypes = new();
+
+    // Diagnostic counters for DeepTickProfiler
+    internal static long DiagStepKindCandidate, DiagStepBuilt, DiagVerifyWarmOnly, DiagMainDirect;
+    internal static long DiagFullStepDone, DiagLightCommitDone, DiagFallbackEndFail, DiagFallbackStagger, DiagFallbackCatch;
+    internal static long DiagPartitionSwTicks, DiagPostCommitSwTicks, DiagMainPawnSwTicks, DiagMainNonPawnSwTicks, DiagMainNonPawnCalls;
+    internal static string DiagFirstCatchError;
+
+    public static void ResetAll()
+    {
+        _currentParallelTick = -1;
+        _lastMothballSyncedGame = null;
+        Array.Clear(EndCheckPassedTick, 0, EndCheckPassedTick.Length);
+        Array.Clear(EndCheckPawnId, 0, EndCheckPawnId.Length);
+        Array.Clear(_parallelItems, 0, _parallelItems.Length);
+        Array.Clear(_mainThreadThings, 0, _mainThreadThings.Length);
+        TmpWorldPawns.Clear();
+        TmpDeadRemove.Clear();
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_UpdateRateTickOffset")]
+    private static extern int CallUpdateRateTickOffset(Thing instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawnsAlive")]
+    private static extern ref HashSet<Pawn> GetWorldPawnsAlive(WorldPawns instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawnsMothballed")]
+    private static extern ref HashSet<Pawn> GetWorldPawnsMothballed(WorldPawns instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawnsDead")]
+    private static extern ref HashSet<Pawn> GetWorldPawnsDead(WorldPawns instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ShouldMothball")]
+    private static extern bool CallShouldMothball(WorldPawns instance, Pawn p);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ShouldAutoTendTo")]
+    private static extern bool CallShouldAutoTendTo(WorldPawns instance, Pawn p);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "DoMothballProcessing")]
+    private static extern void CallDoMothballProcessing(WorldPawns instance);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int SlotOf(int id) => (int)(((uint)id * 2654435761u) >> 16);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool WasEndCheckPassedThisTick(Pawn pawn)
+    {
+        int tick = _currentParallelTick;
+        if (tick < 0) return false;
+        int slot = SlotOf(pawn.thingIDNumber);
+        if (EndCheckPawnId[slot] == pawn.thingIDNumber && Volatile.Read(ref EndCheckPassedTick[slot]) == tick)
+        {
+            // Consume once so any secondary DriverTick within the same tick still runs fresh checks!
+            EndCheckPassedTick[slot] = -1;
+            return true;
+        }
+        return false;
+    }
+
+    public static void Install(Harmony harmony)
+    {
+        harmony.Patch(
+            AccessTools.Method(typeof(TickList), nameof(TickList.Tick)),
+            prefix: new HarmonyMethod(typeof(ParallelPreTickEngine), nameof(TickListTickPrefix)));
+
+        harmony.Patch(
+            AccessTools.Method(typeof(WorldPawns), nameof(WorldPawns.WorldPawnsTick)),
+            prefix: new HarmonyMethod(typeof(ParallelPreTickEngine), nameof(WorldPawnsTickPrefix)));
+    }
+
+    // --- WorldPawns Fast Mothball ---
+    public static bool WorldPawnsTickPrefix(WorldPawns __instance)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations) return true;
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
+
+        HashSet<Pawn> pawnsAlive = GetWorldPawnsAlive(__instance);
+        HashSet<Pawn> pawnsMothballed = GetWorldPawnsMothballed(__instance);
+
+        if ((_lastMothballSyncedGame != Current.Game || ticksGame % 600 == 0) && pawnsAlive.Count > 0)
+        {
+            _lastMothballSyncedGame = Current.Game;
+            TmpWorldPawns.Clear();
+            foreach (Pawn p in pawnsAlive) TmpWorldPawns.Add(p);
+            for (int i = 0; i < TmpWorldPawns.Count; i++)
+            {
+                Pawn p = TmpWorldPawns[i];
+                if (p != null && CallShouldMothball(__instance, p))
+                {
+                    pawnsAlive.Remove(p);
+                    pawnsMothballed.Add(p);
+                }
+            }
+            TmpWorldPawns.Clear();
+        }
+
+        if (pawnsAlive.Count > 0)
+        {
+            TmpWorldPawns.Clear();
+            foreach (Pawn p in pawnsAlive) TmpWorldPawns.Add(p);
+            for (int i = 0; i < TmpWorldPawns.Count; i++)
+            {
+                Pawn wp = TmpWorldPawns[i];
+                try
+                {
+                    FastDoPawnTick(wp, ticksGame);
+                }
+                catch (Exception ex)
+                {
+                    Log.ErrorOnce("Exception ticking world pawn " + wp.ToStringSafe() + ". " + ex, wp.thingIDNumber ^ 0x4475CF1F);
+                }
+                try
+                {
+                    if (CallShouldAutoTendTo(__instance, wp))
+                    {
+                        TendUtility.DoTend(null, wp, null);
+                        GeneUtility.SatisfyChemicalGenes(wp);
+                    }
+                }
+                catch (Exception ex2)
+                {
+                    Log.ErrorOnce("Exception tending to a world pawn " + wp.ToStringSafe() + ". " + ex2, wp.thingIDNumber ^ 0x85C154);
+                }
+            }
+            TmpWorldPawns.Clear();
+        }
+
+        if (ticksGame % 15000 == 0)
+        {
+            CallDoMothballProcessing(__instance);
+        }
+
+        if (ticksGame % 250 == 0)
+        {
+            HashSet<Pawn> pawnsDead = GetWorldPawnsDead(__instance);
+            if (pawnsDead.Count > 0)
+            {
+                TmpDeadRemove.Clear();
+                foreach (Pawn item in pawnsDead)
+                {
+                    if (item == null || item.Discarded)
+                    {
+                        TmpDeadRemove.Add(item);
+                    }
+                }
+                for (int j = 0; j < TmpDeadRemove.Count; j++)
+                {
+                    pawnsDead.Remove(TmpDeadRemove[j]);
+                }
+                TmpDeadRemove.Clear();
+            }
+        }
+
+        try
+        {
+            FieldAccess.WorldPawnsGC(__instance)?.WorldPawnGCTick();
+        }
+        catch (Exception ex3)
+        {
+            Log.Error("Error in WorldPawnGCTick(): " + ex3);
+        }
+
+        return false;
+    }
+
+    // --- Fused Multi-Core TickList.Tick() for TickerType.Normal ---
+    public static bool TickListTickPrefix(TickList __instance)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations) return true;
+        if (FieldAccess.TickListType(__instance) != TickerType.Normal) return true;
+        if (DebugSettings.fastEcology) return true;
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
+
+        List<List<Thing>> buckets = FieldAccess.TickListBuckets(__instance);
+        if (buckets == null || buckets.Count == 0) return false;
+        List<Thing> normalList = buckets[0];
+
+        List<Thing> toReg = FieldAccess.TickListToRegister(__instance);
+        if (toReg.Count > 0)
+        {
+            for (int i = 0; i < toReg.Count; i++) normalList.Add(toReg[i]);
+            toReg.Clear();
+        }
+
+        List<Thing> toDereg = FieldAccess.TickListToDeregister(__instance);
+        if (toDereg.Count > 0)
+        {
+            for (int i = 0; i < toDereg.Count; i++) normalList.Remove(toDereg[i]);
+            toDereg.Clear();
+        }
+
+        int count = normalList.Count;
+        if (count == 0) return false;
+
+        bool doParallel = RimTurboMod.Settings.enableParallelTicking && count >= 20;
+        if (doParallel)
+        {
+            // Wake P-core workers BEFORE PrepareMapForTick + Partition (~85 us) so they are already hot when ParallelFor starts!
+            TurboSpinPool.PreWakeWorkers();
+        }
+
+        List<Map> maps = Find.Maps;
+        for (int i = 0; i < maps.Count; i++)
+        {
+            MapSpatialCache.PrepareMapForTick(maps[i], ticksGame);
+        }
+
+        if (!RimTurboMod.Settings.enableParallelTicking)
+        {
+            TurboSpinPool.EndPreWake();
+            _currentParallelTick = -1;
+            for (int i = 0; i < count; i++)
+            {
+                Thing t = normalList[i];
+                if (t == null || t.Destroyed) continue;
+                if (t is Pawn singlePawn)
+                {
+                    SafeFastPawnDoTick(singlePawn, ticksGame);
+                }
+                else if (t is Mote singleMote)
+                {
+                    SafeFastMoteTick(singleMote, ticksGame);
+                }
+                else if (!FastThingCompPatches.TryFastSkipNonPawnNormalTick(t))
+                {
+                    SafeDoTick(t);
+                }
+            }
+            return false;
+        }
+
+        FastStatCache.EnsureMetadataInitialized();
+        if (RimTurboMod.Settings.enableNeedsAndSocialFastPath)
+        {
+            FastPawnTickPatches.EnsureThoughtMetadataInitialized();
+        }
+
+        if (_parallelItems.Length < count) _parallelItems = new ParallelPawnWork[Math.Max(count * 2, 1024)];
+        if (_mainThreadThings.Length < count) _mainThreadThings = new Thing[Math.Max(count * 2, 4096)];
+
+        ParallelPawnWork[] pItems = _parallelItems;
+        Thing[] mItems = _mainThreadThings;
+        int pCount = 0;
+        int mCount = 0;
+
+        _parallelEnableStats = RimTurboMod.Settings.enableStatCaching;
+        _parallelEnableNeeds = RimTurboMod.Settings.enableNeedsAndSocialFastPath;
+        _parallelAnySelected = Find.Selector?.NumSelected > 0;
+        bool noAnimals = DebugSettings.noAnimals;
+        _currentParallelTick = ticksGame;
+
+        bool recording = TurboSpinPool.RecordProfileTimings;
+        long tPart0 = recording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+
+        // 1. O(1) Partition on Main Thread — all expensive classification & stat/specials checks run in parallel on Worker Cores!
+        for (int i = 0; i < count; i++)
+        {
+            Thing t = normalList[i];
+            if (t == null || t.Destroyed) continue;
+
+            if (t is not Pawn pawn)
+            {
+                if (t is Mote)
+                {
+                    mItems[mCount++] = t;
+                    continue;
+                }
+                if (FastThingCompPatches.TryFastSkipNonPawnNormalTick(t))
+                {
+                    continue;
+                }
+                mItems[mCount++] = t;
+                continue;
+            }
+
+            if (!pawn.Spawned || pawn.Dead || pawn.Suspended || (noAnimals && pawn.IsAnimal))
+            {
+                mItems[mCount++] = pawn;
+                continue;
+            }
+
+            pItems[pCount++] = new ParallelPawnWork { Pawn = pawn };
+        }
+
+        if (tPart0 != 0L) DiagPartitionSwTicks += System.Diagnostics.Stopwatch.GetTimestamp() - tPart0;
+
+        // 2. Multi-Core Parallel Classification + Cache Warming + Full/Light Pawn Step across P-cores!
+        if (pCount > 0)
+        {
+            if (_parallelEnableNeeds)
+            {
+                FastPawnTickPatches.EnsureWorkerPreEvalCapacity(pCount);
+            }
+            int batch = 2;
+            InParallelPhase = true;
+            try
+            {
+                TurboSpinPool.ParallelFor(pCount, batch, ExecuteIndexDelegate);
+            }
+            finally
+            {
+                InParallelPhase = false;
+                TurboSpinPool.EndPreWake();
+            }
+
+            if (_parallelEnableNeeds)
+            {
+                FastPawnTickPatches.PublishWorkerPreEvalThoughts(pCount, ticksGame);
+            }
+
+            long tCommit0 = recording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+            for (int i = 0; i < pCount; i++)
+            {
+                ref ParallelPawnWork item = ref pItems[i];
+                if (item.FallbackToMain)
+                {
+                    long t0 = recording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+                    SafeFastPawnDoTick(item.Pawn, ticksGame);
+                    if (t0 != 0L) DiagMainPawnSwTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                }
+                else
+                {
+                    if (item.NeedsWarmupSustainerMaintain && item.Pawn?.stances?.curStance is Stance_Warmup swMaint)
+                    {
+                        MaintainWarmupVisuals(swMaint);
+                    }
+                    if (item.ReadyForLightCommit)
+                    {
+                        SafeCommitPreTickActionsOnly(item.Pawn, item.Driver, item.CurToil);
+                    }
+                    if (item.NeedsIntervalCommit)
+                    {
+                        SafeCommitIntervalOnly(item.Pawn, ticksGame);
+                    }
+                    else if (item.NeedsHoldersCommit)
+                    {
+                        SafeCommitHoldersOnly(item.Pawn, ticksGame);
+                    }
+                }
+            }
+            if (tCommit0 != 0L) DiagPostCommitSwTicks += System.Diagnostics.Stopwatch.GetTimestamp() - tCommit0;
+            Array.Clear(pItems, 0, pCount);
+        }
+        else
+        {
+            TurboSpinPool.EndPreWake();
+        }
+
+        // 3. Execute Remaining Main-Thread Things & Active-Action Pawns
+        for (int i = 0; i < mCount; i++)
+        {
+            Thing mt = mItems[i];
+            mItems[i] = null;
+            if (!mt.Destroyed)
+            {
+                if (mt is Pawn mp)
+                {
+                    long t0 = recording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+                    SafeFastPawnDoTick(mp, ticksGame);
+                    if (t0 != 0L) DiagMainPawnSwTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                }
+                else if (mt is Mote mm)
+                {
+                    SafeFastMoteTick(mm, ticksGame);
+                }
+                else
+                {
+                    long t0 = recording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+                    SafeDoTick(mt);
+                    if (t0 != 0L)
+                    {
+                        DiagMainNonPawnSwTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                        DiagMainNonPawnCalls++;
+                    }
+                }
+            }
+        }
+
+        _currentParallelTick = -1;
+        return false;
+    }
+
+    private static void ExecuteAtIndex(int index)
+    {
+        ref ParallelPawnWork item = ref _parallelItems[index];
+        int ticksGame = _currentParallelTick;
+        Pawn pawn = item.Pawn;
+        if (pawn == null || pawn.Destroyed || pawn.Dead) return;
+
+        try
+        {
+            if (TryBuildParallelPawnItem(pawn, ticksGame, _parallelAnySelected, _parallelEnableStats, _parallelEnableNeeds, out ParallelPawnWork built, out bool needsMainCommit))
+            {
+                item = built;
+                if (needsMainCommit)
+                {
+                    item.FallbackToMain = true;
+                }
+                ExecutePawnWork(ref item, ticksGame, index);
+            }
+            else
+            {
+                item.FallbackToMain = true;
+            }
+        }
+        catch
+        {
+            item.FallbackToMain = true;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetPawnRateFast(Pawn pawn, MapSpatialCache.MapData mapData)
+    {
+        if (pawn.RaceProps.Animal) return 15;
+        if (mapData != null)
+        {
+            if (!mapData.IsCurrentDrawnMap) return 15;
+            return mapData.PaddedCameraRect.Contains(pawn.Position) ? mapData.CameraUpdateRate : 15;
+        }
+        int rate = pawn.UpdateRateTicks;
+        return rate < 1 ? 1 : (rate > 15 ? 15 : rate);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FastDoPawnTick(Pawn pawn, int ticksGame)
+    {
+        if (pawn.Destroyed) return;
+        CallPawnTick(pawn);
+        if (pawn.Destroyed) return;
+
+        ref int tickDelta = ref FieldAccess.ThingTickDelta(pawn);
+        tickDelta++;
+        Map map = pawn.Spawned ? pawn.Map : null;
+        int rate = GetPawnRateFast(pawn, map != null ? MapSpatialCache.GetOrCreate(map) : null);
+
+        if (tickDelta >= rate || GenTicks.IsTickInterval(CallUpdateRateTickOffset(pawn), rate))
+        {
+            CallPawnTickInterval(pawn, tickDelta);
+            tickDelta = 0;
+        }
+
+        if (!pawn.Destroyed)
+        {
+            FastPawnTickPatches.TickPawnHoldersFast(pawn, ticksGame);
+        }
+    }
+
+    private static bool IsSimpleBaseMote(Type t)
+    {
+        if (t == typeof(MoteThrown) || t == typeof(MoteAttached)) return false;
+        return SimpleBaseMoteTypes.GetOrAdd(t, static type =>
+        {
+            if (typeof(MoteThrown).IsAssignableFrom(type) || typeof(MoteAttached).IsAssignableFrom(type)) return false;
+            MethodInfo mTick = type.GetMethod("Tick", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+            if (mTick != null && mTick.DeclaringType != typeof(Mote)) return false;
+            MethodInfo mInterval = type.GetMethod("TimeInterval", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(float) }, null);
+            if (mInterval != null && mInterval.DeclaringType != typeof(Mote)) return false;
+            PropertyInfo pEnd = type.GetProperty("EndOfLife", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (pEnd?.GetMethod != null && pEnd.GetMethod.DeclaringType != typeof(Mote)) return false;
+            return true;
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SafeFastMoteTick(Mote mote, int ticksGame)
+    {
+        try
+        {
+            if (mote.Destroyed) return;
+
+            Type mType = mote.GetType();
+            bool isSimple = IsSimpleBaseMote(mType);
+            bool isOffscreenAttached = false;
+            if (!isSimple &&
+                (mType == typeof(MoteAttached) || mType == typeof(MoteDualAttached) || mType == typeof(MoteProgressBar)) &&
+                mote.Spawned &&
+                mote.Map != null)
+            {
+                MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(mote.Map);
+                if (mData != null && mData.PreparedTick == ticksGame &&
+                    (!mData.IsCurrentDrawnMap || !mData.PaddedCameraRect.ExpandedBy(4).Contains(mote.Position)))
+                {
+                    isOffscreenAttached = true;
+                }
+            }
+
+            if (isSimple || isOffscreenAttached)
+            {
+                MoteProperties mp = mote.def.mote;
+                if (!mp.realTime)
+                {
+                    float ageSecs = (ticksGame - mote.spawnTick - mote.pausedTicks) * (1f / 60f);
+                    if (ageSecs >= mp.Lifespan)
+                    {
+                        CallMoteTick(mote);
+                        return;
+                    }
+                    if (mp.needsMaintenance)
+                    {
+                        int lastMaint = FieldAccess.MoteLastMaintainTick(mote);
+                        if (ticksGame > lastMaint && (!mp.fadeOutUnmaintained || ticksGame - lastMaint > mp.fadeOutTime.SecondsToTicks()))
+                        {
+                            CallMoteTick(mote);
+                            return;
+                        }
+                    }
+                    if (mp.growthRate != 0f)
+                    {
+                        float delta = mp.growthRate * (1f / 60f);
+                        Vector3 ls = mote.linearScale;
+                        mote.linearScale = new Vector3(Mathf.Max(ls.x + delta, 0.0001f), ls.y, Mathf.Max(ls.z + delta, 0.0001f));
+                    }
+                    if (mp.scalers != null)
+                    {
+                        mote.curvedScale = mp.scalers.ScaleAtTime(ageSecs);
+                    }
+                }
+                if (!mote.animationPaused)
+                {
+                    FieldAccess.MoteCurrentAnimationTick(mote)++;
+                }
+                if (mote.paused)
+                {
+                    mote.pausedTicks++;
+                }
+                if (isOffscreenAttached && mote.link1.Linked && !mote.link1.Target.ThingDestroyed &&
+                    (mote.detachAfterTicks == -1 || ticksGame - mote.spawnTick < mote.detachAfterTicks))
+                {
+                    Thing linkThing = mote.link1.Target.Thing;
+                    if (linkThing != null && linkThing.Spawned && linkThing.Map == mote.Map)
+                    {
+                        IntVec3 tp = linkThing.Position;
+                        if (tp != mote.Position && tp.InBounds(mote.Map))
+                        {
+                            mote.Position = tp;
+                        }
+                    }
+                }
+                return;
+            }
+
+            if (mType == typeof(MoteThrown) && mote.Spawned && mote.Map != null)
+            {
+                MoteThrown mt = (MoteThrown)mote;
+                MoteProperties mp = mt.def.mote;
+                if (!mp.realTime && mp.speedPerTime == 0f)
+                {
+                    const float dt = 1f / 60f;
+                    float ageSecs = (ticksGame - mt.spawnTick - mt.pausedTicks) * dt;
+                    if (ageSecs < mp.Lifespan)
+                    {
+                        bool maintOk = true;
+                        if (mp.needsMaintenance)
+                        {
+                            int lastMaint = FieldAccess.MoteLastMaintainTick(mt);
+                            if (ticksGame > lastMaint && (!mp.fadeOutUnmaintained || ticksGame - lastMaint > mp.fadeOutTime.SecondsToTicks()))
+                            {
+                                maintOk = false;
+                            }
+                        }
+
+                        if (maintOk)
+                        {
+                            ref Vector3 vel = ref FieldAccess.MoteThrownVelocity(mt);
+                            bool flying = mt.airTimeLeft > 0f;
+                            bool skidding = !flying && (vel.x * vel.x + vel.z * vel.z) > 0.0001f;
+                            Vector3 nextPos = mt.exactPosition;
+                            bool sameCellSafe = true;
+
+                            if (flying || skidding)
+                            {
+                                nextPos = mt.exactPosition + vel * dt;
+                                if (new IntVec3(nextPos) != mt.Position)
+                                {
+                                    sameCellSafe = false;
+                                }
+                                else if (flying && mt.airTimeLeft <= dt && !mp.landSound.NullOrUndefined())
+                                {
+                                    sameCellSafe = false;
+                                }
+                            }
+
+                            if (sameCellSafe)
+                            {
+                                if (mp.growthRate != 0f)
+                                {
+                                    float g = mp.growthRate * dt;
+                                    Vector3 ls = mt.linearScale;
+                                    mt.linearScale = new Vector3(Mathf.Max(ls.x + g, 0.0001f), ls.y, Mathf.Max(ls.z + g, 0.0001f));
+                                }
+                                if (mp.scalers != null)
+                                {
+                                    mt.curvedScale = mp.scalers.ScaleAtTime(ageSecs);
+                                }
+                                if (flying || skidding)
+                                {
+                                    mt.exactPosition = nextPos;
+                                    if (mp.rotateTowardsMoveDirection && vel != default)
+                                    {
+                                        mt.exactRotation = vel.AngleFlat();
+                                    }
+                                    else
+                                    {
+                                        mt.exactRotation += mt.rotationRate * dt;
+                                    }
+                                    vel += mp.acceleration * dt;
+                                    if (mt.airTimeLeft > 0f)
+                                    {
+                                        mt.airTimeLeft -= dt;
+                                        if (mt.airTimeLeft < 0f)
+                                        {
+                                            mt.airTimeLeft = 0f;
+                                        }
+                                    }
+                                    if (mt.airTimeLeft <= 0f && (vel.x * vel.x + vel.z * vel.z) > 0.0001f)
+                                    {
+                                        float sm = FieldAccess.MoteSkidSpeedMult(mt);
+                                        mt.Speed *= sm;
+                                        mt.rotationRate *= sm;
+                                        if (mt.Speed < 0.02f)
+                                        {
+                                            mt.Speed = 0f;
+                                        }
+                                    }
+                                }
+                                if (!mt.animationPaused)
+                                {
+                                    FieldAccess.MoteCurrentAnimationTick(mt)++;
+                                }
+                                if (mt.paused)
+                                {
+                                    mt.pausedTicks++;
+                                }
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+
+            CallMoteTick(mote);
+        }
+        catch (Exception value)
+        {
+            LogTickException(mote, value);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsDriverAtToil(JobDriver driver, Toil expectedToil)
+    {
+        List<Toil> toils = FieldAccess.DriverToils(driver);
+        int idx = FieldAccess.DriverCurToilIndex(driver);
+        return (uint)idx < (uint)toils.Count && toils[idx] == expectedToil;
+    }
+
+    private static void SafeCommitPreTickActionsOnly(Pawn pawn, JobDriver driver, Toil curToil)
+    {
+        if (pawn == null || pawn.Destroyed || pawn.Dead) return;
+        try
+        {
+            Pawn_JobTracker jobs = pawn.jobs;
+            if (jobs != null)
+            {
+                if (driver != null && jobs.curDriver == driver && IsDriverAtToil(driver, curToil) && !FieldAccess.DriverWantBeginNextToil(driver))
+                {
+                    try
+                    {
+                        driver.ticksLeftThisToil--;
+                        driver.debugTicksSpentThisToil++;
+                        Job startingJob = jobs.curJob;
+                        int startingJobId = startingJob?.loadID ?? -1;
+                        List<Action> preActions = curToil.preTickActions;
+                        bool changed = false;
+                        if (preActions != null)
+                        {
+                            for (int i = 0; i < preActions.Count; i++)
+                            {
+                                preActions[i]();
+                                Job nowJob = jobs.curJob;
+                                if (nowJob != startingJob || (nowJob != null && nowJob.loadID != startingJobId) || !IsDriverAtToil(driver, curToil) || FieldAccess.DriverWantBeginNextToil(driver))
+                                {
+                                    changed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!changed)
+                        {
+                            curToil.tickAction?.Invoke();
+                            jobs.curJob?.mote?.Maintain();
+                        }
+                    }
+                    catch (Exception driverEx)
+                    {
+                        JobUtility.TryStartErrorRecoverJob(pawn, "Exception in JobDriver tick for pawn " + pawn.ToStringSafe(), driverEx, driver);
+                    }
+                    FieldAccess.JobsGivenThisTick(jobs) = 0;
+                    FieldAccess.JobsGivenThisTickTextual(jobs) = "";
+                }
+                else
+                {
+                    jobs.JobTrackerTick();
+                }
+            }
+
+            if (!pawn.Destroyed)
+            {
+                if (pawn.InMentalState)
+                {
+                    pawn.Drawer?.renderer?.EffectersTick(pawn.Suspended || pawn.IsWorldPawn());
+                }
+                FieldAccess.ThingTickDelta(pawn)++;
+            }
+        }
+        catch (Exception value)
+        {
+            LogTickException(pawn, value);
+        }
+    }
+
+    private static void SafeCommitHoldersOnly(Pawn pawn, int ticksGame)
+    {
+        if (pawn == null || pawn.Destroyed) return;
+        try
+        {
+            FastPawnTickPatches.TickPawnHoldersFast(pawn, ticksGame);
+        }
+        catch (Exception value)
+        {
+            LogTickException(pawn, value);
+        }
+    }
+
+    private static void SafeCommitIntervalOnly(Pawn pawn, int ticksGame)
+    {
+        if (pawn == null || pawn.Destroyed) return;
+        try
+        {
+            int delta = FieldAccess.ThingTickDelta(pawn);
+            if (delta < 1) delta = 1;
+            CallPawnTickInterval(pawn, delta);
+            FieldAccess.ThingTickDelta(pawn) = 0;
+            if (!pawn.Destroyed)
+            {
+                FastPawnTickPatches.TickPawnHoldersFast(pawn, ticksGame);
+            }
+        }
+        catch (Exception value)
+        {
+            LogTickException(pawn, value);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SafeFastPawnDoTick(Pawn pawn, int ticksGame)
+    {
+        try
+        {
+            FastDoPawnTick(pawn, ticksGame);
+        }
+        catch (Exception value)
+        {
+            LogTickException(pawn, value);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SafeDoTick(Thing thing)
+    {
+        try
+        {
+            thing.DoTick();
+        }
+        catch (Exception value)
+        {
+            LogTickException(thing, value);
+        }
+    }
+
+    private static void LogTickException(Thing thing, Exception value)
+    {
+        string loc = thing.Spawned ? $" (at {thing.Position})" : "";
+        if (Prefs.DevMode)
+        {
+            Log.Error($"Exception ticking {thing.ToStringSafe()}{loc}: {value}");
+        }
+        else
+        {
+            Log.ErrorOnce($"Exception ticking {thing.ToStringSafe()}{loc}. Suppressing further errors. Exception: {value}", thing.thingIDNumber ^ 0x22627165);
+        }
+    }
+
+    private static ToilPreActionAccessor ResolveToilPreActionAccessor(Type targetType)
+    {
+        return ToilPreActionCache.GetOrAdd(targetType, static t =>
+        {
+            if (t.DeclaringType == typeof(ToilJumpConditions))
+            {
+                FieldInfo fJump = null;
+                FieldInfo[] jFields = t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                for (int i = 0; i < jFields.Length; i++)
+                {
+                    if (jFields[i].FieldType == typeof(Func<bool>))
+                    {
+                        fJump = jFields[i];
+                        break;
+                    }
+                }
+                if (fJump != null)
+                {
+                    var dm = new System.Reflection.Emit.DynamicMethod("RimTurbo_GetToilJumpCond", typeof(Func<bool>), new[] { typeof(object) }, t, skipVisibility: true);
+                    var il = dm.GetILGenerator();
+                    il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+                    il.Emit(System.Reflection.Emit.OpCodes.Castclass, t);
+                    il.Emit(System.Reflection.Emit.OpCodes.Ldfld, fJump);
+                    il.Emit(System.Reflection.Emit.OpCodes.Ret);
+                    return new ToilPreActionAccessor(3, null, null, (Func<object, Func<bool>>)dm.CreateDelegate(typeof(Func<object, Func<bool>>)));
+                }
+                return default;
+            }
+
+            if (t.DeclaringType != typeof(ToilEffects))
+            {
+                return default;
+            }
+            FieldInfo fEff = null;
+            FieldInfo fSus = null;
+            FieldInfo[] fields = t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            for (int i = 0; i < fields.Length; i++)
+            {
+                if (fields[i].FieldType == typeof(Effecter)) fEff = fields[i];
+                else if (fields[i].FieldType == typeof(Verse.Sound.Sustainer)) fSus = fields[i];
+            }
+            if (fEff != null)
+            {
+                var dm = new System.Reflection.Emit.DynamicMethod("RimTurbo_GetToilEffecter", typeof(Effecter), new[] { typeof(object) }, t, skipVisibility: true);
+                var il = dm.GetILGenerator();
+                il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+                il.Emit(System.Reflection.Emit.OpCodes.Castclass, t);
+                il.Emit(System.Reflection.Emit.OpCodes.Ldfld, fEff);
+                il.Emit(System.Reflection.Emit.OpCodes.Ret);
+                return new ToilPreActionAccessor(2, null, (Func<object, Effecter>)dm.CreateDelegate(typeof(Func<object, Effecter>)));
+            }
+            if (fSus != null)
+            {
+                var dm = new System.Reflection.Emit.DynamicMethod("RimTurbo_GetToilSustainer", typeof(Verse.Sound.Sustainer), new[] { typeof(object) }, t, skipVisibility: true);
+                var il = dm.GetILGenerator();
+                il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+                il.Emit(System.Reflection.Emit.OpCodes.Castclass, t);
+                il.Emit(System.Reflection.Emit.OpCodes.Ldfld, fSus);
+                il.Emit(System.Reflection.Emit.OpCodes.Ret);
+                return new ToilPreActionAccessor(1, (Func<object, Verse.Sound.Sustainer>)dm.CreateDelegate(typeof(Func<object, Verse.Sound.Sustainer>)), null);
+            }
+            return default;
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsNoOpTickAction(JobDriver driver, Toil curToil)
+    {
+        if (curToil.tickAction == null) return true;
+        if (driver.GetType() == typeof(JobDriver_DoBill) && curToil.debugName == "DoRecipeWork")
+        {
+            Thing targB = driver.job.GetTarget(TargetIndex.B).Thing;
+            if (targB is UnfinishedThing && targB.Destroyed) return false;
+
+            Thing targA = driver.job.GetTarget(TargetIndex.A).Thing;
+            if (targA is not IBillGiverWithTickAction) return true;
+            if (targA is Building_WorkTable wt)
+            {
+                Type wtType = wt.GetType();
+                if ((wtType == typeof(Building_WorkTable) || (wtType == typeof(Building_WorkTable_HeatPush) && !wt.IsHashIntervalTick(30))) &&
+                    wt.CanWorkWithoutFuel &&
+                    !DefHasMoteEmitterCache.GetOrAdd(wt.def.shortHash, _ => wt.def.HasComp(typeof(CompMoteEmitter))))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static bool TryVerifyWorkerSafePreTickActions(
+        JobDriver driver,
+        Toil curToil,
+        Pawn pawn,
+        MapSpatialCache.MapData mapData,
+        int ticksGame,
+        out Effecter workerEff,
+        out Verse.Sound.Sustainer workerSus,
+        out bool isOffscreen)
+    {
+        workerEff = null;
+        workerSus = null;
+        isOffscreen = false;
+        List<Action> preActions = curToil.preTickActions;
+        if (preActions == null || preActions.Count == 0) return true;
+
+        if (driver.GetType() == typeof(JobDriver_Goto) && !driver.job.exitMapOnArrival && preActions.Count == 1)
+        {
+            return true;
+        }
+
+        if (preActions.Count > 6)
+        {
+            return false;
+        }
+
+        isOffscreen = !mapData.IsCurrentDrawnMap || !mapData.PaddedCameraRect.ExpandedBy(12).Contains(pawn.Position);
+        if (isOffscreen &&
+            driver.job != null &&
+            driver.job.targetA.IsValid &&
+            driver.job.targetA.Cell.InBounds(pawn.Map) &&
+            (driver.job.targetA.Cell - pawn.Position).LengthHorizontalSquared > 25)
+        {
+            isOffscreen = false;
+        }
+
+        for (int i = 0; i < preActions.Count; i++)
+        {
+            object target = preActions[i]?.Target;
+            if (target == null) return false;
+
+            ToilPreActionAccessor acc = ResolveToilPreActionAccessor(target.GetType());
+            if (acc.Kind == 1)
+            {
+                Verse.Sound.Sustainer s = acc.GetSustainer(target);
+                if (s == null || s.Ended || s.info.Maintenance != Verse.Sound.MaintenanceType.PerTick || workerSus != null) return false;
+                workerSus = s;
+            }
+            else if (acc.Kind == 2)
+            {
+                Effecter eff = acc.GetEffecter(target);
+                if (eff == null || workerEff != null) return false;
+                List<SubEffecter> children = eff.children;
+                for (int c = 0; c < children.Count; c++)
+                {
+                    SubEffecter child = children[c];
+                    if (child is SubEffecter_CameraShake) return false;
+                    if (child is SubEffecter_Sustainer ses)
+                    {
+                        Verse.Sound.Sustainer es = FieldAccess.SubEffecterSustainerField(ses);
+                        if (es == null || es.Ended || es.info.Maintenance != Verse.Sound.MaintenanceType.PerTick) return false;
+                        continue;
+                    }
+
+                    // Always validate concrete SubEffecter type (both on-screen and off-screen) and preserve 3D positional audio!
+                    Type ct = child.GetType();
+                    SubEffecterDef cDef = child.def;
+                    bool drawsOffscreen = (cDef.moteDef != null && cDef.moteDef.drawOffscreen) ||
+                                          (cDef.fleckDef != null && cDef.fleckDef.drawOffscreen);
+
+                    if (ct == typeof(SubEffecter_SoundIntermittent))
+                    {
+                        if (FieldAccess.SoundIntermTicksUntil((SubEffecter_SoundIntermittent)child) <= 1) return false;
+                    }
+                    else if (ct == typeof(SubEffecter_SprayerContinuous))
+                    {
+                        if (isOffscreen)
+                        {
+                            if (drawsOffscreen) return false;
+                        }
+                        else
+                        {
+                            var sc = (SubEffecter_SprayerContinuous)child;
+                            if (FieldAccess.SprayerContMoteCount(sc) < sc.def.maxMoteCount && FieldAccess.SprayerContTicksUntilMote(sc) <= 1) return false;
+                        }
+                    }
+                    else if (ct == typeof(SubEffecter_DrifterEmoteContinuous))
+                    {
+                        if (isOffscreen)
+                        {
+                            if (drawsOffscreen) return false;
+                        }
+                        else if (FieldAccess.DrifterContTicksUntilMote((SubEffecter_DrifterEmoteContinuous)child) <= 1)
+                        {
+                            return false;
+                        }
+                    }
+                    else if (ct == typeof(SubEffecter_SprayerChance))
+                    {
+                        if (isOffscreen && drawsOffscreen) return false;
+                        if (!isOffscreen || cDef.soundDef != null)
+                        {
+                            var sch = (SubEffecter_SprayerChance)child;
+                            if (ticksGame >= FieldAccess.SprayerChanceLastSpawned(sch) + cDef.chancePeriodTicks &&
+                                ticksGame < FieldAccess.SprayerChanceLifespanMax(sch) &&
+                                FieldAccess.SprayerChanceTicksUntil(sch) <= 1)
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                    else if (ct == typeof(SubEffecter_InteractSymbol))
+                    {
+                        if ((!isOffscreen || drawsOffscreen) && FieldAccess.SubEffecterInteractMote((SubEffecter_InteractSymbol)child) == null) return false;
+                    }
+                    else if (ct == typeof(SubEffecter_ProgressBar))
+                    {
+                        if ((!isOffscreen || drawsOffscreen) && ((SubEffecter_ProgressBar)child).mote == null) return false;
+                    }
+                    else if (ct != typeof(SubEffecter_SprayerTriggered) &&
+                             ct != typeof(SubEffecter_DrifterEmoteTriggered) &&
+                             ct != typeof(SubEffecter_SoundTriggered))
+                    {
+                        return false;
+                    }
+                }
+                workerEff = eff;
+            }
+            else if (acc.Kind == 3)
+            {
+                Func<bool> jumpCond = acc.GetJumpCond(target);
+                if (jumpCond == null || jumpCond()) return false;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StepWorkerEffecter(Effecter eff, bool isOffscreen)
+    {
+        List<SubEffecter> children = eff.children;
+        for (int c = 0; c < children.Count; c++)
+        {
+            SubEffecter child = children[c];
+            if (child is SubEffecter_Sustainer ses)
+            {
+                Verse.Sound.Sustainer es = FieldAccess.SubEffecterSustainerField(ses);
+                if (es != null && !es.Ended) es.Maintain();
+            }
+            else if (child is SubEffecter_SoundIntermittent si)
+            {
+                FieldAccess.SoundIntermTicksUntil(si)--;
+            }
+            else if (child is SubEffecter_SprayerChance sch)
+            {
+                if (!isOffscreen || sch.def.soundDef != null)
+                {
+                    FieldAccess.SprayerChanceTicksUntil(sch)--;
+                }
+            }
+            else if (!isOffscreen)
+            {
+                if (child is SubEffecter_SprayerContinuous sc)
+                {
+                    if (FieldAccess.SprayerContMoteCount(sc) < sc.def.maxMoteCount) FieldAccess.SprayerContTicksUntilMote(sc)--;
+                }
+                else if (child is SubEffecter_DrifterEmoteContinuous dc)
+                {
+                    FieldAccess.DrifterContTicksUntilMote(dc)--;
+                }
+            }
+        }
+    }
+
+    private static bool TryBuildParallelPawnItem(
+        Pawn pawn,
+        int ticksGame,
+        bool anySelected,
+        bool enableStats,
+        bool enableNeeds,
+        out ParallelPawnWork work,
+        out bool needsMainCommit)
+    {
+        work = default;
+        needsMainCommit = true;
+        if (!pawn.Spawned || pawn.Dead || pawn.Suspended) return false;
+
+        Map map = pawn.Map;
+        MapSpatialCache.MapData mapData = MapSpatialCache.GetOrCreate(map);
+
+        int nextDelta = FieldAccess.ThingTickDelta(pawn) + 1;
+        int rate = GetPawnRateFast(pawn, mapData);
+        bool runsInterval = nextDelta >= rate || GenTicks.IsTickInterval(CallUpdateRateTickOffset(pawn), rate);
+
+        Pawn_JobTracker jobs = pawn.jobs;
+        JobDriver driver = jobs?.curDriver;
+        Toil curToil = null;
+        bool validToil = false;
+        if (driver != null && !driver.ended && driver.job != null && driver.job == jobs.curJob && !FieldAccess.DriverWantBeginNextToil(driver))
+        {
+            List<Toil> toils = FieldAccess.DriverToils(driver);
+            int toilIdx = FieldAccess.DriverCurToilIndex(driver);
+            if ((uint)toilIdx < (uint)toils.Count)
+            {
+                curToil = toils[toilIdx];
+                validToil = curToil != null;
+            }
+        }
+
+        Pawn_PathFollower pather = pawn.pather;
+        bool isMoving = pather != null && FieldAccess.PatherMoving(pather);
+        Pawn_StanceTracker stances = pawn.stances;
+        bool fullBodyBusy = stances != null && stances.FullBodyBusy;
+
+        // Try Full Parallel Step or Light PreTickActions-Only Step when not on rare tick (even if runsInterval == true, Phase 1 runs on Worker Core!)
+        if (validToil &&
+            !pawn.IsHashIntervalTick(250) &&
+            !pawn.InMentalState &&
+            stances != null &&
+            (!anySelected || pawn.Faction == Faction.OfPlayer) &&
+            mapData != null &&
+            !mapData.HasActiveBloodRain &&
+            pather != null &&
+            !pather.debugDisabled)
+        {
+            int posIdx = map.cellIndices.CellToIndex(pawn.Position);
+            bool noCollide = (!pawn.mindState.anyCloseHostilesRecently && !pawn.IsShambler) || pawn.Downed;
+            bool safeOnCell = noCollide ||
+                              ((uint)posIdx < (uint)mapData.PawnCountPerCell.Length &&
+                               (mapData.PawnCountPerCell[posIdx] <= 1 || FastPawnTickPatches.HasNoCollidingPawnAtFast(pawn, driver.job, driver, posIdx, map, standingOnlyAndUseId: true)));
+            if (safeOnCell)
+            {
+                ParallelOpKind stepKind = 0;
+                float walkCost = 0f;
+                bool noJobMote = driver.job.mote == null;
+                bool hasWarmupSustainer = false;
+                Effecter workerEff = null;
+                Verse.Sound.Sustainer workerSus = null;
+                bool isOffscreenEff = false;
+                bool walkModeOk = curToil.defaultCompleteMode == ToilCompleteMode.PatherArrival ||
+                                  curToil.defaultCompleteMode == ToilCompleteMode.Never ||
+                                  (curToil.defaultCompleteMode == ToilCompleteMode.Delay && driver.ticksLeftThisToil > 1);
+
+                if (!fullBodyBusy)
+                {
+                    bool hasNoOpPreTick = noJobMote &&
+                                          IsNoOpTickAction(driver, curToil) &&
+                                          TryVerifyWorkerSafePreTickActions(driver, curToil, pawn, mapData, ticksGame, out workerEff, out workerSus, out isOffscreenEff);
+
+                    if (hasNoOpPreTick)
+                    {
+                        if (!isMoving)
+                        {
+                            if (pather.curPath == null)
+                            {
+                                if ((curToil.defaultCompleteMode == ToilCompleteMode.Delay && driver.ticksLeftThisToil > 1) ||
+                                    curToil.defaultCompleteMode == ToilCompleteMode.Never)
+                                {
+                                    stepKind = ParallelOpKind.FullPawnStepDelay;
+                                }
+                            }
+                        }
+                        else if (walkModeOk && pather.curPath != null && pather.curPathRequest == null && !pawn.IsHashIntervalTick(30))
+                        {
+                            if (TryCheckMidCellWalkSafe(pawn, driver, pather, map, mapData, noCollide, out walkCost))
+                            {
+                                stepKind = ParallelOpKind.FullPawnStepWalk;
+                            }
+                        }
+                    }
+                    else if (!isMoving && pather.curPath == null)
+                    {
+                        if (noJobMote &&
+                            curToil.preTickActions == null &&
+                            curToil.tickAction != null &&
+                            curToil.defaultCompleteMode == ToilCompleteMode.Never &&
+                            driver.GetType() == typeof(JobDriver_LayDown) &&
+                            driver.asleep &&
+                            !pawn.IsHashIntervalTick(15) &&
+                            !pawn.IsHashIntervalTick(100) &&
+                            !pawn.IsHashIntervalTick(211) &&
+                            !pawn.IsHashIntervalTick(2500) &&
+                            (pawn.mindState == null || pawn.mindState.applyBedThoughtsTick == 0 || ticksGame < pawn.mindState.applyBedThoughtsTick))
+                        {
+                            stepKind = ParallelOpKind.FullPawnStepSleep;
+                        }
+                        else if ((curToil.defaultCompleteMode == ToilCompleteMode.Delay && driver.ticksLeftThisToil > 1) ||
+                                 curToil.defaultCompleteMode == ToilCompleteMode.Never)
+                        {
+                            stepKind = ParallelOpKind.PreTickActionsLightCommit;
+                        }
+                    }
+                    else if (isMoving &&
+                             walkModeOk &&
+                             pather.curPath != null &&
+                             pather.curPathRequest == null &&
+                             !pawn.IsHashIntervalTick(30))
+                    {
+                        if (TryCheckMidCellWalkSafe(pawn, driver, pather, map, mapData, noCollide, out walkCost))
+                        {
+                            stepKind = ParallelOpKind.WalkWithPreTickActions;
+                        }
+                    }
+                }
+                else if (!isMoving &&
+                         stances.curStance != null &&
+                         !stances.stunner.Stunned &&
+                         ((curToil.defaultCompleteMode == ToilCompleteMode.Delay && driver.ticksLeftThisToil > 1) ||
+                          curToil.defaultCompleteMode == ToilCompleteMode.Never ||
+                          curToil.defaultCompleteMode == ToilCompleteMode.FinishedBusy))
+                {
+                    Type stType = stances.curStance.GetType();
+                    if (stType == typeof(Stance_Cooldown) && ((Stance_Cooldown)stances.curStance).ticksLeft > 1)
+                    {
+                        stepKind = (curToil.preTickActions == null && curToil.tickAction == null && noJobMote)
+                            ? ParallelOpKind.FullPawnStepCooldown
+                            : ParallelOpKind.CooldownWithLightCommit;
+                    }
+                    else if (stType == typeof(Stance_Warmup))
+                    {
+                        Stance_Warmup sw = (Stance_Warmup)stances.curStance;
+                        if (sw.ticksLeft > 1 &&
+                            !FieldAccess.WarmupNeedsReInit(sw) &&
+                            FieldAccess.WarmupEffecter(sw) == null)
+                        {
+                            hasWarmupSustainer = FieldAccess.WarmupSustainer(sw) != null ||
+                                                 FieldAccess.WarmupAimLineMote(sw) != null ||
+                                                 FieldAccess.WarmupAimTargetMote(sw) != null ||
+                                                 FieldAccess.WarmupAimChargeMote(sw) != null;
+                            stepKind = (curToil.preTickActions == null && curToil.tickAction == null && noJobMote)
+                                ? ParallelOpKind.FullPawnStepWarmup
+                                : ParallelOpKind.WarmupWithLightCommit;
+                        }
+                    }
+                }
+
+                if (stepKind != 0 && TurboSpinPool.RecordProfileTimings) Interlocked.Increment(ref DiagStepKindCandidate);
+                if (stepKind != 0 && FastPawnTickPatches.PawnHasNoPerTickSpecials(pawn, isMoving, ticksGame, out byte workerSpecialsMask))
+                {
+                    WarmFlags stepWarm = WarmFlags.None;
+                    if (enableStats && isMoving && pather.nextCellCostLeft <= 4f)
+                    {
+                        stepWarm |= WarmFlags.MoveStat;
+                    }
+                    if (runsInterval)
+                    {
+                        bool is150 = pawn.IsHashIntervalTick(150, nextDelta);
+                        if (enableStats && (is150 || pawn.IsHashIntervalTick(60, nextDelta)))
+                        {
+                            stepWarm |= WarmFlags.IntervalStats;
+                        }
+                        if (enableNeeds)
+                        {
+                            if (is150)
+                            {
+                                if (pawn.needs?.beauty != null) stepWarm |= WarmFlags.Beauty;
+                                if (pawn.needs?.roomsize != null) stepWarm |= WarmFlags.RoomSize;
+                                if (pawn.needs?.mood?.thoughts?.situational != null) stepWarm |= WarmFlags.SituationalThoughts;
+                            }
+                            if (ModsConfig.IdeologyActive && pawn.Ideo != null && pawn.IsHashIntervalTick(900, nextDelta))
+                            {
+                                stepWarm |= WarmFlags.Style;
+                            }
+                        }
+                    }
+
+                    bool needsHolders = FastPawnTickPatches.PawnHasTickableHeldThingThisTick(pawn, ticksGame);
+                    needsMainCommit = false;
+                    work = new ParallelPawnWork
+                    {
+                        Pawn = pawn,
+                        Driver = driver,
+                        CurToil = curToil,
+                        WorkerEffecter = workerEff,
+                        WorkerSustainer = workerSus,
+                        WalkCost = walkCost,
+                        Kind = stepKind,
+                        Warm = stepWarm,
+                        FallbackToMain = false,
+                        ReadyForLightCommit = false,
+                        NeedsIntervalCommit = runsInterval,
+                        NeedsHoldersCommit = needsHolders,
+                        NeedsWarmupSustainerMaintain = hasWarmupSustainer,
+                        IsOffscreenEffecter = isOffscreenEff,
+                        WorkerSpecialsMask = workerSpecialsMask
+                    };
+                    return true;
+                }
+            }
+        }
+
+        // Otherwise pawn commits on Main Thread — pack CheckCurrentToilEndOrFail + Stat/Beauty/Style/SituationalThought work onto Worker Cores!
+        WarmFlags flags = WarmFlags.None;
+        StatDef jobStat = null;
+
+        if (validToil && ((driver.globalFailConditions != null && driver.globalFailConditions.Count > 0) ||
+                          (curToil.endConditions != null && curToil.endConditions.Count > 0)))
+        {
+            flags |= WarmFlags.VerifyEndOrFail;
+        }
+
+        if (enableStats && isMoving && pather.nextCellCostLeft <= 4f)
+        {
+            flags |= WarmFlags.MoveStat;
+        }
+
+        if (runsInterval)
+        {
+            bool is150 = pawn.IsHashIntervalTick(150, nextDelta);
+            if (enableStats)
+            {
+                if (is150 || pawn.IsHashIntervalTick(60, nextDelta))
+                {
+                    flags |= WarmFlags.IntervalStats;
+                }
+                Job curJob = pawn.CurJob;
+                if (curJob != null && pawn.RaceProps.Humanlike)
+                {
+                    JobDef jd = curJob.def;
+                    if (jd == JobDefOf.Repair || jd == JobDefOf.FinishFrame || jd == JobDefOf.Deconstruct || jd == JobDefOf.BuildRoof)
+                        jobStat = StatDefOf.ConstructionSpeed;
+                    else if (jd == JobDefOf.Sow || jd == JobDefOf.Harvest || jd == JobDefOf.HarvestDesignated || jd == JobDefOf.CutPlant)
+                        jobStat = StatDefOf.PlantWorkSpeed;
+                    else if (jd == JobDefOf.Research)
+                        jobStat = StatDefOf.ResearchSpeed;
+                    else if (jd == JobDefOf.DoBill)
+                        jobStat = StatDefOf.GeneralLaborSpeed;
+
+                    flags |= WarmFlags.WorkStats;
+                }
+            }
+            if (enableNeeds)
+            {
+                if (is150)
+                {
+                    if (pawn.needs?.beauty != null)
+                    {
+                        flags |= WarmFlags.Beauty;
+                    }
+                    if (pawn.needs?.roomsize != null)
+                    {
+                        flags |= WarmFlags.RoomSize;
+                    }
+                    if (pawn.needs?.mood?.thoughts?.situational != null)
+                    {
+                        flags |= WarmFlags.SituationalThoughts;
+                    }
+                }
+                if (ModsConfig.IdeologyActive && pawn.Ideo != null && pawn.IsHashIntervalTick(900, nextDelta))
+                {
+                    flags |= WarmFlags.Style;
+                }
+            }
+        }
+
+        if (flags == WarmFlags.None) return false;
+
+        work = new ParallelPawnWork
+        {
+            Pawn = pawn,
+            Driver = driver,
+            CurToil = curToil,
+            JobStat = jobStat,
+            Kind = ParallelOpKind.VerifyAndWarmOnly,
+            Warm = flags
+        };
+        return true;
+    }
+
+    private static void MaintainWarmupVisuals(Stance_Warmup sw)
+    {
+        var sus = FieldAccess.WarmupSustainer(sw);
+        if (sus != null && !sus.Ended) sus.Maintain();
+
+        Mote lineMote = FieldAccess.WarmupAimLineMote(sw);
+        Mote targMote = FieldAccess.WarmupAimTargetMote(sw);
+        Mote chgMote = FieldAccess.WarmupAimChargeMote(sw);
+        if ((lineMote != null || targMote != null || chgMote != null) && sw.verb?.Caster != null && sw.verb.Caster.Spawned)
+        {
+            Thing caster = sw.verb.Caster;
+            Vector3 targCenter = sw.focusTarg.CenterVector3;
+            Vector3 aimDir = targCenter - caster.DrawPos;
+            aimDir.y = 0f;
+            aimDir.Normalize();
+            float exactRot = aimDir.AngleFlat();
+            bool stunned = sw.stanceTracker.stunner.Stunned;
+
+            if (lineMote != null)
+            {
+                lineMote.paused = stunned;
+                lineMote.Maintain();
+                float? fixedLen = sw.verb.verbProps.aimingLineMoteFixedLength;
+                Vector3 tp = fixedLen.HasValue ? (caster.DrawPos + aimDir * fixedLen.Value) : targCenter;
+                IntVec3 cell = tp.ToIntVec3();
+                ((MoteDualAttached)lineMote).UpdateTargets(caster, new TargetInfo(cell, caster.Map), Vector3.zero, tp - cell.ToVector3Shifted());
+            }
+            if (targMote != null)
+            {
+                targMote.paused = stunned;
+                targMote.exactPosition = targCenter;
+                targMote.exactRotation = exactRot;
+                targMote.Maintain();
+            }
+            if (chgMote != null)
+            {
+                chgMote.paused = stunned;
+                chgMote.exactRotation = exactRot;
+                chgMote.exactPosition = caster.Position.ToVector3Shifted() + aimDir * sw.verb.verbProps.aimingChargeMoteOffset;
+                chgMote.Maintain();
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryCheckMidCellWalkSafe(Pawn pawn, JobDriver driver, Pawn_PathFollower pather, Map map, MapSpatialCache.MapData mapData, bool noCollide, out float walkCost)
+    {
+        walkCost = 0f;
+        LocalTargetInfo dest = FieldAccess.PatherDestination(pather);
+        PathEndMode peMode = FieldAccess.PatherPeMode(pather);
+        int minSafeDistSq = !dest.HasThing
+            ? (peMode == PathEndMode.OnCell ? 0 : 2)
+            : ((dest.Thing.def.size.x == 1 && dest.Thing.def.size.z == 1) ? 2 : 16);
+        IntVec3 nextCell = pather.nextCell;
+        if (dest.IsValid && nextCell.InBounds(map) &&
+            ((pawn.Position - dest.Cell).LengthHorizontalSquared > minSafeDistSq ||
+             !ReachabilityImmediate.CanReachImmediate(pawn.Position, dest, map, peMode, pawn)))
+        {
+            int nextIdx = map.cellIndices.CellToIndex(nextCell);
+            bool safeNextPawn = noCollide ||
+                                ((uint)nextIdx < (uint)mapData.PawnCountPerCell.Length &&
+                                 (mapData.PawnCountPerCell[nextIdx] == 0 || FastPawnTickPatches.HasNoCollidingPawnAtFast(pawn, driver.job, driver, nextIdx, map)));
+            if (safeNextPawn && FastPawnTickPatches.IsSafeNextEdifice(map.edificeGrid[nextIdx]))
+            {
+                walkCost = ComputeCostToPay(pawn, pather);
+                return pather.nextCellCostLeft > walkCost + 0.05f;
+            }
+        }
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WarmStatIfUncached(Pawn pawn, StatDef stat, int ticksGame)
+    {
+        if (stat != null && !FastStatCache.IsThingStatCachedInL2(pawn, stat, ticksGame))
+        {
+            _ = pawn.GetStatValue(stat);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float ComputeCostToPay(Pawn pawn, Pawn_PathFollower pather)
+    {
+        float num = 1f;
+        if (pawn.stances.stagger.Staggered)
+        {
+            num *= pawn.stances.stagger.StaggerMoveSpeedFactor;
+        }
+        if (pawn.Flying)
+        {
+            num *= pawn.RaceProps.flightSpeedFactor;
+        }
+        float minFloor = pather.nextCellCostTotal / 450f;
+        if (num < minFloor) num = minFloor;
+        return num;
+    }
+
+    private static void ExecutePawnWork(ref ParallelPawnWork item, int ticksGame, int workIndex)
+    {
+        Pawn pawn = item.Pawn;
+        if (pawn == null || pawn.Destroyed || pawn.Dead) return;
+
+        WarmFlags warm = item.Warm;
+        if (warm != WarmFlags.None)
+        {
+            if ((warm & WarmFlags.VerifyEndOrFail) != 0)
+            {
+                try
+                {
+                    if (EvaluateEndOrFailReadOnly(item.Driver, item.CurToil))
+                    {
+                        int slot = SlotOf(pawn.thingIDNumber);
+                        EndCheckPawnId[slot] = pawn.thingIDNumber;
+                        Volatile.Write(ref EndCheckPassedTick[slot], ticksGame);
+                    }
+                }
+                catch
+                {
+                    // Rare main-thread-dependent fail condition -> safely re-evaluated on Main Thread
+                }
+            }
+
+            try
+            {
+                if ((warm & WarmFlags.MoveStat) != 0) WarmStatIfUncached(pawn, StatDefOf.MoveSpeed, ticksGame);
+                if ((warm & WarmFlags.WorkStats) != 0)
+                {
+                    WarmStatIfUncached(pawn, StatDefOf.WorkSpeedGlobal, ticksGame);
+                    WarmStatIfUncached(pawn, StatDefOf.GlobalLearningFactor, ticksGame);
+                    if (item.JobStat != null) WarmStatIfUncached(pawn, item.JobStat, ticksGame);
+                }
+                if ((warm & WarmFlags.IntervalStats) != 0)
+                {
+                    WarmStatIfUncached(pawn, StatDefOf.ComfyTemperatureMin, ticksGame);
+                    WarmStatIfUncached(pawn, StatDefOf.ComfyTemperatureMax, ticksGame);
+                    WarmStatIfUncached(pawn, StatDefOf.MaxNutrition, ticksGame);
+                    if (pawn.RaceProps.Humanlike) WarmStatIfUncached(pawn, StatDefOf.MentalBreakThreshold, ticksGame);
+                    if (pawn.needs?.rest != null) WarmStatIfUncached(pawn, StatDefOf.RestFallRateFactor, ticksGame);
+                    if (pawn.needs?.joy != null) WarmStatIfUncached(pawn, StatDefOf.JoyFallRateFactor, ticksGame);
+                }
+                if ((warm & WarmFlags.Beauty) != 0)
+                {
+                    Need_Beauty nb = pawn.needs?.beauty;
+                    if (nb != null && FieldAccess.NeedBeautyLastTick(nb) != ticksGame)
+                    {
+                        float beautyLevel = (!pawn.Spawned || PawnUtility.IsBiologicallyOrArtificiallyBlind(pawn))
+                            ? 0.5f
+                            : Mathf.Clamp01(nb.def.baseLevel + MapSpatialCache.ComputeAverageBeautyThreadSafe(pawn.Position, pawn.Map, ticksGame) * 0.1f);
+                        FieldAccess.NeedBeautyLastVal(nb) = beautyLevel;
+                        FieldAccess.NeedBeautyLastTick(nb) = ticksGame;
+                    }
+                }
+                if ((warm & WarmFlags.RoomSize) != 0)
+                {
+                    _ = FastColonyThoughtCache.ComputeSpacePerceptibleThreadSafe(pawn, ticksGame);
+                }
+                if ((warm & WarmFlags.Style) != 0 && pawn.Ideo != null && pawn.Spawned)
+                {
+                    _ = MapSpatialCache.ComputeStyleDominanceFast(pawn.Position, pawn.Position, pawn.Map, pawn.Ideo, ticksGame);
+                }
+                if ((warm & WarmFlags.SituationalThoughts) != 0)
+                {
+                    FastPawnTickPatches.PreEvaluateThoughtsOnWorker(pawn, ticksGame, workIndex);
+                }
+            }
+            catch
+            {
+                // Ignore warm failure; main thread will compute if needed
+            }
+        }
+
+        if (item.Kind == ParallelOpKind.VerifyAndWarmOnly) return;
+
+        // Full Parallel Safe Pawn Step (Delay, Walk, Sleep) or Pre-Verified Light Commit!
+        try
+        {
+            JobDriver driver = item.Driver;
+            Toil curToil = item.CurToil;
+
+            if (!EvaluateEndOrFailReadOnly(driver, curToil))
+            {
+                if (TurboSpinPool.RecordProfileTimings) Interlocked.Increment(ref DiagFallbackEndFail);
+                item.FallbackToMain = true;
+                return;
+            }
+
+            StaggerHandler stagger = pawn.stances.stagger;
+            if (FieldAccess.StaggerEffectTicksLeftField(stagger) > 0 || FieldAccess.StaggerTicksLeftField(stagger) == 1)
+            {
+                if (TurboSpinPool.RecordProfileTimings) Interlocked.Increment(ref DiagFallbackStagger);
+                item.FallbackToMain = true;
+                return;
+            }
+
+            if (item.Kind == ParallelOpKind.PreTickActionsLightCommit)
+            {
+                if (FieldAccess.StaggerTicksLeftField(stagger) > 1) FieldAccess.StaggerTicksLeftField(stagger)--;
+                if (item.WorkerSpecialsMask != 0) RunWorkerSpecialsInline(pawn, item.WorkerSpecialsMask);
+                item.ReadyForLightCommit = true;
+                if (TurboSpinPool.RecordProfileTimings) Interlocked.Increment(ref DiagLightCommitDone);
+                return;
+            }
+
+            if (item.Kind == ParallelOpKind.WalkWithPreTickActions)
+            {
+                Pawn_PathFollower pather = pawn.pather;
+                FieldAccess.PatherCachedCollideNext(pather) = false;
+                FieldAccess.PatherLastBlocker(pather) = null;
+                pather.curPathJobIsStale = false;
+                pather.nextCellCostLeft -= item.WalkCost;
+                FieldAccess.PatherLastMovedTick(pather) = ticksGame;
+                FieldAccess.PatherCachedMovePct(pather) = Mathf.Clamp01(1f - (pather.nextCellCostLeft / pather.nextCellCostTotal));
+
+                if (FieldAccess.StaggerTicksLeftField(stagger) > 1) FieldAccess.StaggerTicksLeftField(stagger)--;
+                if (item.WorkerSpecialsMask != 0) RunWorkerSpecialsInline(pawn, item.WorkerSpecialsMask);
+                item.ReadyForLightCommit = true;
+                if (TurboSpinPool.RecordProfileTimings) Interlocked.Increment(ref DiagLightCommitDone);
+                return;
+            }
+
+            if (item.Kind == ParallelOpKind.CooldownWithLightCommit)
+            {
+                if (pawn.stances.curStance is Stance_Cooldown cdLight && cdLight.ticksLeft > 1 && !pawn.stances.stunner.Stunned)
+                {
+                    cdLight.ticksLeft--;
+                    pawn.stances.lastTickFullBodyBusy = ticksGame;
+                    if (FieldAccess.StaggerTicksLeftField(stagger) > 1) FieldAccess.StaggerTicksLeftField(stagger)--;
+                    if (item.WorkerSpecialsMask != 0) RunWorkerSpecialsInline(pawn, item.WorkerSpecialsMask);
+                    item.ReadyForLightCommit = true;
+                    if (TurboSpinPool.RecordProfileTimings) Interlocked.Increment(ref DiagLightCommitDone);
+                    return;
+                }
+                item.FallbackToMain = true;
+                return;
+            }
+
+            if (item.Kind == ParallelOpKind.WarmupWithLightCommit || item.Kind == ParallelOpKind.FullPawnStepWarmup)
+            {
+                if (pawn.stances.curStance is Stance_Warmup sw && sw.ticksLeft > 1 && !pawn.stances.stunner.Stunned)
+                {
+                    LocalTargetInfo ft = sw.focusTarg;
+                    if (ft.HasThing)
+                    {
+                        Thing fThing = ft.Thing;
+                        if (fThing == null || !fThing.Spawned || sw.verb == null)
+                        {
+                            item.FallbackToMain = true;
+                            return;
+                        }
+                        if (!FieldAccess.WarmupTargetStartedDowned(sw) && fThing is Pawn fp && fp.Downed)
+                        {
+                            item.FallbackToMain = true;
+                            return;
+                        }
+                        if (!FastWorkAndSearchPatches.TryReadCachedCanHitThreadSafe(sw.verb, pawn.Position, ft, ticksGame, out bool canHit) || !canHit)
+                        {
+                            item.FallbackToMain = true;
+                            return;
+                        }
+                    }
+                    if (pawn.mindState != null && ft == pawn.mindState.enemyTarget)
+                    {
+                        pawn.mindState.lastEngageTargetTick = ticksGame;
+                    }
+                    sw.ticksLeft--;
+                    pawn.stances.lastTickFullBodyBusy = ticksGame;
+                    if (item.Kind == ParallelOpKind.WarmupWithLightCommit)
+                    {
+                        if (FieldAccess.StaggerTicksLeftField(stagger) > 1) FieldAccess.StaggerTicksLeftField(stagger)--;
+                        if (item.WorkerSpecialsMask != 0) RunWorkerSpecialsInline(pawn, item.WorkerSpecialsMask);
+                        item.ReadyForLightCommit = true;
+                        if (TurboSpinPool.RecordProfileTimings) Interlocked.Increment(ref DiagLightCommitDone);
+                        return;
+                    }
+                }
+                else
+                {
+                    item.FallbackToMain = true;
+                    return;
+                }
+            }
+            else if (item.Kind == ParallelOpKind.FullPawnStepCooldown)
+            {
+                if (pawn.stances.curStance is Stance_Cooldown cd && cd.ticksLeft > 1 && !pawn.stances.stunner.Stunned)
+                {
+                    cd.ticksLeft--;
+                    pawn.stances.lastTickFullBodyBusy = ticksGame;
+                }
+                else
+                {
+                    item.FallbackToMain = true;
+                    return;
+                }
+            }
+            else if (item.Kind == ParallelOpKind.FullPawnStepSleep)
+            {
+                if (!driver.job.forceSleep && RestUtility.ShouldWakeUp(pawn))
+                {
+                    item.FallbackToMain = true;
+                    return;
+                }
+                if (pawn.needs?.rest != null)
+                {
+                    Building_Bed bed = driver.job.GetTarget(TargetIndex.A).Thing as Building_Bed;
+                    float eff = (bed == null || bed.def.statBases == null || !bed.def.statBases.StatListContains(StatDefOf.BedRestEffectiveness))
+                        ? StatDefOf.BedRestEffectiveness.valueIfMissing
+                        : bed.GetStatValue(StatDefOf.BedRestEffectiveness, applyPostProcess: true, 15);
+                    pawn.needs.rest.TickResting(eff);
+                }
+            }
+            else if (item.Kind == ParallelOpKind.FullPawnStepWalk)
+            {
+                Pawn_PathFollower pather = pawn.pather;
+                FieldAccess.PatherCachedCollideNext(pather) = false;
+                FieldAccess.PatherLastBlocker(pather) = null;
+                pather.curPathJobIsStale = false;
+                pather.nextCellCostLeft -= item.WalkCost;
+                FieldAccess.PatherLastMovedTick(pather) = ticksGame;
+                FieldAccess.PatherCachedMovePct(pather) = Mathf.Clamp01(1f - (pather.nextCellCostLeft / pather.nextCellCostTotal));
+            }
+
+            if (FieldAccess.StaggerTicksLeftField(stagger) > 1) FieldAccess.StaggerTicksLeftField(stagger)--;
+            if (item.WorkerSpecialsMask != 0) RunWorkerSpecialsInline(pawn, item.WorkerSpecialsMask);
+            if (item.WorkerSustainer != null && !item.WorkerSustainer.Ended) item.WorkerSustainer.Maintain();
+            if (item.WorkerEffecter != null) StepWorkerEffecter(item.WorkerEffecter, item.IsOffscreenEffecter);
+            driver.ticksLeftThisToil--;
+            driver.debugTicksSpentThisToil++;
+            FieldAccess.JobsGivenThisTick(pawn.jobs) = 0;
+            FieldAccess.JobsGivenThisTickTextual(pawn.jobs) = "";
+            FieldAccess.ThingTickDelta(pawn)++;
+            if (TurboSpinPool.RecordProfileTimings) Interlocked.Increment(ref DiagFullStepDone);
+        }
+        catch (Exception ex)
+        {
+            if (TurboSpinPool.RecordProfileTimings)
+            {
+                Interlocked.Increment(ref DiagFallbackCatch);
+                DiagFirstCatchError ??= ex.ToString();
+            }
+            item.FallbackToMain = true;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void RunWorkerSpecialsInline(Pawn pawn, byte specialsMask)
+    {
+        if ((specialsMask & 2) != 0) FastThingCompPatches.TickWorkerSafeGatherableCompsInline(pawn);
+        if ((specialsMask & 1) != 0) FastPawnTickPatches.TickPureCounterHediffsInline(pawn.health.hediffSet.hediffs);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool EvaluateEndOrFailReadOnly(JobDriver driver, Toil curToil)
+    {
+        if (driver is JobDriver_HaulToContainer)
+        {
+            Job curJob = driver.job;
+            if (curJob != null)
+            {
+                Thing tb = curJob.targetB.Thing;
+                Thing tc = curJob.targetC.Thing;
+                // JobDriver_HaulToContainer's FailOn delegate mutates job.targetB, job.targetC, and job.targetQueueB
+                // when targetB/targetC is unspawned or destroyed (e.g. Blueprint_Build -> Frame); defer to Main Thread!
+                if (tb == null || !tb.Spawned || tb.Destroyed || (tc != null && tc.Destroyed))
+                {
+                    throw DeferToMainThreadSignal;
+                }
+            }
+        }
+
+        List<Func<JobCondition>> gFails = driver.globalFailConditions;
+        if (gFails != null)
+        {
+            for (int i = 0; i < gFails.Count; i++)
+            {
+                if (gFails[i]() != JobCondition.Ongoing) return false;
+            }
+        }
+
+        List<Func<JobCondition>> tEnds = curToil.endConditions;
+        if (tEnds != null)
+        {
+            for (int i = 0; i < tEnds.Count; i++)
+            {
+                if (tEnds[i]() != JobCondition.Ongoing) return false;
+            }
+        }
+
+        return true;
+    }
+}

@@ -1,0 +1,26 @@
+# .NET / MSBuild intermediates
+Source/**/bin/
+Source/**/obj/
+*.deps.json
+
+# Local benchmark runtime saves, caches, and raw iteration dumps
+Benchmarks/SaveData/
+Benchmarks/Results/
+Benchmarks/Results_1.6/
+
+# Release & Workshop packaging staging outputs
+Dist/
+Release/
+.workshop-backup/
+
+# IDE & OS artifacts
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+Thumbs.db
+Desktop.ini
+.DS_Store

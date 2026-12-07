@@ -1,0 +1,77 @@
+[h1]RimTurbo 1.7 — Multi-Core & Algorithmic Engine for 100+ Colonist Colonies[/h1]
+
+[b]RimTurbo 1.7[/b] is a next-generation performance optimizer and large-colony UX suite built specifically for [b]RimWorld 1.7 (Waylith / .NET)[/b] across [b]Core and all 5 official DLCs[/b] ([i]Royalty, Ideology, Biotech, Anomaly, Odyssey[/i]).
+
+Unlike aggressive tick-throttling mods that skip pawn AI or degrade simulation accuracy, [b]RimTurbo 1.7 maintains 100% vanilla simulation parity[/b] — dispatching thread-safe pre-tick & pawn workloads across high-performance CPU [b]P-cores[/b], eliminating redundant recomputations with cache-line-aligned SeqLock caches, and equipping you with purpose-built tools to command 100+ colonists effortlessly.
+
+[i]100% safe to add or remove mid-save (writes zero custom data to save files).[/i]
+
+[hr][/hr]
+
+[h2]Key Features[/h2]
+[list]
+[*][b]Multi-Core Parallel Pre-Tick & Hybrid P-Core Spin Pool:[/b] Detects hybrid CPU topology, pins simulation workers to fast physical P-cores with EcoQoS throttling disabled, and parallelizes movement/delay/sleep/warmup steps and cache warming with deterministic main-thread commits.
+[*][b]Two-Tier Lock-Free Stat & Thought Caching (L1 + SeqLock L2):[/b] Eliminates redundant [code]StatWorker[/code], situational/Precept thought, room beauty, style dominance, and reservation scans using per-Thing version counters and instant invalidation on gear, health, power, or role changes.
+[*][b]Sparse PathFinder A*, WorkGiver, Stockpile & Raid Acceleration:[/b] Delta-cleared path grids (no full 250k-cell resets), spatial haulable & stockpile priority indices, zero-allocation segmented crop scanning, and ultra-fast aiming & friendly-fire cone evaluation during massive raids.
+[*][b]Smart Work Tab "Auto-Assign" (1–4):[/b] One-click mathematical priority assignment in the [i]Work[/i] tab header powered by Ricardian comparative advantage + 2-opt swap balancing. Includes 3 right-click presets ([i]Balanced[/i], [i]Strict Specialization / Max TPS[/i], [i]Passion & Growth[/i]) plus unarmed/explosive hunter safety guards.
+[*][b]Smart ColonistBar Portrait Grouping:[/b] Collapses 100+ tiny portraits into clean clickable category chips ([i]Roles, Combat, Status, Fixed Squads[/i]) so active portraits stay large without blocking half your screen. Features an auto-expanding [b]Alerts[/b] priority chip for downed, bleeding, burning, or break-risk colonists, multi-map/caravan chips, [code]Ctrl+Click[/code] selection, and a right-click tactical squad menu (Select, Draft/Undraft, Pin).
+[*][b]"Expedition: 100 Colonists" Scenario & Live TPS Overlay:[/b] Instant 100-colonist + 600 survival meal starting scenario (with viewport-culled 100-pawn setup UI), live bottom-right [code]TPS / ms / FPS / Pawns[/code] HUD counter, and optional uncapped Speed 4 ([i]Ultrafast Boost[/i]).
+[/list]
+
+[hr][/hr]
+
+[h2]Verified Benchmarks (Core + All 5 Official DLCs, 0 Simulation Errors)[/h2]
+[table]
+[tr]
+[th]Workload & Mode[/th]
+[th]Vanilla 1.6 + 5 DLC[/th]
+[th]Vanilla 1.7 + 5 DLC[/th]
+[th]RimTurbo 1.7 + 5 DLC[/th]
+[th]RimTurbo Speedup[/th]
+[/tr]
+[tr]
+[td][b]100 Colonists + 65 Animals[/b] (Ultrafast)[/td]
+[td]429.0 TPS (2.03 ms)[/td]
+[td]317.8 TPS (2.72 ms)[/td]
+[td][b]816.5 TPS (1.05 ms)[/b][/td]
+[td][b]+90.3% vs 1.6 (2.57x vs 1.7)[/b][/td]
+[/tr]
+[tr]
+[td][b]100 Colonists — Speed 3[/b] (360 TPS cap)[/td]
+[td]355 TPS / 43.3 FPS[/td]
+[td]299 TPS / 32.2 FPS[/td]
+[td][b]360 TPS / 116.9 FPS[/b][/td]
+[td][b]2.70x smoother camera FPS[/b][/td]
+[/tr]
+[tr]
+[td][b]100 vs 70 Active Raid Combat[/b] (Ultrafast)[/td]
+[td]260.0 TPS (3.31 ms)[/td]
+[td]203.9 TPS (4.20 ms)[/td]
+[td][b]404.4 TPS (2.03 ms)[/b][/td]
+[td][b]+55.5% vs 1.6 (1.98x vs 1.7)[/b][/td]
+[/tr]
+[tr]
+[td][b]2 Maps + Odyssey Orbital Vacuum[/b] (194 pawns, 10k ticks)[/td]
+[td]364.7 TPS (27.5 s)[/td]
+[td]567.3 TPS (17.6 s)[/td]
+[td][b]714.7 TPS (14.0 s)[/b][/td]
+[td][b]+96.0% (nearly 2x) vs 1.6[/b][/td]
+[/tr]
+[tr]
+[td][b]Expedition: 100 Colonists[/b] (day 1 / 20k ticks)[/td]
+[td]—[/td]
+[td]240–243 TPS[/td]
+[td][b]530+ TPS / 1,025.9 TPS[/b][/td]
+[td][b]2.2x–2.35x day 1, >1000 TPS sustained[/b][/td]
+[/tr]
+[/table]
+
+[hr][/hr]
+
+[h2]Load Order & Compatibility[/h2]
+[list]
+[*][b]Requirements:[/b] RimWorld [b]1.7[/b] and [b]Harmony[/b]. All 5 official DLCs are fully supported and optional.
+[*][b]Load Order:[/b] [code]Harmony[/code] -> [code]Core[/code] -> [code]Official DLCs[/code] -> other mods -> [b][code]RimTurbo 1.7[/code][/b] (recommended near the bottom of your mod list).
+[*][b]Live Modular Settings:[/b] Every subsystem, thread count, portrait grouping mode, Auto-Assign button, and HUD overlay can be toggled live in [i]Options -> Mod Settings -> RimTurbo 1.7[/i].
+[*][b]Languages:[/b] English, Русский (full localization).
+[/list]

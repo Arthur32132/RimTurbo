@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>RimTurbo 1.7</name>
+  <shortName>RimTurbo</shortName>
+  <author>Arthur32132</author>
+  <packageId>rimturbo.perf17</packageId>
+  <modVersion>1.0.0</modVersion>
+  <!-- Uncomment once the GitHub repository is switched from Private to Public:
+  <url>https://github.com/Arthur32132/RimTurbo</url>
+  -->
+  <supportedVersions>
+    <li>1.7</li>
+  </supportedVersions>
+  <modDependencies>
+    <li>
+      <packageId>brrainz.harmony</packageId>
+      <displayName>Harmony</displayName>
+      <steamWorkshopUrl>steam://url/CommunityFilePage/2009463077</steamWorkshopUrl>
+      <downloadUrl>https://github.com/pardeike/HarmonyRimWorld/releases/latest</downloadUrl>
+    </li>
+  </modDependencies>
+  <loadAfter>
+    <li>brrainz.harmony</li>
+    <li>Ludeon.RimWorld</li>
+    <li>Ludeon.RimWorld.Royalty</li>
+    <li>Ludeon.RimWorld.Ideology</li>
+    <li>Ludeon.RimWorld.Biotech</li>
+    <li>Ludeon.RimWorld.Anomaly</li>
+    <li>Ludeon.RimWorld.Odyssey</li>
+  </loadAfter>
+  <description>High-performance multi-core and algorithmic optimization engine engineered for RimWorld 1.7 (Waylith / .NET) targeting 100+ colonist colonies with 100% simulation parity.
+
+KEY FEATURES:
+• Multi-Core Parallel Pre-Tick &amp; P-Core Spin Pool: Distributes thread-safe pawn &amp; map workloads across hybrid CPU P-cores with deterministic main-thread commit.
+• Two-Tier Lock-Free Stat &amp; Thought Caching: Eliminates redundant StatWorker, ThoughtHandler, Precept, Room, Beauty, Style, and Reservation recomputations via versioned L1/L2 SeqLock caches.
+• Sparse PathFinder A*, WorkGiver &amp; Combat Acceleration: Delta-tracked path grids, spatial haulable/stockpile indices, segmented grower scanning, and zero-allocation friendly-fire cone evaluation.
+• Smart Work Tab "Auto-Assign" (1–4): One-click mathematical priority assignment using Ricardian comparative advantage + 2-opt balancing (Balanced, Strict TPS, and Passion Growth presets).
+• Smart ColonistBar Portrait Grouping: Collapsible category chips (Roles, Combat, Status, Squads) with auto-expanding critical "Alerts" priority group, multi-map/caravan tabs, and tactical squad actions.
+• "Expedition: 100 Colonists" Scenario: Ready-to-play large-colony starting scenario (100 colonists + 600 packaged survival meals) plus live TPS / ms / FPS HUD overlay and uncapped Speed 4.
+
+BENCHMARKS (100 Colonists + All 5 Official DLCs):
+• Colony (Ultrafast): 816 TPS (+90% vs Vanilla 1.6 + 5 DLC; 2.57x vs un-warmed 1.7)
+• Colony (Speed 3 / 360 TPS): 116.9 FPS camera smoothness (2.70x higher FPS than 1.6)
+• Raid 100v70 Combat: 404 TPS (+56% vs 1.6; ~2.0x vs Vanilla 1.7)
+• Multi-Map + Odyssey Orbital (10k ticks): 715 TPS (+96% vs Vanilla 1.6)
+
+Safe to add or remove mid-save (stores no custom save-file data).
+Languages: English, Русский.
+
+---
+[RU] Многоядерный и алгоритмический оптимизатор для RimWorld 1.7 под колонии на 100+ пешек без урезания симуляции: параллельный Pre-Tick на P-ядрах, умный кэш характеристик/мыслей/путей/складов, кнопка «Авто-назначение» (1–4) во вкладке «Работа», группировка портретов верхней панели с авто-тревогой и сценарий «Экспедиция: 100 колонистов». Безопасно подключать и отключать на текущих сохранениях.</description>
+</ModMetaData>

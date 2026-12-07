@@ -1,0 +1,601 @@
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using HarmonyLib;
+using RimWorld;
+using UnityEngine;
+using Verse;
+using Verse.Sound;
+
+namespace RimTurbo.Core;
+
+public static class FastColonyThoughtCache
+{
+    private struct MapColonyStats
+    {
+        public Map Map;
+        public int ValidUntilTick;
+        public bool HasAnyNonAdultColonist;
+        public Pawn FirstJoyousColonist;
+        public Pawn SecondJoyousColonist;
+        public int BedroomValidUntilTick;
+        public Pawn BestBedroomOwner;
+        public float BestBedroomScore;
+        public Room BestBedroom;
+        public Pawn SecondBedroomOwner;
+        public float SecondBedroomScore;
+    }
+
+    private struct SeqRoomSpaceSlot
+    {
+        public uint Seq;
+        public int Epoch;
+        public int ExpireTick;
+        public float Value;
+        public ulong Key;
+    }
+
+    private static MapColonyStats[] _mapStats = new MapColonyStats[32];
+    private static readonly ConcurrentDictionary<long, (float density, int expireTick)> VeneratedCache = new();
+    private static readonly SeqRoomSpaceSlot[] RoomSpaceCache = new SeqRoomSpaceSlot[4096];
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "RoomCellCountSpaceCurve")]
+    private static extern ref SimpleCurve GetRoomSpaceCurve(Need_RoomSize dummy);
+
+    public static void ResetAll()
+    {
+        System.Array.Clear(_mapStats, 0, _mapStats.Length);
+        System.Array.Clear(RoomSpaceCache, 0, RoomSpaceCache.Length);
+        VeneratedCache.Clear();
+    }
+
+    public static void Install(Harmony harmony)
+    {
+        // 1. ThoughtWorker_YoungstersMoodBase (YoungstersHappy + YoungstersSad = 200x O(N) scans per 150 ticks!)
+        var youngstersMethod = AccessTools.Method(typeof(ThoughtWorker_YoungstersMoodBase), "ChildrenWithMoodInColony");
+        if (youngstersMethod != null)
+        {
+            harmony.Patch(youngstersMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(ChildrenWithMoodPrefix)));
+        }
+
+        // 2. ThoughtWorker_JoyousPresence (100x O(N) trait scans per 150 ticks!)
+        var joyousMethod = AccessTools.Method(typeof(ThoughtWorker_JoyousPresence), "CurrentStateInternal");
+        if (joyousMethod != null)
+        {
+            harmony.Patch(joyousMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(JoyousPresencePrefix)));
+        }
+
+        // 3. ThoughtWorker_BedroomJealous (only scans rooms when a Jealous colonist actually queries it!)
+        var jealousMethod = AccessTools.Method(typeof(ThoughtWorker_BedroomJealous), "CurrentStateInternal");
+        if (jealousMethod != null)
+        {
+            harmony.Patch(jealousMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(BedroomJealousPrefix)));
+        }
+
+        // 4. PawnUtility.PlayerVeneratedAnimalBodySizePerCapitaOnMapOrCaravan (100x O(N) pawn scans per 150 ticks!)
+        var veneratedMethod = AccessTools.Method(typeof(PawnUtility), nameof(PawnUtility.PlayerVeneratedAnimalBodySizePerCapitaOnMapOrCaravan));
+        if (veneratedMethod != null)
+        {
+            harmony.Patch(veneratedMethod,
+                prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(VeneratedDensityPrefix)),
+                postfix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(VeneratedDensityPostfix)));
+        }
+
+        // 5. PawnObserver.ObserveSurroundingThings fast 89-cell radial scan (eliminates RegionTraverser + LOS/TerrorSource on walls/beds/normal pawns!)
+        var observeMethod = AccessTools.Method(typeof(PawnObserver), "ObserveSurroundingThings");
+        if (observeMethod != null)
+        {
+            harmony.Patch(observeMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(ObserveSurroundingThingsPrefix)));
+        }
+
+        // 6. ThoughtWorker_MusicalInstrumentListening O(1) skip when map has 0 spawned musical instruments (eliminates 3 ClosestThingReachable calls per pawn!)
+        var musicMethod = AccessTools.Method(typeof(ThoughtWorker_MusicalInstrumentListeningBase), "CurrentStateInternal");
+        if (musicMethod != null)
+        {
+            harmony.Patch(musicMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(MusicalInstrumentListeningPrefix)));
+        }
+
+        // 7. Need_RoomSize.SpacePerceptibleNow single-rebuild + 100-cell curve-ceiling stop + ObstacleEpoch cell cache
+        // (eliminates ~150,000 RegionAndRoomQuery.GetRoom -> TryRebuildDirtyRegionsAndRooms calls per 1500 ticks!)
+        var spaceMethod = AccessTools.Method(typeof(Need_RoomSize), nameof(Need_RoomSize.SpacePerceptibleNow));
+        if (spaceMethod != null)
+        {
+            harmony.Patch(spaceMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(SpacePerceptibleNowPrefix)));
+        }
+    }
+
+    public static bool SpacePerceptibleNowPrefix(Need_RoomSize __instance, ref float __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableRoomAndGlowFastPath || __instance == null)
+        {
+            return true;
+        }
+
+        Pawn pawn = FieldAccess.NeedPawn(__instance);
+        if (pawn == null || !pawn.Spawned || pawn.Map == null)
+        {
+            __result = 1f;
+            return false;
+        }
+
+        if (!ParallelPreTickEngine.InParallelPhase)
+        {
+            pawn.Map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+        }
+        bool hasTick = FieldAccess.TryGetPlayingTicks(out int ticksGame);
+        __result = ComputeSpacePerceptibleThreadSafe(pawn, hasTick ? ticksGame : -1);
+        return false;
+    }
+
+    internal static float ComputeSpacePerceptibleThreadSafe(Pawn pawn, int ticksGame)
+    {
+        if (pawn == null || !pawn.Spawned) return 1f;
+        Map map = pawn.Map;
+        if (map == null) return 1f;
+        IntVec3 pos = pawn.Position;
+
+        RegionGrid regionGrid = map.regionGrid;
+        int sizeX = map.Size.x;
+        int sizeZ = map.Size.z;
+
+        Room r0 = ((uint)pos.x < (uint)sizeX && (uint)pos.z < (uint)sizeZ)
+            ? regionGrid.GetValidRegionAt_NoRebuild(pos)?.District?.Room
+            : null;
+        if (r0 != null && r0.PsychologicallyOutdoors)
+        {
+            return 1f;
+        }
+
+        MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
+        ulong key = ((ulong)(uint)(pos.x & 0x3FF)) |
+                    ((ulong)(uint)(pos.z & 0x3FF) << 10) |
+                    ((ulong)(byte)map.Index << 20) |
+                    0x200000000UL;
+        int slotIdx = (int)(((key * 0x9E3779B97F4A7C15UL) >> 52) & 4095);
+        if (ticksGame >= 0 && mData != null)
+        {
+            ref SeqRoomSpaceSlot cSlot = ref RoomSpaceCache[slotIdx];
+            uint seq1 = System.Threading.Volatile.Read(ref cSlot.Seq);
+            if ((seq1 & 1u) == 0u)
+            {
+                ulong k = cSlot.Key;
+                int ep = cSlot.Epoch;
+                int exp = cSlot.ExpireTick;
+                float cachedVal = cSlot.Value;
+                System.Threading.Thread.MemoryBarrier();
+                uint seq2 = System.Threading.Volatile.Read(ref cSlot.Seq);
+                if (seq1 == seq2 && k == key && ep == mData.ObstacleEpoch && FieldAccess.IsTickValid(ticksGame, exp, 180))
+                {
+                    return cachedVal;
+                }
+            }
+        }
+
+        // Collect up to 5 candidate rooms around pawn (exact match to vanilla tempScanRooms)
+        Room s0 = r0, s1 = null, s2 = null, s3 = null, s4 = null;
+        int sCount = r0 != null ? 1 : 0;
+        IntVec3[] radial = GenRadial.RadialPattern;
+
+        for (int i = 1; i < 5; i++)
+        {
+            IntVec3 adj = pos + radial[i];
+            if ((uint)adj.x >= (uint)sizeX || (uint)adj.z >= (uint)sizeZ) continue;
+            Room r = regionGrid.GetValidRegionAt_NoRebuild(adj)?.District?.Room;
+            if (r != null && !r.IsDoorway && !r.PsychologicallyOutdoors &&
+                r != s0 && r != s1 && r != s2 && r != s3)
+            {
+                switch (sCount)
+                {
+                    case 0: s0 = r; break;
+                    case 1: s1 = r; break;
+                    case 2: s2 = r; break;
+                    case 3: s3 = r; break;
+                    default: s4 = r; break;
+                }
+                sCount++;
+            }
+        }
+
+        float val;
+        if (sCount == 0)
+        {
+            val = GetRoomSpaceCurve(null).Evaluate(0f);
+        }
+        else
+        {
+            int count = 0;
+            int sampleMax = Need_RoomSize.SampleNumCells;
+            if (sCount == 1)
+            {
+                for (int j = 0; j < sampleMax; j++)
+                {
+                    IntVec3 loc = pos + radial[j];
+                    if ((uint)loc.x >= (uint)sizeX || (uint)loc.z >= (uint)sizeZ) continue;
+                    if (regionGrid.GetValidRegionAt_NoRebuild(loc)?.District?.Room == s0)
+                    {
+                        if (++count >= 100) break; // Curve reaches 1.0 ceiling at 100 cells!
+                    }
+                }
+            }
+            else
+            {
+                for (int j = 0; j < sampleMax; j++)
+                {
+                    IntVec3 loc = pos + radial[j];
+                    if ((uint)loc.x >= (uint)sizeX || (uint)loc.z >= (uint)sizeZ) continue;
+                    Room lr = regionGrid.GetValidRegionAt_NoRebuild(loc)?.District?.Room;
+                    if (lr != null && (lr == s0 || lr == s1 || lr == s2 || lr == s3 || lr == s4))
+                    {
+                        if (++count >= 100) break;
+                    }
+                }
+            }
+            val = count >= 100 ? 1f : GetRoomSpaceCurve(null).Evaluate(count);
+        }
+
+        if (ticksGame >= 0 && mData != null)
+        {
+            ref SeqRoomSpaceSlot cSlot = ref RoomSpaceCache[slotIdx];
+            uint cur = System.Threading.Volatile.Read(ref cSlot.Seq);
+            if ((cur & 1u) == 0u && System.Threading.Interlocked.CompareExchange(ref cSlot.Seq, cur + 1u, cur) == cur)
+            {
+                cSlot.Key = key;
+                cSlot.Epoch = mData.ObstacleEpoch;
+                cSlot.ExpireTick = ticksGame + 180;
+                cSlot.Value = val;
+                System.Threading.Volatile.Write(ref cSlot.Seq, cur + 2u);
+            }
+        }
+
+        return val;
+    }
+
+    public static bool MusicalInstrumentListeningPrefix(Pawn p, ref ThoughtState __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || p == null)
+        {
+            return true;
+        }
+        Map map = p.MapHeld;
+        if (map == null || map.listerThings.ThingsInGroup(ThingRequestGroup.MusicalInstrument).Count == 0)
+        {
+            __result = ThoughtState.Inactive;
+            return false;
+        }
+        return true;
+    }
+
+    private static readonly int NumCellsObserve = GenRadial.NumCellsInRadius(5f);
+
+    public static bool ObserveSurroundingThingsPrefix(PawnObserver __instance)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || __instance == null)
+        {
+            return true;
+        }
+
+        Pawn pawn = FieldAccess.ObserverPawn(__instance);
+        if (pawn == null || !pawn.Spawned || pawn.Map == null)
+        {
+            return false;
+        }
+
+        List<Thought_MemoryObservationTerror> terrorThoughts = FieldAccess.ObserverTerrorThoughts(__instance);
+        if (pawn.IsSlave || HasAnyTerrorMemory(pawn))
+        {
+            TerrorUtility.RemoveAllTerrorThoughts(pawn);
+        }
+        terrorThoughts.Clear();
+
+        if (PawnUtility.IsBiologicallyOrArtificiallyBlind(pawn) || !pawn.Awake() || pawn.needs?.mood == null)
+        {
+            return false;
+        }
+
+        Map map = pawn.Map;
+        IntVec3 root = pawn.Position;
+        Room pawnRoom = root.GetRoom(map);
+        bool checkTerror = ModsConfig.IdeologyActive && pawn.IsSlave;
+        bool anomalyActive = ModsConfig.AnomalyActive;
+
+        IntVec3[] radial = GenRadial.RadialPattern;
+        CellIndices cellIndices = map.cellIndices;
+        ThingGrid thingGrid = map.thingGrid;
+        int sizeX = map.Size.x;
+        int sizeZ = map.Size.z;
+
+        for (int i = 0; i < NumCellsObserve; i++)
+        {
+            IntVec3 c = root + radial[i];
+            if ((uint)c.x >= (uint)sizeX || (uint)c.z >= (uint)sizeZ) continue;
+
+            List<Thing> list = thingGrid.ThingsListAtFast(cellIndices.CellToIndex(c));
+            for (int j = 0; j < list.Count; j++)
+            {
+                Thing item = list[j];
+                if (item == null || item.Position != c) continue;
+
+                IObservedThoughtGiver giver = null;
+                bool canGiveTerror = false;
+
+                if (item is Pawn otherPawn)
+                {
+                    bool isChimera = anomalyActive && !otherPawn.Downed && otherPawn.mindState?.duty?.def == DutyDefOf.ChimeraAttack;
+                    if (!isChimera && !checkTerror) continue;
+                    if (isChimera) giver = otherPawn;
+                    canGiveTerror = checkTerror;
+                }
+                else if (item is Corpse corpse)
+                {
+                    giver = corpse;
+                    canGiveTerror = checkTerror;
+                }
+                else if (item.def.building != null && item.def.building.isNaturalRock == false)
+                {
+                    giver = item as IObservedThoughtGiver;
+                    canGiveTerror = checkTerror && item.def.StatBaseDefined(StatDefOf.TerrorSource);
+                    if (giver == null && !canGiveTerror) continue;
+                }
+                else
+                {
+                    continue;
+                }
+
+                // Exact visibility check matching vanilla PawnObserver.PossibleToObserve (skipFirstCell handles impassable graves/cages/platforms!)
+                if (!GenSight.LineOfSight(c, root, map, skipFirstCell: true)) continue;
+                Room itemRoom = c.GetRoom(map);
+                if (itemRoom != pawnRoom &&
+                    !map.reachability.CanReach(root, c, Verse.AI.PathEndMode.Touch, TraverseParms.For(TraverseMode.PassDoors)))
+                {
+                    continue;
+                }
+
+                if (canGiveTerror && TerrorUtility.TryCreateTerrorThought(item, out var terrorThought))
+                {
+                    terrorThoughts.Add(terrorThought);
+                }
+
+                if (giver != null)
+                {
+                    Thought_Memory mem = giver.GiveObservedThought(pawn);
+                    if (mem != null)
+                    {
+                        pawn.needs.mood.thoughts.memories.TryGainMemory(mem);
+                    }
+                    HistoryEventDef hevDef = giver.GiveObservedHistoryEvent(pawn);
+                    if (hevDef != null)
+                    {
+                        HistoryEvent historyEvent = new HistoryEvent(hevDef, pawn.Named(HistoryEventArgsNames.Doer), item.Named(HistoryEventArgsNames.Subject));
+                        Find.HistoryEventsManager.RecordEvent(historyEvent);
+                    }
+                }
+            }
+        }
+
+        if (terrorThoughts.Count > 0)
+        {
+            foreach (Thought_MemoryObservationTerror top in TerrorUtility.TakeTopTerrorThoughts(terrorThoughts))
+            {
+                pawn.needs.mood.thoughts.memories.TryGainMemory(top);
+            }
+            terrorThoughts.Clear();
+        }
+
+        return false;
+    }
+
+    private static bool HasAnyTerrorMemory(Pawn pawn)
+    {
+        List<Thought_Memory> mems = pawn.needs?.mood?.thoughts?.memories?.Memories;
+        if (mems == null) return false;
+        for (int i = 0; i < mems.Count; i++)
+        {
+            if (mems[i] is Thought_MemoryObservationTerror) return true;
+        }
+        return false;
+    }
+
+    private static ref MapColonyStats GetUpdatedMapStats(Map map, int ticksGame)
+    {
+        int idx = map.Index;
+        if (idx >= _mapStats.Length)
+        {
+            System.Array.Resize(ref _mapStats, System.Math.Max(idx + 16, _mapStats.Length * 2));
+        }
+
+        ref MapColonyStats st = ref _mapStats[idx];
+        if (st.Map == map && FieldAccess.IsTickValid(ticksGame, st.ValidUntilTick, 60))
+        {
+            return ref st;
+        }
+
+        if (st.Map != map)
+        {
+            st.BedroomValidUntilTick = -1;
+        }
+        st.Map = map;
+        st.ValidUntilTick = ticksGame + 60;
+        st.HasAnyNonAdultColonist = false;
+        st.FirstJoyousColonist = null;
+        st.SecondJoyousColonist = null;
+
+        List<Pawn> freeCols = map.mapPawns.FreeColonistsSpawned;
+        for (int i = 0; i < freeCols.Count; i++)
+        {
+            Pawn c = freeCols[i];
+            if (c == null) continue;
+            if (c.RaceProps.Humanlike && !c.DevelopmentalStage.Adult())
+            {
+                st.HasAnyNonAdultColonist = true;
+            }
+            if (ModsConfig.AnomalyActive && c.story?.traits != null && c.story.traits.HasTrait(TraitDefOf.Joyous))
+            {
+                if (st.FirstJoyousColonist == null) st.FirstJoyousColonist = c;
+                else if (st.SecondJoyousColonist == null) st.SecondJoyousColonist = c;
+            }
+        }
+
+        return ref st;
+    }
+
+    private static void EnsureBedroomStats(ref MapColonyStats st, Map map, int ticksGame)
+    {
+        if (st.Map == map && FieldAccess.IsTickValid(ticksGame, st.BedroomValidUntilTick, 120))
+        {
+            return;
+        }
+
+        st.Map = map;
+        st.BedroomValidUntilTick = ticksGame + 120;
+        st.BestBedroomOwner = null;
+        st.BestBedroomScore = float.MinValue;
+        st.BestBedroom = null;
+        st.SecondBedroomOwner = null;
+        st.SecondBedroomScore = float.MinValue;
+
+        List<Pawn> playerPawns = map.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer);
+        for (int i = 0; i < playerPawns.Count; i++)
+        {
+            Pawn p = playerPawns[i];
+            if (p == null || p.HostFaction != null || !p.RaceProps.Humanlike || p.ownership == null) continue;
+            Room owned = p.ownership.OwnedRoom;
+            if (owned == null) continue;
+
+            float score = owned.GetStat(RoomStatDefOf.Impressiveness);
+            if (st.BestBedroomOwner == null || score > st.BestBedroomScore)
+            {
+                if (st.BestBedroom != null && st.BestBedroom != owned)
+                {
+                    st.SecondBedroomOwner = st.BestBedroomOwner;
+                    st.SecondBedroomScore = st.BestBedroomScore;
+                }
+                st.BestBedroomOwner = p;
+                st.BestBedroomScore = score;
+                st.BestBedroom = owned;
+            }
+            else if (owned != st.BestBedroom && (st.SecondBedroomOwner == null || score > st.SecondBedroomScore))
+            {
+                st.SecondBedroomOwner = p;
+                st.SecondBedroomScore = score;
+            }
+        }
+    }
+
+    public static bool ChildrenWithMoodPrefix(Pawn pawn, ref int __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || pawn == null || !pawn.Spawned || pawn.Map == null)
+        {
+            return true;
+        }
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
+
+        ref MapColonyStats st = ref GetUpdatedMapStats(pawn.Map, ticksGame);
+        if (!st.HasAnyNonAdultColonist)
+        {
+            __result = 0;
+            return false;
+        }
+        return true;
+    }
+
+    public static bool JoyousPresencePrefix(ThoughtWorker_JoyousPresence __instance, Pawn p, ref ThoughtState __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || p == null)
+        {
+            return true;
+        }
+        if (!ModsConfig.AnomalyActive || p.MapHeld == null || (!p.IsPlayerControlled && !p.IsPrisonerOfColony))
+        {
+            __result = false;
+            return false;
+        }
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
+
+        ref MapColonyStats st = ref GetUpdatedMapStats(p.MapHeld, ticksGame);
+        Pawn joy = st.FirstJoyousColonist;
+        if (joy == p) joy = st.SecondJoyousColonist;
+
+        if (joy == null)
+        {
+            __result = false;
+            return false;
+        }
+        if (!joy.HostileTo(p))
+        {
+            __result = ThoughtState.ActiveWithReason(__instance.def.stages[0].description.Formatted(joy.Named("PAWN")));
+            return false;
+        }
+        return true;
+    }
+
+    public static bool BedroomJealousPrefix(Pawn p, ref ThoughtState __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || p?.Map == null)
+        {
+            return true;
+        }
+        if (!p.IsColonist)
+        {
+            __result = false;
+            return false;
+        }
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
+
+        ref MapColonyStats st = ref GetUpdatedMapStats(p.Map, ticksGame);
+        EnsureBedroomStats(ref st, p.Map, ticksGame);
+        if (st.BestBedroomOwner == null)
+        {
+            __result = false;
+            return false;
+        }
+
+        Room myRoom = p.ownership?.OwnedRoom;
+        float myScore = myRoom != null ? myRoom.GetStat(RoomStatDefOf.Impressiveness) : 0f;
+
+        Pawn rival = st.BestBedroomOwner;
+        float rivalScore = st.BestBedroomScore;
+        if (myRoom != null && myRoom == st.BestBedroom)
+        {
+            rival = st.SecondBedroomOwner;
+            rivalScore = st.SecondBedroomScore;
+        }
+
+        if (rival != null && rivalScore - myScore >= Mathf.Abs(myScore * 0.1f))
+        {
+            __result = ThoughtState.ActiveWithReason(rival.LabelShort);
+        }
+        else
+        {
+            __result = false;
+        }
+        return false;
+    }
+
+    public static bool VeneratedDensityPrefix(Pawn pawn, ref float __result, out long __state)
+    {
+        __state = 0L;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || pawn?.Map == null || pawn.Ideo == null || !pawn.Spawned)
+        {
+            return true;
+        }
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
+
+        long key = ((long)pawn.Map.Index << 32) | (uint)pawn.Ideo.id;
+        if (VeneratedCache.TryGetValue(key, out var entry) && FieldAccess.IsTickValid(ticksGame, entry.expireTick, 60))
+        {
+            __result = entry.density;
+            return false;
+        }
+        __state = key;
+        return true;
+    }
+
+    public static void VeneratedDensityPostfix(float __result, long __state)
+    {
+        if (__state == 0L) return;
+        if (FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            VeneratedCache[__state] = (__result, ticksGame + 60);
+        }
+    }
+}

@@ -1,0 +1,512 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using RimWorld;
+using Verse;
+using Verse.AI;
+
+namespace RimTurbo.Core;
+
+internal static class FieldAccess
+{
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryGetPlayingTicks(out int ticksGame)
+    {
+        if (Current.ProgramState == ProgramState.Playing)
+        {
+            TickManager tm = Current.Game?.tickManager;
+            if (tm != null)
+            {
+                ticksGame = tm.TicksGame;
+                return true;
+            }
+        }
+        ticksGame = -1;
+        return false;
+    }
+
+    /// <summary>
+    /// Bounded TTL check: returns true iff ticksGame is in [expireTick - maxTtl, expireTick].
+    /// Rejects both forward expiration (ticksGame &gt; expireTick) AND backward save-reload rollback (ticksGame &lt; expireTick - maxTtl).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsTickValid(int ticksGame, int expireTick, int maxTtl) =>
+        (uint)(expireTick - ticksGame) <= (uint)maxTtl;
+
+    // Thing
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "tickDelta")]
+    public static extern ref int ThingTickDelta(Thing instance);
+
+    // TickList
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "tickType")]
+    public static extern ref TickerType TickListType(TickList instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "thingLists")]
+    public static extern ref List<List<Thing>> TickListBuckets(TickList instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "thingsToRegister")]
+    public static extern ref List<Thing> TickListToRegister(TickList instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "thingsToDeregister")]
+    public static extern ref List<Thing> TickListToDeregister(TickList instance);
+
+    // StatWorker
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "stat")]
+    public static extern ref StatDef StatWorkerStat(StatWorker instance);
+
+    // VerbTracker & Verb
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "verbs")]
+    public static extern ref List<Verb> VerbTrackerVerbs(VerbTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "state")]
+    public static extern ref VerbState VerbStateField(Verb instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "maintainedEffecters")]
+    public static extern ref List<Tuple<Effecter, TargetInfo, TargetInfo>> VerbMaintainedEffecters(Verb instance);
+
+    // Pawn_GeneTracker
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "xenogenes")]
+    public static extern ref List<Gene> GeneTrackerXenogenes(Pawn_GeneTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "endogenes")]
+    public static extern ref List<Gene> GeneTrackerEndogenes(Pawn_GeneTracker instance);
+
+    // Need_Beauty & Need_Mood
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
+    public static extern ref Pawn NeedPawn(Need instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastInstantBeautyCheckTick")]
+    public static extern ref int NeedBeautyLastTick(Need_Beauty instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastInstantBeauty")]
+    public static extern ref float NeedBeautyLastVal(Need_Beauty instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastInstantMoodCheckTick")]
+    public static extern ref int NeedMoodLastTick(Need_Mood instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastInstantMood")]
+    public static extern ref float NeedMoodLastVal(Need_Mood instance);
+
+    // SituationalThoughtHandler
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "thoughtsDirty")]
+    public static extern ref bool SituationalThoughtsDirty(SituationalThoughtHandler instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedThoughts")]
+    public static extern ref List<Thought_Situational> SituationalCachedThoughts(SituationalThoughtHandler instance);
+
+    // Pawn_PathFollower
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
+    public static extern ref Pawn PatherPawn(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "moving")]
+    public static extern ref bool PatherMoving(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastMovedTick")]
+    public static extern ref int PatherLastMovedTick(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedMovePercentage")]
+    public static extern ref float PatherCachedMovePct(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedWillCollideNextCell")]
+    public static extern ref bool PatherCachedCollideNext(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "destination")]
+    public static extern ref LocalTargetInfo PatherDestination(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "peMode")]
+    public static extern ref PathEndMode PatherPeMode(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastBlocker")]
+    public static extern ref Pawn PatherLastBlocker(Pawn_PathFollower instance);
+
+    // JobDriver
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "wantBeginNextToil")]
+    public static extern ref bool DriverWantBeginNextToil(JobDriver instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "curToilIndex")]
+    public static extern ref int DriverCurToilIndex(JobDriver instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "toils")]
+    public static extern ref List<Toil> DriverToils(JobDriver instance);
+
+    // Building_Door
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "openInt")]
+    public static extern ref bool DoorOpenInt(Building_Door instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "unloadEverything")]
+    public static extern ref bool InventoryUnloadEverything(Pawn_InventoryTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ticksSinceOpen")]
+    public static extern ref int DoorTicksSinceOpen(Building_Door instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ticksOpen")]
+    public static extern ref int DoorTicksOpen(Building_Door instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "freePassageWhenClearedReachabilityCache")]
+    public static extern ref bool DoorFreePassageCached(Building_Door instance);
+
+    // Pawn_JobTracker
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "jobsGivenThisTick")]
+    public static extern ref int JobsGivenThisTick(Pawn_JobTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "jobsGivenThisTickTextual")]
+    public static extern ref string JobsGivenThisTickTextual(Pawn_JobTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastTickFinalized")]
+    public static extern ref int JobTrackerLastTickFinalized(Pawn_JobTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "jobsGivenRecentTicks")]
+    public static extern ref List<int> JobsGivenRecentTicks(Pawn_JobTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "jobsGivenRecentTicksTextual")]
+    public static extern ref List<string> JobsGivenRecentTicksTextual(Pawn_JobTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TryFindAndStartJob")]
+    public static extern void CallJobTrackerTryFindAndStartJob(Pawn_JobTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "FinalizeTick")]
+    public static extern void CallJobTrackerFinalizeTick(Pawn_JobTracker instance);
+
+    // Pawn sustainers, flight, observer
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "sustainerAmbient")]
+    public static extern ref Verse.Sound.Sustainer PawnSustainerAmbient(Pawn instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "sustainerMoving")]
+    public static extern ref Verse.Sound.Sustainer PawnSustainerMoving(Pawn instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "flightCooldownTicks")]
+    public static extern ref int FlightCooldownTicks(Pawn_FlightTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
+    public static extern ref Pawn ObserverPawn(PawnObserver instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "terrorThoughts")]
+    public static extern ref List<Thought_MemoryObservationTerror> ObserverTerrorThoughts(PawnObserver instance);
+
+    // WorldPawns
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "gc")]
+    public static extern ref RimWorld.Planet.WorldPawnGC WorldPawnsGC(RimWorld.Planet.WorldPawns instance);
+
+    // StunHandler & StaggerHandler
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "adaptationTicksLeft")]
+    public static extern ref Dictionary<DamageDef, int> StunAdaptationTicksLeft(StunHandler instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "staggerTicksLeft")]
+    public static extern ref int StaggerTicksLeftField(StaggerHandler instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "staggerEffectTicksLeft")]
+    public static extern ref int StaggerEffectTicksLeftField(StaggerHandler instance);
+
+    // Pawn_InteractionsTracker
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "wantsRandomInteract")]
+    public static extern ref bool InteractionsWantsRandom(Pawn_InteractionsTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastInteractionTime")]
+    public static extern ref int InteractionsLastTime(Pawn_InteractionsTracker instance);
+
+    // Pawn_IdeoTracker
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "certaintyInt")]
+    public static extern ref float IdeoCertaintyInt(Pawn_IdeoTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastCacheId")]
+    public static extern ref int IdeoLastCacheId(Pawn_IdeoTracker instance);
+
+    // Thought_Situational
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "curStageIndex")]
+    public static extern ref int SituationalThoughtStageIndex(Thought_Situational instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "reason")]
+    public static extern ref string SituationalThoughtReason(Thought_Situational instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Notify_BecameActive")]
+    public static extern void CallThoughtNotifyBecameActive(Thought_Situational instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Notify_BecameInactive")]
+    public static extern void CallThoughtNotifyBecameInactive(Thought_Situational instance);
+
+    // Mote, MoteThrown & SubEffecter_Sprayer
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastMaintainTick")]
+    public static extern ref int MoteLastMaintainTick(Mote instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "currentAnimationTick")]
+    public static extern ref int MoteCurrentAnimationTick(Mote instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "skidSpeedMultiplierPerTick")]
+    public static extern ref float MoteSkidSpeedMult(Mote instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "velocity")]
+    public static extern ref UnityEngine.Vector3 MoteThrownVelocity(MoteThrown instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "mote")]
+    public static extern ref Mote SprayerMote(SubEffecter_Sprayer instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "sustainer")]
+    public static extern ref Verse.Sound.Sustainer FireSustainer(Fire instance);
+
+    // PathFinder & PathFinderMapData & AreaSource
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
+    public static extern ref Map PathFinderMap(PathFinder instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "mapData")]
+    public static extern ref PathFinderMapData PathFinderMapDataField(PathFinder instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "gridJobOutputs")]
+    public static extern ref Queue<PathFinder.GridJobOutput> PathFinderGridJobOutputs(PathFinder instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "disposed")]
+    public static extern ref bool PathFinderDisposed(PathFinder instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "workQueue")]
+    public static extern ref List<PathRequest> PathFinderWorkQueue(PathFinder instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "tmpCurrentWork")]
+    public static extern ref List<PathRequest> PathFinderTmpCurrentWork(PathFinder instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedDoors")]
+    public static extern ref List<Thing> PathFinderCachedDoors(PathFinder instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedPawns")]
+    public static extern ref List<Pawn> PathFinderCachedPawns(PathFinder instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "EnsureDoorsPawnsCached")]
+    public static extern void CallPathFinderEnsureDoorsPawnsCached(PathFinder instance);
+
+    // GlowGrid
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "anyDirtyLight")]
+    public static extern ref bool GlowGridAnyDirtyLight(GlowGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "anyDirtyCell")]
+    public static extern ref bool GlowGridAnyDirtyCell(GlowGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "hasRunInitially")]
+    public static extern ref bool GlowGridHasRunInitially(GlowGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "dirtyCells")]
+    public static extern ref Unity.Collections.LowLevel.Unsafe.UnsafeBitArray GlowGridDirtyCells(GlowGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lights")]
+    public static extern ref Unity.Collections.NativeList<Verse.Glow.GlowLight> GlowGridLights(GlowGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "accumulatedGlow")]
+    public static extern ref Unity.Collections.NativeArray<UnityEngine.Color32> GlowGridAccumulated(GlowGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "accumulatedGlowNoCavePlants")]
+    public static extern ref Unity.Collections.NativeArray<UnityEngine.Color32> GlowGridAccumulatedNoCave(GlowGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "indices")]
+    public static extern ref CellIndices GlowGridIndices(GlowGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
+    public static extern ref Map PathMapDataMap(PathFinderMapData instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastGatherTick")]
+    public static extern ref int PathMapDataLastGatherTick(PathFinderMapData instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cellDeltas")]
+    public static extern ref List<IntVec3> PathMapDataCellDeltas(PathFinderMapData instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cellDeltaSet")]
+    public static extern ref HashSet<IntVec3> PathMapDataCellDeltaSet(PathFinderMapData instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cellRectDeltas")]
+    public static extern ref List<CellRect> PathMapDataCellRectDeltas(PathFinderMapData instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "sources")]
+    public static extern ref List<IPathFinderDataSource> PathMapDataSources(PathFinderMapData instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "areas")]
+    public static extern ref AreaSource PathMapDataAreas(PathFinderMapData instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "areaToDeltas")]
+    public static extern ref Dictionary<Area, List<IntVec3>> AreaSourceDeltas(AreaSource instance);
+
+    // Ability
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "inCooldown")]
+    public static extern ref bool AbilityInCooldown(Ability instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "wasCastingOnPrevTick")]
+    public static extern ref bool AbilityWasCastingPrev(Ability instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "warmupEffecter")]
+    public static extern ref Effecter AbilityWarmupEffecter(Ability instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "maintainedEffecters")]
+    public static extern ref List<Tuple<Effecter, TargetInfo, TargetInfo>> AbilityMaintainedEffecters(Ability instance);
+
+    // Stance_Warmup
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "sustainer")]
+    public static extern ref Verse.Sound.Sustainer WarmupSustainer(Stance_Warmup instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "effecter")]
+    public static extern ref Effecter WarmupEffecter(Stance_Warmup instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "aimLineMote")]
+    public static extern ref Mote WarmupAimLineMote(Stance_Warmup instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "aimChargeMote")]
+    public static extern ref Mote WarmupAimChargeMote(Stance_Warmup instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "aimTargetMote")]
+    public static extern ref Mote WarmupAimTargetMote(Stance_Warmup instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "targetStartedDowned")]
+    public static extern ref bool WarmupTargetStartedDowned(Stance_Warmup instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "needsReInitAfterLoad")]
+    public static extern ref bool WarmupNeedsReInit(Stance_Warmup instance);
+
+    // MentalBreaker & MentalFitGenerator
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ticksUntilCanDoMentalBreak")]
+    public static extern ref int MentalBreakerTicksUntil(MentalBreaker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ticksUntilCanDoMentalFit")]
+    public static extern ref int MentalFitTicksUntil(MentalFitGenerator instance);
+
+    // Pawn_RoyaltyTracker, Pawn_PsychicEntropyTracker, Pawn_StyleTracker, Pawn_GuiltTracker
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "titles")]
+    public static extern ref List<RoyalTitle> RoyaltyTitles(Pawn_RoyaltyTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "heirs")]
+    public static extern ref Dictionary<Faction, Pawn> RoyaltyHeirs(Pawn_RoyaltyTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "factionPermits")]
+    public static extern ref List<FactionPermit> RoyaltyPermits(Pawn_RoyaltyTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "currentEntropy")]
+    public static extern ref float PsychicCurrentEntropy(Pawn_PsychicEntropyTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ticksSinceLastMote")]
+    public static extern ref int PsychicTicksSinceMote(Pawn_PsychicEntropyTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lookChangeDesired")]
+    public static extern ref bool StyleLookChangeDesired(Pawn_StyleTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "guiltyTicksLeft")]
+    public static extern ref int GuiltTicksLeft(Pawn_GuiltTracker instance);
+
+    // Pawn_RecordsTracker
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "records")]
+    public static extern ref DefMap<RecordDef, float> RecordsDefMap(Pawn_RecordsTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "battleActive")]
+    public static extern ref Battle RecordsBattleActive(Pawn_RecordsTracker instance);
+
+    // SteadyEnvironmentEffects
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
+    public static extern ref Map SteadyEnvMap(SteadyEnvironmentEffects instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cycleIndex")]
+    public static extern ref int SteadyEnvCycleIndex(SteadyEnvironmentEffects instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "outdoorMeltAmount")]
+    public static extern ref float SteadyEnvOutdoorMelt(SteadyEnvironmentEffects instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "snowRate")]
+    public static extern ref float SteadyEnvSnowRate(SteadyEnvironmentEffects instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "rainRate")]
+    public static extern ref float SteadyEnvRainRate(SteadyEnvironmentEffects instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "sandRate")]
+    public static extern ref float SteadyEnvSandRate(SteadyEnvironmentEffects instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RollForRainFire")]
+    public static extern void CallSteadyRollForRainFire(SteadyEnvironmentEffects instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TryDoDeteriorate")]
+    public static extern void CallSteadyTryDoDeteriorate(SteadyEnvironmentEffects instance, Thing t, bool roofed, bool roomUsesOutdoorTemperature, TerrainDef terrain);
+
+    // PawnTweener & Pawn_DrawTracker
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
+    public static extern ref Pawn TweenerPawn(PawnTweener instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "tweenedPos")]
+    public static extern ref UnityEngine.Vector3 TweenerPos(PawnTweener instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastTickSpringPos")]
+    public static extern ref UnityEngine.Vector3 TweenerLastSpringPos(PawnTweener instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastDrawFrame")]
+    public static extern ref int TweenerLastDrawFrame(PawnTweener instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastDrawTick")]
+    public static extern ref int TweenerLastDrawTick(PawnTweener instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
+    public static extern ref Pawn DrawTrackerPawn(Pawn_DrawTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "jitterer")]
+    public static extern ref JitterHandler DrawTrackerJitterer(Pawn_DrawTracker instance);
+
+    // DynamicDrawManager, SubEffecter_Sustainer & SubEffecter_InteractSymbol
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
+    public static extern ref Map DynDrawMap(DynamicDrawManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "drawThings")]
+    public static extern ref List<Thing> DynDrawThings(DynamicDrawManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "drawingNow")]
+    public static extern ref bool DynDrawingNow(DynamicDrawManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "sustainer")]
+    public static extern ref Verse.Sound.Sustainer SubEffecterSustainerField(SubEffecter_Sustainer instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "interactMote")]
+    public static extern ref Mote SubEffecterInteractMote(SubEffecter_InteractSymbol instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ticksUntilMote")]
+    public static extern ref int SprayerContTicksUntilMote(SubEffecter_SprayerContinuous instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "moteCount")]
+    public static extern ref int SprayerContMoteCount(SubEffecter_SprayerContinuous instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ticksUntilMote")]
+    public static extern ref int DrifterContTicksUntilMote(SubEffecter_DrifterEmoteContinuous instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ticksUntilSound")]
+    public static extern ref int SoundIntermTicksUntil(SubEffecter_SoundIntermittent instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastSpawnedTicks")]
+    public static extern ref int SprayerChanceLastSpawned(SubEffecter_SprayerChance instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ticksUntilMote")]
+    public static extern ref int SprayerChanceTicksUntil(SubEffecter_SprayerChance instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lifespanMaxTicks")]
+    public static extern ref int SprayerChanceLifespanMax(SubEffecter_SprayerChance instance);
+
+    // Pawn_CallTracker & Pawn_AgeTracker
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ticksToNextCall")]
+    public static extern ref int CallTrackerTicksToNext(Pawn_CallTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lifeStageChange")]
+    public static extern ref bool AgeLifeStageChange(Pawn_AgeTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "nextGrowthCheckTick")]
+    public static extern ref long AgeNextGrowthCheckTick(Pawn_AgeTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "progressToNextBiologicalTick")]
+    public static extern ref float AgeProgressToNextBioTick(Pawn_AgeTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ageBiologicalTicksInt")]
+    public static extern ref long AgeBioTicksInt(Pawn_AgeTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "initializedAgeReversalDemand")]
+    public static extern ref bool AgeInitReversalDemand(Pawn_AgeTracker instance);
+
+    // ColonistBar & WorkGiver_TakeToPen
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedDrawLocs")]
+    public static extern ref List<UnityEngine.Vector2> BarCachedDrawLocs(ColonistBar instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "colonistsToHighlight")]
+    public static extern ref List<Pawn> BarColonistsToHighlight(ColonistBar instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "targetRoamingAnimals")]
+    public static extern ref bool TakeToPenTargetRoaming(WorkGiver_TakeToPen instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "fogGrid")]
+    public static extern ref Unity.Collections.NativeBitArray FogGridBits(FogGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "depthGrid")]
+    public static extern ref Unity.Collections.NativeArray<float> SnowGridDepths(SnowGrid instance);
+}

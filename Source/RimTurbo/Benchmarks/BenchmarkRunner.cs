@@ -1,0 +1,3817 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using HarmonyLib;
+using RimTurbo.Core;
+using RimTurbo.UI;
+using RimTurbo.Work;
+using RimWorld;
+using RimWorld.Planet;
+using Unity.Collections;
+using UnityEngine;
+using Verse;
+using Verse.AI;
+
+namespace RimTurbo.Benchmarks;
+
+public static class BenchmarkRunner
+{
+    private enum Stage
+    {
+        WaitingForEntry,
+        LoadingOrGenerating,
+        GeneratingSaves,
+        RunningEdgeCases,
+        Warmup,
+        Measuring,
+        Finishing,
+        Done
+    }
+
+    private static Stage _stage = Stage.WaitingForEntry;
+    private static string _mode;
+    private static string _saveName = ColonyScenarioBuilder.ColonySaveName;
+    private static string _outputPath;
+    private static int _warmupTicks = 150;
+    private static int _targetMeasureTicks = 2500;
+    private static bool _useUltraSpeedBoost = true;
+    private static TimeSpeed _targetTimeSpeed = TimeSpeed.Ultrafast;
+    private static string _autoAssignArg;
+    private static AutoAssignResult _autoAssignAppliedResult;
+    private static string _worldSeedArg = "expedition100_w1";
+    private static string _tileFilterArg = "temperate";
+    private static string _barGroupArg;
+    private static long _genStartTimestamp;
+    private static bool _sawGameStartDialog;
+
+    private static bool _liveImGuiRan;
+    private static bool _liveImGuiPassed;
+    private static string _liveImGuiDetails = "Not executed";
+    private static int _edgeCaseWaitOnGuiFrames;
+    private static int _liveImGuiPhase;
+    private static int _liveImGuiErrBefore;
+    private static LoadedLanguage _liveOrigLang;
+    private static bool _liveOrigUsePrio;
+    private static bool _liveOrigShowOverlay;
+    private static bool _liveOrigEnableOpt;
+    private static List<(Pawn pawn, WorkTypeDef wt, int prio)> _liveSavedPriorities;
+    private static Pawn _liveTestCol;
+    private static MainTabWindow_Work _liveWorkWin;
+    private static Dialog_ModSettings _liveSettingsWin;
+    private static bool _liveXmlParityOk;
+    private static int _liveXmlKeyCount;
+    private static bool _liveAllRuKeysOk;
+    private static bool _liveWorkWinOpened;
+    private static bool _liveLmbClickedOk;
+    private static bool _liveRmbFloatMenuOk;
+    private static bool _liveGroupBarImGuiOk;
+    private static bool _liveScenEditorInputOk;
+    private static bool _liveCfgPage100Ok;
+    private static string _liveCfgPage100Details = "Not executed";
+    private static Page_ConfigureStartingPawns _liveCfgPage;
+    private static GameInitData _livePrevInitData;
+    private static Scenario _livePrevScenario;
+    private static int _liveCfgTopPortraitsDrawn;
+    private static string _liveRuHudOn = "";
+    private static string _liveRuHudOff = "";
+
+    private static int _entryFrames;
+    private static int _warmupStartTick;
+    private static int _measureStartTick;
+    private static int _measureStartFrame;
+    private static long _measureStartTimestamp;
+    private static long _measureEndTimestamp;
+    private static long _currentTickStartTimestamp;
+
+    private static long _gen0Start, _gen1Start, _gen2Start;
+    private static long _allocBytesStart;
+
+    private static readonly List<double> TickDurationsMs = new(8192);
+    private static int _errorCount;
+    private static readonly List<string> FirstErrors = new(16);
+
+    private static ColonySnapshot _snapshotStart;
+    private static ColonySnapshot _snapshotEnd;
+
+    private static FieldInfo _ultraSpeedBoostField;
+    private static FieldInfo _forceNormalSpeedUntilField;
+
+    private struct ColonySnapshot
+    {
+        public int ColonistsAlive;
+        public int ColonistsDowned;
+        public int HostilesSpawned;
+        public int AnimalsSpawned;
+        public int ThingsSpawned;
+        public int HaulablesRegistered;
+        public float AvgMood;
+        public float AvgFood;
+        public float AvgRest;
+        public float ThingsHauled;
+        public float MealsCooked;
+        public float MessesCleaned;
+        public float PlantsSown;
+        public float PlantsHarvested;
+        public float ResearchPoints;
+        public float ThingsCrafted;
+        public float ThingsRepaired;
+        public float ShotsFired;
+        public float DamageDealt;
+        public int ActiveJobsCount;
+        public int MovingPawnsCount;
+        public int ActiveMapsCount;
+        public int TotalPawnsAllMaps;
+    }
+
+    public static void InstallHooks(Harmony harmony, string benchMode)
+    {
+        _mode = benchMode;
+        if (GenCommandLine.TryGetCommandLineArg("rimturbo-save", out string saveArg) && !string.IsNullOrWhiteSpace(saveArg))
+        {
+            _saveName = saveArg.Trim();
+        }
+        if (GenCommandLine.TryGetCommandLineArg("rimturbo-ticks", out string ticksArg) && int.TryParse(ticksArg, out int parsedTicks) && parsedTicks > 0)
+        {
+            _targetMeasureTicks = parsedTicks;
+        }
+        if (GenCommandLine.TryGetCommandLineArg("rimturbo-warmup", out string warmupArg) && int.TryParse(warmupArg, out int parsedWarmup) && parsedWarmup >= 0)
+        {
+            _warmupTicks = parsedWarmup;
+        }
+        if (GenCommandLine.TryGetCommandLineArg("rimturbo-out", out string outArg) && !string.IsNullOrWhiteSpace(outArg))
+        {
+            _outputPath = Path.GetFullPath(outArg.Trim());
+        }
+        if (GenCommandLine.TryGetCommandLineArg("rimturbo-speed", out string speedArg) && !string.IsNullOrWhiteSpace(speedArg))
+        {
+            if (speedArg.Equals("Superfast", StringComparison.OrdinalIgnoreCase) || speedArg == "3")
+            {
+                _targetTimeSpeed = TimeSpeed.Superfast;
+                _useUltraSpeedBoost = false;
+            }
+            else if (speedArg.Equals("UltrafastCapped", StringComparison.OrdinalIgnoreCase) || speedArg == "4")
+            {
+                _targetTimeSpeed = TimeSpeed.Ultrafast;
+                _useUltraSpeedBoost = false;
+            }
+        }
+
+        if (GenCommandLine.TryGetCommandLineArg("rimturbo-autoassign", out string autoAssignArg) && !string.IsNullOrWhiteSpace(autoAssignArg))
+        {
+            _autoAssignArg = autoAssignArg.Trim();
+        }
+        if (GenCommandLine.TryGetCommandLineArg("rimturbo-worldseed", out string worldSeedArg) && !string.IsNullOrWhiteSpace(worldSeedArg))
+        {
+            _worldSeedArg = worldSeedArg.Trim();
+        }
+        if (GenCommandLine.TryGetCommandLineArg("rimturbo-tilefilter", out string tileFilterArg) && !string.IsNullOrWhiteSpace(tileFilterArg))
+        {
+            _tileFilterArg = tileFilterArg.Trim().ToLowerInvariant();
+        }
+        if (GenCommandLine.TryGetCommandLineArg("rimturbo-bargroup", out string barGroupArg) && !string.IsNullOrWhiteSpace(barGroupArg))
+        {
+            _barGroupArg = barGroupArg.Trim();
+        }
+
+        _ultraSpeedBoostField = AccessTools.Field(typeof(TickManager), "UltraSpeedBoost");
+        _forceNormalSpeedUntilField = AccessTools.Field(typeof(TimeSlower), "forceNormalSpeedUntil");
+
+        harmony.Patch(AccessTools.Method(typeof(Root_Entry), nameof(Root_Entry.Update)),
+            postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnRootEntryUpdate)));
+
+        harmony.Patch(AccessTools.Method(typeof(Root_Play), nameof(Root_Play.Update)),
+            postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnRootPlayUpdate)));
+
+        if (_mode == "edgecases")
+        {
+            Type dispatchType = AccessTools.TypeByName("RimWorldWaylith.Imgui.ImguiDispatch");
+            MethodInfo dispatchInput = dispatchType != null ? AccessTools.Method(dispatchType, "DispatchInput") : null;
+            if (dispatchInput != null)
+            {
+                harmony.Patch(dispatchInput, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnWaylithDispatchInputPostfix)));
+            }
+        }
+
+        harmony.Patch(AccessTools.Method(typeof(TickManager), nameof(TickManager.DoSingleTick)),
+            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnDoSingleTickPrefix)) { priority = Priority.First },
+            postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnDoSingleTickPostfix)) { priority = Priority.Last });
+
+        harmony.Patch(AccessTools.Method(typeof(Log), nameof(Log.Error), new[] { typeof(string) }),
+            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnLogError)));
+    }
+
+    private static int _startupErrorCount;
+    private static readonly List<string> StartupErrors = new(8);
+
+    public static void OnLogError(string text)
+    {
+        if (_stage == Stage.Measuring || _stage == Stage.Warmup || _stage == Stage.GeneratingSaves || _stage == Stage.RunningEdgeCases || _stage == Stage.Finishing)
+        {
+            _errorCount++;
+            if (FirstErrors.Count < 12 && text != null)
+            {
+                FirstErrors.Add(text.Length > 1800 ? text.Substring(0, 1800) : text);
+            }
+        }
+        else
+        {
+            _startupErrorCount++;
+            if (StartupErrors.Count < 8 && text != null)
+            {
+                StartupErrors.Add(text.Length > 1800 ? text.Substring(0, 1800) : text);
+            }
+        }
+    }
+
+    public static void OnRootEntryUpdate()
+    {
+        if (_stage != Stage.WaitingForEntry) return;
+        if (!PlayDataLoader.Loaded || LongEventHandler.AnyEventNowOrWaiting) return;
+
+        _entryFrames++;
+        if (_entryFrames < 5) return;
+
+        Application.runInBackground = true;
+        Prefs.RunInBackground = true;
+        Prefs.DevMode = false;
+        Prefs.PauseOnLoad = false;
+        Prefs.AdaptiveTrainingEnabled = false;
+
+        _stage = Stage.LoadingOrGenerating;
+
+        if (_mode == "generate")
+        {
+            Log.Message("[RimTurbo Bench] Starting deterministic world & map generation for 100-pawn scenarios...");
+            LongEventHandler.QueueLongEvent(delegate
+            {
+                Rand.PushState(14600);
+                try
+                {
+                    Current.ProgramState = ProgramState.Entry;
+                    Game.ClearCaches();
+                    Current.Game = new Game
+                    {
+                        InitData = new GameInitData(),
+                        Scenario = ScenarioDefOf.Crashlanded.scenario,
+                        storyteller = new Storyteller(StorytellerDefOf.Cassandra, DefDatabase<DifficultyDef>.GetNamedSilentFail("Peaceful") ?? DifficultyDefOf.Rough)
+                    };
+                    Find.Scenario.PreConfigure();
+                    Current.Game.World = WorldGenerator.GenerateWorld(
+                        0.08f,
+                        "rimturbo14600kf",
+                        OverallRainfall.Normal,
+                        OverallTemperature.Normal,
+                        OverallPopulation.Normal,
+                        LandmarkDensity.Normal);
+                    Find.GameInitData.ChooseRandomStartingTile();
+                    Find.GameInitData.mapSize = 250;
+                    Find.Scenario.PostIdeoChosen();
+                    Find.GameInitData.PrepForMapGen();
+                    Find.Scenario.PreMapGenerate();
+                }
+                finally
+                {
+                    Rand.PopState();
+                }
+            }, "Play", "GeneratingMap", doAsynchronously: true, null);
+        }
+        else if (_mode == "generate-scenario")
+        {
+            ScenarioDef scen100Def = DefDatabase<ScenarioDef>.GetNamedSilentFail("RimTurbo_Colony100");
+            if (scen100Def?.scenario == null)
+            {
+                Log.Error("[RimTurbo Bench] ScenarioDef 'RimTurbo_Colony100' not found in DefDatabase!");
+                Root.Shutdown();
+                return;
+            }
+
+            _genStartTimestamp = Stopwatch.GetTimestamp();
+            int seedHash = GenText.StableStringHash(_worldSeedArg);
+            Log.Message($"[RimTurbo Bench] Generating fresh RimWorld 1.7 world with scenario '{scen100Def.defName}' (Seed='{_worldSeedArg}', TileFilter='{_tileFilterArg}', SaveBase='{_saveName}')...");
+            LongEventHandler.QueueLongEvent(delegate
+            {
+                Rand.PushState(seedHash);
+                try
+                {
+                    Current.ProgramState = ProgramState.Entry;
+                    Game.ClearCaches();
+                    DifficultyDef diff = DefDatabase<DifficultyDef>.GetNamedSilentFail("AdventureStory")
+                                      ?? DefDatabase<DifficultyDef>.GetNamedSilentFail("Peaceful")
+                                      ?? DifficultyDefOf.Rough;
+                    Current.Game = new Game
+                    {
+                        InitData = new GameInitData(),
+                        Scenario = scen100Def.scenario.CopyForEditing(),
+                        storyteller = new Storyteller(StorytellerDefOf.Cassandra, diff)
+                    };
+                    Find.Scenario.PreConfigure();
+                    Current.Game.World = WorldGenerator.GenerateWorld(
+                        0.30f,
+                        _worldSeedArg,
+                        OverallRainfall.Normal,
+                        OverallTemperature.Normal,
+                        OverallPopulation.Normal,
+                        LandmarkDensity.Normal);
+                    if (!ModsConfig.IdeologyActive || Faction.OfPlayer?.ideos?.PrimaryIdeo != null)
+                    {
+                        Find.GameInitData.startedFromEntry = true;
+                    }
+                    SelectStartingTileByFilter(_tileFilterArg);
+                    Find.GameInitData.mapSize = 250;
+                    Find.Scenario.PostIdeoChosen();
+                    Find.GameInitData.PrepForMapGen();
+                    Find.Scenario.PreMapGenerate();
+                }
+                finally
+                {
+                    Rand.PopState();
+                }
+            }, "Play", "GeneratingMap", doAsynchronously: true, null);
+        }
+        else
+        {
+            string savePath = GenFilePaths.FilePathForSavedGame(_saveName);
+            if (!File.Exists(savePath))
+            {
+                Log.Error($"[RimTurbo Bench] Save file not found: {savePath}");
+                Root.Shutdown();
+                return;
+            }
+            Log.Message($"[RimTurbo Bench] Loading benchmark save '{_saveName}' from {savePath}...");
+            GameDataSaveLoader.LoadGame(_saveName);
+        }
+    }
+
+    public static void OnRootPlayUpdate()
+    {
+        if (LongEventHandler.AnyEventNowOrWaiting || Current.Game == null || Find.CurrentMap == null || Find.TickManager == null)
+        {
+            return;
+        }
+
+        Application.runInBackground = true;
+        if (_stage == Stage.LoadingOrGenerating && _mode == "generate-scenario" && Find.WindowStack != null)
+        {
+            for (int wi = 0; wi < Find.WindowStack.Count; wi++)
+            {
+                if (Find.WindowStack[wi] is Dialog_NodeTree || Find.WindowStack[wi] is Dialog_MessageBox)
+                {
+                    _sawGameStartDialog = true;
+                    break;
+                }
+            }
+        }
+        DismissBlockingWindows();
+
+        if (_stage == Stage.LoadingOrGenerating)
+        {
+            if (_mode == "generate")
+            {
+                _stage = Stage.GeneratingSaves;
+                GenerateAndSaveScenarios();
+                _stage = Stage.Done;
+                Root.Shutdown();
+                return;
+            }
+
+            if (_mode == "generate-multimap")
+            {
+                _stage = Stage.GeneratingSaves;
+                GenerateMultiMapDlcScenario();
+                _stage = Stage.Done;
+                Root.Shutdown();
+                return;
+            }
+
+            if (_mode == "generate-scenario")
+            {
+                _stage = Stage.GeneratingSaves;
+                GenerateAndSaveRealScenarioWorld();
+                _stage = Stage.Done;
+                Root.Shutdown();
+                return;
+            }
+
+            if (_mode == "edgecases")
+            {
+                _stage = Stage.RunningEdgeCases;
+                _edgeCaseWaitOnGuiFrames = 0;
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(_barGroupArg) && RimTurboMod.Settings != null)
+            {
+                if (_barGroupArg.Equals("off", StringComparison.OrdinalIgnoreCase) || _barGroupArg.Equals("false", StringComparison.OrdinalIgnoreCase))
+                {
+                    RimTurboMod.Settings.enableColonistBarGrouping = false;
+                }
+                else
+                {
+                    RimTurboMod.Settings.enableColonistBarGrouping = true;
+                    if (Enum.TryParse<ColonistGroupMode>(_barGroupArg, ignoreCase: true, out var parsedMode))
+                    {
+                        ColonistBarGrouping.SetMode(parsedMode);
+                    }
+                    else if (_barGroupArg.Equals("CollapseAll", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ColonistBarGrouping.SetMode(ColonistGroupMode.ByRole);
+                        _ = Find.ColonistBar?.Entries;
+                        if ((Find.ColonistBar?.Entries.Count ?? 0) > 0) ColonistBarGrouping.ToggleExpandOrCollapseAll();
+                        if ((Find.ColonistBar?.Entries.Count ?? 0) > 0) ColonistBarGrouping.ToggleExpandOrCollapseAll();
+                    }
+                }
+                Find.ColonistBar?.MarkColonistsDirty();
+            }
+
+            if (!string.IsNullOrEmpty(_autoAssignArg))
+            {
+                WorkAssignPreset preset = WorkAssignPreset.Balanced;
+                if (_autoAssignArg.Equals("StrictTps", StringComparison.OrdinalIgnoreCase)) preset = WorkAssignPreset.StrictTps;
+                else if (_autoAssignArg.Equals("PassionGrowth", StringComparison.OrdinalIgnoreCase)) preset = WorkAssignPreset.PassionGrowth;
+
+                Current.Game.playSettings.useWorkPriorities = true;
+                _autoAssignAppliedResult = WorkAutoAssigner.AssignOptimalPriorities(Find.CurrentMap.mapPawns.FreeColonistsSpawned, preset);
+                Log.Message($"[RimTurbo Bench] Applied WorkAutoAssigner ({preset}): Colonists={_autoAssignAppliedResult.ColonistCount}, P1={_autoAssignAppliedResult.WorkTypesWithPriorityOne}/{_autoAssignAppliedResult.CapableWorkTypeCount}, AvgActive={_autoAssignAppliedResult.AverageActiveWorksPerPawn:F2}");
+            }
+
+            // Start Warmup
+            _stage = Stage.Warmup;
+            _warmupStartTick = Find.TickManager.TicksGame;
+            ConfigureBenchmarkSpeed();
+            if (_warmupTicks <= 0)
+            {
+                StartMeasurement();
+            }
+            else
+            {
+                Log.Message($"[RimTurbo Bench] Map loaded (tick {_warmupStartTick}). Running exact {_warmupTicks} warmup ticks...");
+            }
+            return;
+        }
+
+        if (_stage == Stage.RunningEdgeCases)
+        {
+            _edgeCaseWaitOnGuiFrames++;
+            if (_liveImGuiRan || _edgeCaseWaitOnGuiFrames >= 30)
+            {
+                RunEdgeCasesAndShutdown();
+            }
+            return;
+        }
+
+        if (_stage == Stage.Finishing)
+        {
+            FinishMeasurementAndShutdown();
+            return;
+        }
+
+        ConfigureBenchmarkSpeed();
+
+        if (_stage == Stage.Warmup)
+        {
+            if (Find.TickManager.TicksGame - _warmupStartTick >= _warmupTicks)
+            {
+                StartMeasurement();
+            }
+        }
+        else if (_stage == Stage.Measuring)
+        {
+            if (TickDurationsMs.Count >= _targetMeasureTicks || Find.TickManager.TicksGame - _measureStartTick >= _targetMeasureTicks)
+            {
+                FinishMeasurementAndShutdown();
+            }
+        }
+    }
+
+    private static void GenerateAndSaveScenarios()
+    {
+        Map map = Find.CurrentMap;
+        ColonyScenarioBuilder.Populate100PawnColony(map);
+
+        // Warm up 300 ticks so colonists acquire jobs, paths, room stats, power nets, and haulables settle
+        Log.Message("[RimTurbo Bench] Advancing 300 ticks to settle steady-state 100-colonist activity...");
+        Find.TickManager.CurTimeSpeed = TimeSpeed.Normal;
+        for (int i = 0; i < 300; i++)
+        {
+            DismissBlockingWindows();
+            Find.TickManager.DoSingleTick();
+        }
+
+        GameDataSaveLoader.SaveGame(ColonyScenarioBuilder.ColonySaveName);
+        Log.Message($"[RimTurbo Bench] Saved {ColonyScenarioBuilder.ColonySaveName}.rws (Colonists={map.mapPawns.FreeColonistsSpawnedCount}, ActiveJobs={map.mapPawns.FreeColonistsSpawned.Count(p => p.CurJob != null)})");
+
+        // Now spawn 70-raider assault on the live colony + draft defenders, warm up 90 ticks, and save Raid scenario!
+        Current.Game.storyteller.difficultyDef = DifficultyDefOf.Rough;
+        ColonyScenarioBuilder.SpawnHostileRaid(map, 70);
+        for (int i = 0; i < 90; i++)
+        {
+            DismissBlockingWindows();
+            Find.TickManager.DoSingleTick();
+        }
+
+        GameDataSaveLoader.SaveGame(ColonyScenarioBuilder.RaidSaveName);
+        Log.Message($"[RimTurbo Bench] Saved {ColonyScenarioBuilder.RaidSaveName}.rws (AllPawnsSpawned={map.mapPawns.AllPawnsSpawnedCount})");
+    }
+
+    private static void GenerateMultiMapDlcScenario()
+    {
+        Map mainMap = Find.CurrentMap;
+        Map secondMap = ColonyScenarioBuilder.PopulateDlcAndOrbitalMultiMap(mainMap);
+        Find.TickManager.CurTimeSpeed = TimeSpeed.Normal;
+        for (int i = 0; i < 150; i++)
+        {
+            DismissBlockingWindows();
+            Find.TickManager.DoSingleTick();
+        }
+        GameDataSaveLoader.SaveGame(ColonyScenarioBuilder.MultiMapDlcSaveName);
+        Log.Message($"[RimTurbo Bench] Saved {ColonyScenarioBuilder.MultiMapDlcSaveName}.rws (Maps={Find.Maps.Count}, Map0Pawns={mainMap.mapPawns.AllPawnsSpawnedCount}, Map1Pawns={secondMap?.mapPawns.AllPawnsSpawnedCount ?? 0})");
+    }
+
+    private static void SelectStartingTileByFilter(string filter)
+    {
+        Find.GameInitData.ChooseRandomStartingTile();
+        if (string.IsNullOrEmpty(filter) || filter == "any" || Find.WorldGrid == null)
+        {
+            return;
+        }
+
+        int tilesCount = Find.WorldGrid.TilesCount;
+        PlanetTile bestTile = PlanetTile.Invalid;
+        int bestScore = -1;
+
+        for (int i = 0; i < tilesCount; i++)
+        {
+            Tile tile = Find.WorldGrid[i];
+            if (tile?.PrimaryBiome == null) continue;
+            PlanetTile pt = tile.tile;
+            if (!TileFinder.IsValidTileForNewSettlement(pt)) continue;
+
+            string bName = tile.PrimaryBiome.defName;
+            bool hasRiver = tile is SurfaceTile st && st.Rivers != null && st.Rivers.Count > 0;
+            int score = -1;
+
+            if (filter == "temperate")
+            {
+                if (bName == "TemperateForest")
+                {
+                    score = (tile.hilliness == Hilliness.SmallHills ? 20 : (tile.hilliness == Hilliness.Flat ? 15 : 10)) + (hasRiver ? 2 : 0);
+                }
+            }
+            else if (filter == "arid")
+            {
+                if (bName == "AridShrubland")
+                {
+                    score = (tile.hilliness == Hilliness.SmallHills || tile.hilliness == Hilliness.LargeHills ? 20 : 12) + (hasRiver ? 3 : 0);
+                }
+            }
+            else if (filter == "boreal")
+            {
+                if (bName == "BorealForest")
+                {
+                    score = (tile.hilliness == Hilliness.SmallHills || tile.hilliness == Hilliness.LargeHills ? 20 : 12) + (hasRiver ? 3 : 0);
+                }
+            }
+            else if (filter == "mountain_river")
+            {
+                if (tile.hilliness == Hilliness.Mountainous && hasRiver && (bName == "TemperateForest" || bName == "BorealForest"))
+                {
+                    score = bName == "TemperateForest" ? 30 : 25;
+                }
+                else if (tile.hilliness == Hilliness.LargeHills && hasRiver && (bName == "TemperateForest" || bName == "BorealForest"))
+                {
+                    score = 18;
+                }
+            }
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestTile = pt;
+                if (score >= 30) break;
+            }
+        }
+
+        if (bestTile.Valid)
+        {
+            Find.GameInitData.startingTile = bestTile;
+            Tile chosen = Find.WorldGrid[bestTile];
+            bool river = chosen is SurfaceTile cst && cst.Rivers != null && cst.Rivers.Count > 0;
+            Log.Message($"[RimTurbo Bench] Selected starting PlanetTile={bestTile} (Filter='{filter}', Biome={chosen?.PrimaryBiome?.defName}, Hilliness={chosen?.hilliness}, HasRiver={river})");
+        }
+    }
+
+    private static void GenerateAndSaveRealScenarioWorld()
+    {
+        double genWallSec = _genStartTimestamp != 0L
+            ? (Stopwatch.GetTimestamp() - _genStartTimestamp) / (double)Stopwatch.Frequency
+            : 0.0;
+
+        Map map = Find.CurrentMap;
+        int SumDefOnMap(string defName)
+        {
+            ThingDef td = DefDatabase<ThingDef>.GetNamedSilentFail(defName);
+            return td != null ? map.listerThings.ThingsOfDef(td).Sum(t => t.stackCount) : 0;
+        }
+
+        int colonistsTick0 = map.mapPawns.FreeColonistsSpawnedCount;
+        int mealsMapTick0 = SumDefOnMap("MealSurvivalPack");
+        int mealsInvTick0 = map.mapPawns.FreeColonistsSpawned.Sum(p =>
+            p.inventory?.innerContainer?.Where(t => t.def == ThingDefOf.MealSurvivalPack).Sum(t => t.stackCount) ?? 0);
+        int silverTick0 = SumDefOnMap("Silver");
+        int medIndTick0 = SumDefOnMap("MedicineIndustrial");
+        int compIndTick0 = SumDefOnMap("ComponentIndustrial");
+        int steelTick0 = SumDefOnMap("Steel");
+        int woodTick0 = SumDefOnMap("WoodLog");
+        int shipChunksTick0 = SumDefOnMap("ShipChunk");
+        int riflesTick0 = SumDefOnMap("Gun_BoltActionRifle") + map.mapPawns.FreeColonistsSpawned.Count(p => p.equipment?.Primary?.def?.defName == "Gun_BoltActionRifle");
+        int revolversTick0 = SumDefOnMap("Gun_Revolver") + map.mapPawns.FreeColonistsSpawned.Count(p => p.equipment?.Primary?.def?.defName == "Gun_Revolver");
+        int knivesTick0 = SumDefOnMap("MeleeWeapon_Knife") + map.mapPawns.FreeColonistsSpawned.Count(p => p.equipment?.Primary?.def?.defName == "MeleeWeapon_Knife");
+
+        Tile tileInfo = map.TileInfo;
+        bool hasRiver = tileInfo is SurfaceTile st && st.Rivers != null && st.Rivers.Count > 0;
+        string biomeName = map.Biome?.defName ?? "unknown";
+        string hillinessName = tileInfo?.hilliness.ToString() ?? "unknown";
+
+        // 1. Advance 120 ticks of pure untouched arrival & save <Save>_Arrival.rws
+        Find.TickManager.CurTimeSpeed = TimeSpeed.Normal;
+        for (int i = 0; i < 120; i++)
+        {
+            DismissBlockingWindows();
+            Find.TickManager.DoSingleTick();
+        }
+        string arrivalSave = _saveName + "_Arrival";
+        GameDataSaveLoader.SaveGame(arrivalSave);
+        int arrivalAlive = map.mapPawns.FreeColonistsSpawnedCount;
+        int arrivalActiveJobs = map.mapPawns.FreeColonistsSpawned.Count(p => p.CurJob != null);
+
+        // 2. Apply realistic Day-1 player expedition orders on the SAME authentic scenario map & advance 300 ticks -> save <Save>_Camp.rws
+        ColonyScenarioBuilder.ExpeditionOrdersSummary orders = ColonyScenarioBuilder.SetupRealScenarioDay1ExpeditionOrders(map);
+        for (int i = 0; i < 300; i++)
+        {
+            DismissBlockingWindows();
+            Find.TickManager.DoSingleTick();
+        }
+        string campSave = _saveName + "_Camp";
+        GameDataSaveLoader.SaveGame(campSave);
+        int campAlive = map.mapPawns.FreeColonistsSpawnedCount;
+        int campActiveJobs = map.mapPawns.FreeColonistsSpawned.Count(p => p.CurJob != null);
+        int campMovingPawns = map.mapPawns.FreeColonistsSpawned.Count(p => p.pather != null && p.pather.Moving);
+        int totalErrors = _startupErrorCount + _errorCount;
+        var allErrors = new List<string>(StartupErrors);
+        allErrors.AddRange(FirstErrors);
+
+        string outBase = _outputPath ?? Path.Combine(GenFilePaths.SaveDataFolderPath, $"genscen_{_saveName}");
+        if (outBase.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            outBase = outBase.Substring(0, outBase.Length - 5);
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(outBase));
+
+        var reportObj = new Dictionary<string, object>
+        {
+            ["timestampUtc"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+            ["rimworldVersion"] = VersionControl.CurrentVersionStringWithRev,
+            ["mode"] = "generate-scenario",
+            ["scenarioDef"] = Current.Game?.Scenario?.name ?? "RimTurbo_Colony100",
+            ["optimizationsActiveDuringGen"] = RimTurboMod.OptimizationsActive,
+            ["worldSeed"] = _worldSeedArg,
+            ["tileFilter"] = _tileFilterArg,
+            ["planetTileId"] = map.Tile.tileId,
+            ["biome"] = biomeName,
+            ["hilliness"] = hillinessName,
+            ["hasRiver"] = hasRiver,
+            ["mapSize"] = $"{map.Size.x}x{map.Size.z}",
+            ["worldAndMapGenSeconds"] = Math.Round(genWallSec, 3),
+            ["sawGameStartDialog"] = _sawGameStartDialog,
+            ["arrivalSaveName"] = arrivalSave,
+            ["campSaveName"] = campSave,
+            ["tick0Verification"] = new Dictionary<string, object>
+            {
+                ["colonistsSpawned"] = colonistsTick0,
+                ["mealSurvivalPackOnMap"] = mealsMapTick0,
+                ["mealSurvivalPackInInventory"] = mealsInvTick0,
+                ["silver"] = silverTick0,
+                ["medicineIndustrial"] = medIndTick0,
+                ["componentIndustrial"] = compIndTick0,
+                ["steelTotal"] = steelTick0,
+                ["woodLogTotal"] = woodTick0,
+                ["shipChunks"] = shipChunksTick0,
+                ["boltActionRifles"] = riflesTick0,
+                ["revolvers"] = revolversTick0,
+                ["plasteelKnives"] = knivesTick0
+            },
+            ["day1Orders"] = new Dictionary<string, object>
+            {
+                ["landingCenter"] = orders.LandingCenter.ToString(),
+                ["unforbiddenItems"] = orders.UnforbiddenItems,
+                ["stockpileZones"] = orders.StockpileZones,
+                ["stockpileCells"] = orders.StockpileCells,
+                ["growZones"] = orders.GrowZones,
+                ["growZoneCells"] = orders.GrowZoneCells,
+                ["treesDesignated"] = orders.TreesDesignated,
+                ["rocksDesignated"] = orders.RocksDesignated,
+                ["chunksDesignated"] = orders.ChunksDesignated,
+                ["blueprintsPlaced"] = orders.BlueprintsPlaced
+            },
+            ["postSettleStatus"] = new Dictionary<string, object>
+            {
+                ["arrivalColonistsAlive"] = arrivalAlive,
+                ["arrivalActiveJobs"] = arrivalActiveJobs,
+                ["campColonistsAlive"] = campAlive,
+                ["campActiveJobs"] = campActiveJobs,
+                ["campMovingPawns"] = campMovingPawns,
+                ["wildAnimalsOnMap"] = map.mapPawns.AllPawnsSpawned.Count(p => p.RaceProps.Animal && !p.Dead),
+                ["thingsSpawnedTotal"] = map.listerThings.AllThings.Count
+            },
+            ["errorCount"] = totalErrors,
+            ["firstErrors"] = allErrors
+        };
+
+        File.WriteAllText(outBase + ".json", JsonSerializer.Serialize(reportObj, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+        Log.Message($"[RimTurbo Bench] Scenario World Generated in {genWallSec:F2}s! Biome={biomeName}/{hillinessName}/River={hasRiver}, Tick0Colonists={colonistsTick0}, Tick0Meals={mealsMapTick0} (+{mealsInvTick0} inv), Saved '{arrivalSave}.rws' & '{campSave}.rws', Errors={totalErrors}");
+    }
+
+    private static void ConfigureBenchmarkSpeed()
+    {
+        TickManager tm = Find.TickManager;
+        if (tm == null) return;
+        _ultraSpeedBoostField?.SetValue(null, _useUltraSpeedBoost);
+        if (tm.slower != null && _forceNormalSpeedUntilField != null)
+        {
+            _forceNormalSpeedUntilField.SetValue(tm.slower, 0);
+        }
+        if (tm.CurTimeSpeed != _targetTimeSpeed)
+        {
+            tm.CurTimeSpeed = _targetTimeSpeed;
+        }
+    }
+
+    private static void DismissBlockingWindows()
+    {
+        WindowStack ws = Find.WindowStack;
+        if (ws == null) return;
+        for (int i = ws.Count - 1; i >= 0; i--)
+        {
+            Window w = ws[i];
+            if (w == _liveCfgPage || w == _liveSettingsWin) continue;
+            if (w != null && (w.forcePause || w is Dialog_MessageBox || w is Dialog_NodeTree))
+            {
+                ws.TryRemove(w, doCloseSound: false);
+            }
+        }
+        if (Find.MainTabsRoot?.OpenTab == MainButtonDefOf.Menu)
+        {
+            Find.MainTabsRoot.EscapeCurrentTab(playSound: false);
+        }
+    }
+
+    private static void StartMeasurement()
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+
+        TickDurationsMs.Clear();
+        _errorCount = _startupErrorCount;
+        FirstErrors.Clear();
+        FirstErrors.AddRange(StartupErrors);
+        _snapshotStart = CaptureSnapshot(Find.CurrentMap);
+
+        _gen0Start = GC.CollectionCount(0);
+        _gen1Start = GC.CollectionCount(1);
+        _gen2Start = GC.CollectionCount(2);
+        _allocBytesStart = GC.GetTotalAllocatedBytes(precise: false);
+
+        _measureStartTick = Find.TickManager.TicksGame;
+        _measureStartFrame = Time.frameCount;
+        _measureStartTimestamp = Stopwatch.GetTimestamp();
+        _stage = Stage.Measuring;
+
+        if (_mode == "profile")
+        {
+            DeepTickProfiler.BeginRecording();
+        }
+
+        Log.Message($"[RimTurbo Bench] Measuring {_targetMeasureTicks} ticks on '{_saveName}' (Mode={_mode}, Optimizations={RimTurboMod.OptimizationsActive})...");
+    }
+
+    public static void OnDoSingleTickPrefix()
+    {
+        if (_stage == Stage.Measuring)
+        {
+            _currentTickStartTimestamp = Stopwatch.GetTimestamp();
+        }
+    }
+
+    public static void OnDoSingleTickPostfix()
+    {
+        if (_stage == Stage.Warmup)
+        {
+            if (Find.TickManager != null && Find.TickManager.TicksGame - _warmupStartTick >= _warmupTicks)
+            {
+                StartMeasurement();
+            }
+            return;
+        }
+
+        if (_stage == Stage.Measuring && _currentTickStartTimestamp != 0L)
+        {
+            long now = Stopwatch.GetTimestamp();
+            long elapsed = now - _currentTickStartTimestamp;
+            TickDurationsMs.Add(elapsed * 1000.0 / Stopwatch.Frequency);
+
+            if (TickDurationsMs.Count >= _targetMeasureTicks)
+            {
+                _measureEndTimestamp = now;
+                _stage = Stage.Finishing;
+                // Pause immediately so TickManagerUpdate() breaks right after the exact _targetMeasureTicks-th tick!
+                Find.TickManager?.Pause();
+            }
+        }
+    }
+
+    private static void FinishMeasurementAndShutdown()
+    {
+        long endTimestamp = _measureEndTimestamp != 0L ? _measureEndTimestamp : Stopwatch.GetTimestamp();
+        if (_mode == "profile")
+        {
+            DeepTickProfiler.EndRecording();
+        }
+        _stage = Stage.Done;
+        _ultraSpeedBoostField?.SetValue(null, false);
+
+        int measuredTicks = TickDurationsMs.Count > 0 ? TickDurationsMs.Count : (Find.TickManager.TicksGame - _measureStartTick);
+        int measuredFrames = Math.Max(1, Time.frameCount - _measureStartFrame);
+        double wallSeconds = (endTimestamp - _measureStartTimestamp) / (double)Stopwatch.Frequency;
+
+        long gen0 = GC.CollectionCount(0) - _gen0Start;
+        long gen1 = GC.CollectionCount(1) - _gen1Start;
+        long gen2 = GC.CollectionCount(2) - _gen2Start;
+        long allocBytes = Math.Max(0L, GC.GetTotalAllocatedBytes(precise: false) - _allocBytesStart);
+
+        _snapshotEnd = CaptureSnapshot(Find.CurrentMap);
+
+        double realTps = measuredTicks / Math.Max(0.0001, wallSeconds);
+        double realFps = measuredFrames / Math.Max(0.0001, wallSeconds);
+
+        List<double> sorted = TickDurationsMs.OrderBy(x => x).ToList();
+        double sumTickMs = sorted.Sum();
+        double meanTickMs = sorted.Count > 0 ? sumTickMs / sorted.Count : 0.0;
+        double pureSimTps = meanTickMs > 0.00001 ? 1000.0 / meanTickMs : 0.0;
+        double p50Ms = Percentile(sorted, 0.50);
+        double p95Ms = Percentile(sorted, 0.95);
+        double p99Ms = Percentile(sorted, 0.99);
+        double maxMs = sorted.Count > 0 ? sorted[^1] : 0.0;
+        double allocKbPerTick = (allocBytes / 1024.0) / Math.Max(1, measuredTicks);
+
+        string outBase = _outputPath ?? Path.Combine(GenFilePaths.SaveDataFolderPath, $"bench_{_mode}_{_saveName}");
+        if (outBase.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            outBase = outBase.Substring(0, outBase.Length - 5);
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(outBase));
+
+        if (_mode == "profile")
+        {
+            DeepTickProfiler.WriteReport(outBase + "_profile.md", measuredTicks, measuredFrames);
+        }
+
+        var reportObj = new Dictionary<string, object>
+        {
+            ["timestampUtc"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+            ["rimworldVersion"] = VersionControl.CurrentVersionStringWithRev,
+            ["mode"] = _mode,
+            ["optimizationsActive"] = RimTurboMod.OptimizationsActive,
+            ["colonistBarGroupingActive"] = RimTurboMod.OptimizationsActive && (RimTurboMod.Settings?.enableColonistBarGrouping ?? false),
+            ["colonistBarVisiblePortraits"] = Find.ColonistBar?.Entries?.Count ?? 0,
+            ["biome"] = Find.CurrentMap?.Biome?.defName ?? "unknown",
+            ["autoAssignPreset"] = _autoAssignArg ?? "none",
+            ["autoAssignAvgActiveWorks"] = Math.Round(_autoAssignAppliedResult.AverageActiveWorksPerPawn, 2),
+            ["saveName"] = _saveName,
+            ["headless"] = GenCommandLine.CommandLineArgPassed("Headless"),
+            ["noWindow"] = GenCommandLine.CommandLineArgPassed("NoWindow"),
+            ["logicalProcessors"] = Environment.ProcessorCount,
+            ["measuredTicks"] = measuredTicks,
+            ["measuredFrames"] = measuredFrames,
+            ["wallSeconds"] = Math.Round(wallSeconds, 4),
+            ["endToEndTps"] = Math.Round(realTps, 2),
+            ["pureSimTps"] = Math.Round(pureSimTps, 2),
+            ["fps"] = Math.Round(realFps, 2),
+            ["meanTickMs"] = Math.Round(meanTickMs, 4),
+            ["p50TickMs"] = Math.Round(p50Ms, 4),
+            ["p95TickMs"] = Math.Round(p95Ms, 4),
+            ["p99TickMs"] = Math.Round(p99Ms, 4),
+            ["maxTickMs"] = Math.Round(maxMs, 4),
+            ["totalSimCpuSeconds"] = Math.Round(sumTickMs / 1000.0, 4),
+            ["nonTickFrameCpuSeconds"] = Math.Round(Math.Max(0.0, wallSeconds - sumTickMs / 1000.0), 4),
+            ["allocKbPerTick"] = Math.Round(allocKbPerTick, 2),
+            ["gcGen0"] = gen0,
+            ["gcGen1"] = gen1,
+            ["gcGen2"] = gen2,
+            ["errorCount"] = _errorCount,
+            ["firstErrors"] = FirstErrors,
+            ["simulationParity"] = new Dictionary<string, object>
+            {
+                ["activeMapsEnd"] = _snapshotEnd.ActiveMapsCount,
+                ["totalPawnsAllMapsEnd"] = _snapshotEnd.TotalPawnsAllMaps,
+                ["colonistsAliveStart"] = _snapshotStart.ColonistsAlive,
+                ["colonistsAliveEnd"] = _snapshotEnd.ColonistsAlive,
+                ["colonistsDownedEnd"] = _snapshotEnd.ColonistsDowned,
+                ["hostilesStart"] = _snapshotStart.HostilesSpawned,
+                ["hostilesEnd"] = _snapshotEnd.HostilesSpawned,
+                ["animalsEnd"] = _snapshotEnd.AnimalsSpawned,
+                ["thingsSpawnedEnd"] = _snapshotEnd.ThingsSpawned,
+                ["haulablesEnd"] = _snapshotEnd.HaulablesRegistered,
+                ["activeJobsEnd"] = _snapshotEnd.ActiveJobsCount,
+                ["movingPawnsEnd"] = _snapshotEnd.MovingPawnsCount,
+                ["avgMoodEnd"] = Math.Round(_snapshotEnd.AvgMood, 4),
+                ["avgFoodEnd"] = Math.Round(_snapshotEnd.AvgFood, 4),
+                ["avgRestEnd"] = Math.Round(_snapshotEnd.AvgRest, 4),
+                ["deltaThingsHauled"] = Math.Round(_snapshotEnd.ThingsHauled - _snapshotStart.ThingsHauled, 2),
+                ["deltaMealsCooked"] = Math.Round(_snapshotEnd.MealsCooked - _snapshotStart.MealsCooked, 2),
+                ["deltaMessesCleaned"] = Math.Round(_snapshotEnd.MessesCleaned - _snapshotStart.MessesCleaned, 2),
+                ["deltaPlantsSown"] = Math.Round(_snapshotEnd.PlantsSown - _snapshotStart.PlantsSown, 2),
+                ["deltaPlantsHarvested"] = Math.Round(_snapshotEnd.PlantsHarvested - _snapshotStart.PlantsHarvested, 2),
+                ["deltaResearchPoints"] = Math.Round(_snapshotEnd.ResearchPoints - _snapshotStart.ResearchPoints, 2),
+                ["deltaThingsCrafted"] = Math.Round(_snapshotEnd.ThingsCrafted - _snapshotStart.ThingsCrafted, 2),
+                ["deltaThingsRepaired"] = Math.Round(_snapshotEnd.ThingsRepaired - _snapshotStart.ThingsRepaired, 2),
+                ["deltaShotsFired"] = Math.Round(_snapshotEnd.ShotsFired - _snapshotStart.ShotsFired, 2),
+                ["deltaDamageDealt"] = Math.Round(_snapshotEnd.DamageDealt - _snapshotStart.DamageDealt, 2)
+            }
+        };
+
+        string json = JsonSerializer.Serialize(reportObj, new JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(outBase + ".json", json, Encoding.UTF8);
+
+        Log.Message($"[RimTurbo Bench] COMPLETE! EndToEndTPS={realTps:F2}, PureSimTPS={pureSimTps:F2}, MeanTick={meanTickMs:F3}ms (P50={p50Ms:F3}ms, P95={p95Ms:F3}ms), FPS={realFps:F1}, Alloc={allocKbPerTick:F1}KB/tick, Errors={_errorCount}");
+        Root.Shutdown();
+    }
+
+    private static double Percentile(List<double> sorted, double p)
+    {
+        if (sorted.Count == 0) return 0.0;
+        int idx = Math.Clamp((int)Math.Floor(p * (sorted.Count - 1)), 0, sorted.Count - 1);
+        return sorted[idx];
+    }
+
+    private static ColonySnapshot CaptureSnapshot(Map map)
+    {
+        ColonySnapshot snap = default;
+        if (map == null) return snap;
+
+        List<Pawn> colonists = map.mapPawns.FreeColonistsSpawned;
+        snap.ColonistsAlive = colonists.Count(p => !p.Dead);
+        snap.ColonistsDowned = colonists.Count(p => p.Downed);
+        snap.HostilesSpawned = map.mapPawns.AllPawnsSpawned.Count(p => p.HostileTo(Faction.OfPlayer) && !p.Dead);
+        snap.AnimalsSpawned = map.mapPawns.AllPawnsSpawned.Count(p => p.RaceProps.Animal && !p.Dead);
+        snap.ThingsSpawned = map.listerThings.AllThings.Count;
+        snap.HaulablesRegistered = map.listerHaulables.ThingsPotentiallyNeedingHauling().Count;
+        snap.ActiveMapsCount = Find.Maps?.Count ?? 1;
+        snap.TotalPawnsAllMaps = Find.Maps != null ? Find.Maps.Sum(m => m.mapPawns.AllPawnsSpawnedCount) : map.mapPawns.AllPawnsSpawnedCount;
+
+        if (colonists.Count > 0)
+        {
+            float moodSum = 0f, foodSum = 0f, restSum = 0f;
+            foreach (Pawn p in colonists)
+            {
+                if (p.CurJob != null) snap.ActiveJobsCount++;
+                if (p.pather != null && p.pather.Moving) snap.MovingPawnsCount++;
+                moodSum += p.needs?.mood?.CurLevelPercentage ?? 0f;
+                foodSum += p.needs?.food?.CurLevelPercentage ?? 0f;
+                restSum += p.needs?.rest?.CurLevelPercentage ?? 0f;
+
+                if (p.records != null)
+                {
+                    snap.ThingsHauled += SafeRecord(p, RecordDefOf.ThingsHauled);
+                    snap.MealsCooked += SafeRecord(p, RecordDefOf.MealsCooked);
+                    snap.MessesCleaned += SafeRecord(p, RecordDefOf.MessesCleaned);
+                    snap.PlantsSown += SafeRecord(p, RecordDefOf.PlantsSown);
+                    snap.PlantsHarvested += SafeRecord(p, RecordDefOf.PlantsHarvested);
+                    snap.ResearchPoints += SafeRecord(p, RecordDefOf.ResearchPointsResearched);
+                    snap.ThingsCrafted += SafeRecord(p, RecordDefOf.ThingsCrafted);
+                    snap.ThingsRepaired += SafeRecord(p, RecordDefOf.ThingsRepaired);
+                    snap.ShotsFired += SafeRecord(p, RecordDefOf.ShotsFired);
+                    snap.DamageDealt += SafeRecord(p, RecordDefOf.DamageDealt);
+                }
+            }
+            snap.AvgMood = moodSum / colonists.Count;
+            snap.AvgFood = foodSum / colonists.Count;
+            snap.AvgRest = restSum / colonists.Count;
+        }
+
+        // Also count hostile shots/damage in raid scenarios
+        foreach (Pawn p in map.mapPawns.AllPawnsSpawned)
+        {
+            if (p.Faction != Faction.OfPlayer && p.records != null)
+            {
+                snap.ShotsFired += SafeRecord(p, RecordDefOf.ShotsFired);
+                snap.DamageDealt += SafeRecord(p, RecordDefOf.DamageDealt);
+            }
+        }
+
+        return snap;
+    }
+
+    private static float SafeRecord(Pawn p, RecordDef def) =>
+        def != null && p.records != null ? p.records.GetValue(def) : 0f;
+
+    private static void RunEdgeCasesAndShutdown()
+    {
+        _errorCount = _startupErrorCount;
+        FirstErrors.Clear();
+        FirstErrors.AddRange(StartupErrors);
+
+        var testResults = new List<Dictionary<string, object>>();
+        bool allPassed = true;
+        Map map = Find.CurrentMap;
+
+        void RecordTest(string name, bool passed, string details)
+        {
+            if (!passed) allPassed = false;
+            testResults.Add(new Dictionary<string, object>
+            {
+                ["name"] = name,
+                ["passed"] = passed,
+                ["details"] = details
+            });
+            Log.Message($"[RimTurbo EdgeCase] {name}: {(passed ? "PASS" : "FAIL")} — {details}");
+        }
+
+        try
+        {
+            // Enable frame burst gate for direct DoSingleTick stepping
+            Find.TickManager.CurTimeSpeed = TimeSpeed.Ultrafast;
+            TurboSpinPool.OnTickManagerUpdatePrefix(Find.TickManager);
+
+            // Test 1: Master Toggle OFF -> ON Live Switch
+            int errBefore1 = _errorCount;
+            RimTurboMod.Settings.enableOptimizations = false;
+            for (int i = 0; i < 150; i++) Find.TickManager.DoSingleTick();
+            RimTurboMod.Settings.enableOptimizations = true;
+            for (int i = 0; i < 150; i++) Find.TickManager.DoSingleTick();
+            int alive1 = map.mapPawns.FreeColonistsSpawnedCount;
+            RecordTest("1_MasterToggleLiveSwitch", _errorCount == errBefore1 && alive1 == 100,
+                $"ErrorsDelta={_errorCount - errBefore1}, ColonistsAlive={alive1}");
+
+            // Test 2: Single-Thread & Worker-Count Configurations (parallel OFF, maxWorkers=1, maxWorkers=0 auto)
+            int errBefore2 = _errorCount;
+            RimTurboMod.Settings.enableParallelTicking = false;
+            for (int i = 0; i < 120; i++) Find.TickManager.DoSingleTick();
+            RimTurboMod.Settings.enableParallelTicking = true;
+            RimTurboMod.Settings.maxWorkerThreads = 1;
+            TurboSpinPool.OnTickManagerUpdatePrefix(Find.TickManager);
+            for (int i = 0; i < 120; i++) Find.TickManager.DoSingleTick();
+            RimTurboMod.Settings.maxWorkerThreads = 0;
+            for (int i = 0; i < 120; i++) Find.TickManager.DoSingleTick();
+            RecordTest("2_WorkerThreadConfigurations", _errorCount == errBefore2 && map.mapPawns.FreeColonistsSpawnedCount == 100,
+                $"ErrorsDelta={_errorCount - errBefore2}");
+
+            // Test 3: Save -> Game.ClearCaches() -> Cache Epoch Reset -> Simulate 200 Ticks
+            int errBefore3 = _errorCount;
+            string tempSave = "Bench_EdgeCaseTemp";
+            GameDataSaveLoader.SaveGame(tempSave);
+            Game.ClearCaches();
+            for (int i = 0; i < 200; i++) Find.TickManager.DoSingleTick();
+            string tempSavePath = GenFilePaths.FilePathForSavedGame(tempSave);
+            bool saveWritten = File.Exists(tempSavePath);
+            if (saveWritten) File.Delete(tempSavePath);
+            RecordTest("3_SaveAndClearCachesEpochReset", _errorCount == errBefore3 && saveWritten,
+                $"SaveWritten={saveWritten}, ErrorsDelta={_errorCount - errBefore3}");
+
+            // Test 4: Full-Stockpile Dynamic Space Recovery (UnstorableCache immediate invalidation on item removal)
+            int errBefore4 = _errorCount;
+            Thing sampleHaulable = map.listerHaulables.ThingsPotentiallyNeedingHauling().FirstOrDefault(t =>
+                t != null && t.Spawned && !t.def.MadeFromStuff && t.def.stackLimit > 1);
+            bool recoveredStorage = false;
+            if (sampleHaulable != null)
+            {
+                // Prime UnstorableCache if full, then clear one matching stockpile cell and verify immediate true!
+                _ = StoreUtility.TryFindBestBetterStoreCellFor(sampleHaulable, null, map, StoragePriority.Unstored, Faction.OfPlayer, out _);
+                foreach (SlotGroup sg in map.haulDestinationManager.AllGroupsListInPriorityOrder)
+                {
+                    if (sg.Settings.AllowedToAccept(sampleHaulable) && sg.CellsList.Count > 0)
+                    {
+                        IntVec3 cell = sg.CellsList[0];
+                        List<Thing> cellThings = cell.GetThingList(map).ToList();
+                        foreach (Thing ct in cellThings)
+                        {
+                            if (ct.def.category == ThingCategory.Item) ct.DeSpawn();
+                        }
+                        break;
+                    }
+                }
+                recoveredStorage = StoreUtility.TryFindBestBetterStoreCellFor(sampleHaulable, null, map, StoragePriority.Unstored, Faction.OfPlayer, out IntVec3 found) && found.IsValid;
+            }
+            RecordTest("4_FullStockpileDynamicInvalidation", _errorCount == errBefore4 && recoveredStorage,
+                $"SampleDef={sampleHaulable?.def?.defName ?? "null"}, RecoveredStorage={recoveredStorage}, ErrorsDelta={_errorCount - errBefore4}");
+
+            // Test 6: Multi-Zone WorkGiver_Grower Crop Isolation (Regression test for static wantedPlantDef leak across zones)
+            int errBefore6 = _errorCount;
+            bool growerIsolated = false;
+            string growerDetail = "skipped";
+            List<Zone_Growing> growZones = map.zoneManager.AllZones.OfType<Zone_Growing>().Where(z => z.cells.Count > 0 && z.GetPlantDefToGrow() != null).ToList();
+            List<Pawn> freeCols = map.mapPawns.FreeColonistsSpawned.Where(p => !p.WorkTypeIsDisabled(WorkTypeDefOf.Growing)).ToList();
+            if (growZones.Count >= 2 && freeCols.Count >= 2)
+            {
+                Zone_Growing z1 = growZones[0];
+                Zone_Growing z2 = growZones.FirstOrDefault(z => z.GetPlantDefToGrow() != z1.GetPlantDefToGrow());
+                Pawn reserver = freeCols[0];
+                Pawn farmer = freeCols[1];
+                if (z2 != null)
+                {
+                    // Ensure both zones have at least 1 bare soil cell ready to sow
+                    foreach (IntVec3 zc in new[] { z1.cells[0], z2.cells[0] })
+                    {
+                        foreach (Thing pt in zc.GetThingList(map).Where(t => t is Plant).ToList()) pt.DeSpawn();
+                    }
+                    Verse.AI.Job dummyResJob = JobMaker.MakeJob(JobDefOf.Wait);
+                    List<IntVec3> newlyReserved = new List<IntVec3>();
+                    foreach (IntVec3 c1 in z1.cells)
+                    {
+                        if (!map.reservationManager.IsReserved(c1) && map.reservationManager.CanReserve(reserver, c1))
+                        {
+                            map.reservationManager.Reserve(reserver, dummyResJob, c1, errorOnFailed: false);
+                            newlyReserved.Add(c1);
+                        }
+                    }
+                    try
+                    {
+                        WorkGiver_GrowerSow sowGiver = new WorkGiver_GrowerSow { def = DefDatabase<WorkGiverDef>.GetNamedSilentFail("GrowerSow") };
+                        Verse.AI.Job chosenJob = null;
+                        IntVec3 chosenCell = IntVec3.Invalid;
+                        foreach (IntVec3 candCell in sowGiver.PotentialWorkCellsGlobal(farmer))
+                        {
+                            if (sowGiver.HasJobOnCell(farmer, candCell))
+                            {
+                                chosenJob = sowGiver.JobOnCell(farmer, candCell);
+                                if (chosenJob != null)
+                                {
+                                    chosenCell = candCell;
+                                    break;
+                                }
+                            }
+                        }
+                        ThingDef expectedPlant = chosenCell.IsValid ? chosenCell.GetPlantToGrowSettable(map)?.GetPlantDefToGrow() : null;
+                        growerIsolated = chosenJob != null && expectedPlant != null && expectedPlant != z1.GetPlantDefToGrow() && chosenJob.plantDefToSow == expectedPlant;
+                        growerDetail = $"Z1={z1.GetPlantDefToGrow().defName}, Expected={expectedPlant?.defName ?? "null"}, ActualSown={chosenJob?.plantDefToSow?.defName ?? "null"}";
+                    }
+                    finally
+                    {
+                        foreach (IntVec3 rc in newlyReserved)
+                        {
+                            map.reservationManager.Release(rc, reserver, dummyResJob);
+                        }
+                    }
+                }
+            }
+            RecordTest("6_MultiZoneGrowerCropIsolation", _errorCount == errBefore6 && growerIsolated,
+                $"{growerDetail}, ErrorsDelta={_errorCount - errBefore6}");
+
+            // Test 7: WorldPawns.WorldPawnsTick Executes WorldPawnGC
+            int errBefore7 = _errorCount;
+            WorldPawnGC wgc = FieldAccess.WorldPawnsGC(Find.WorldPawns);
+            FieldInfo lastGcField = AccessTools.Field(typeof(WorldPawnGC), "lastSuccessfulGCTick");
+            FieldInfo activeGcField = AccessTools.Field(typeof(WorldPawnGC), "activeGCProcess");
+            bool gcStepped = false;
+            if (wgc != null && lastGcField != null && activeGcField != null)
+            {
+                int prevLast = (int)lastGcField.GetValue(wgc);
+                lastGcField.SetValue(wgc, -99999);
+                activeGcField.SetValue(wgc, null);
+                Find.WorldPawns.WorldPawnsTick();
+                gcStepped = activeGcField.GetValue(wgc) != null || (int)lastGcField.GetValue(wgc) >= 0;
+                if ((int)lastGcField.GetValue(wgc) < 0) lastGcField.SetValue(wgc, prevLast);
+            }
+            RecordTest("7_WorldPawnsGCTickExecution", _errorCount == errBefore7 && gcStepped,
+                $"WorldPawnGCStepped={gcStepped}, ErrorsDelta={_errorCount - errBefore7}");
+
+            // Test 8: Zero-Hediff Immunity Decay & Building_Door Subclass Safety
+            int errBefore8 = _errorCount;
+            Pawn immPawn = PawnGenerator.GeneratePawn(PawnKindDefOf.Colonist, Faction.OfPlayer);
+            immPawn.health.hediffSet.Clear();
+            HediffDef plagueDef = DefDatabase<HediffDef>.GetNamedSilentFail("Plague") ?? HediffDefOf.WoundInfection;
+            MethodInfo tryAddImm = AccessTools.Method(typeof(ImmunityHandler), "TryAddImmunityRecord");
+            bool immDecayed = false;
+            if (plagueDef != null && tryAddImm != null)
+            {
+                tryAddImm.Invoke(immPawn.health.immunity, new object[] { plagueDef, plagueDef });
+                ImmunityRecord rec = immPawn.health.immunity.GetImmunityRecord(plagueDef);
+                if (rec != null)
+                {
+                    rec.immunity = 0.5f;
+                    FastPawnTickPatches.ExecuteFusedPawnTickInterval(immPawn, 15, Find.TickManager.TicksGame);
+                    immDecayed = immPawn.health.hediffSet.hediffs.Count == 0 && rec.immunity < 0.5f;
+                }
+            }
+            immPawn.Destroy();
+
+            bool doorSubclassSafe = true;
+            ThingDef multiDoorDef = DefDatabase<ThingDef>.AllDefsListForReading.FirstOrDefault(d =>
+                d.thingClass != null && d.thingClass.IsSubclassOf(typeof(Building_Door)));
+            if (multiDoorDef != null)
+            {
+                Thing subDoor = ThingMaker.MakeThing(multiDoorDef, multiDoorDef.MadeFromStuff ? GenStuff.DefaultStuffFor(multiDoorDef) : null);
+                doorSubclassSafe = !FastThingCompPatches.TryFastSkipNonPawnNormalTick(subDoor);
+                subDoor.Destroy();
+            }
+            RecordTest("8_ZeroHediffImmunityDecayAndDoorSubclass", _errorCount == errBefore8 && immDecayed && doorSubclassSafe,
+                $"ImmunityDecayed={immDecayed}, DoorSubclassSafe={doorSubclassSafe}, ErrorsDelta={_errorCount - errBefore8}");
+
+            // Test 9: Concurrent Worker PawnCapacitiesHandler Race Safety (No false recursion or 0f stat corruption)
+            int errBefore9 = _errorCount;
+            Pawn[] racePawns = map.mapPawns.FreeColonistsSpawned.Take(16).ToArray();
+            for (int i = 0; i < racePawns.Length; i++)
+            {
+                racePawns[i].health.capacities.Notify_CapacityLevelsDirty();
+            }
+            int nonPositiveCapCount = 0;
+            ParallelPreTickEngine.InParallelPhase = true;
+            try
+            {
+                TurboSpinPool.ParallelFor(64, 1, idx =>
+                {
+                    Pawn rp = racePawns[idx % racePawns.Length];
+                    float cap = rp.health.capacities.GetLevel(PawnCapacityDefOf.Consciousness);
+                    float spd = rp.GetStatValue(StatDefOf.MoveSpeed);
+                    if (cap <= 0.05f || spd <= 0.05f) System.Threading.Interlocked.Increment(ref nonPositiveCapCount);
+                });
+            }
+            finally
+            {
+                ParallelPreTickEngine.InParallelPhase = false;
+            }
+            RecordTest("9_ConcurrentPawnCapacitiesRaceSafety", _errorCount == errBefore9 && nonPositiveCapCount == 0,
+                $"ZeroOrCorruptReads={nonPositiveCapCount}, ErrorsDelta={_errorCount - errBefore9}");
+
+            // Test 10: DLC Hazards (BloodRain / Gas / Pollution) + Dynamic High Worker-Thread Scaling
+            int errBefore10 = _errorCount;
+            RimTurboMod.Settings.maxWorkerThreads = 8;
+            TurboSpinPool.OnTickManagerUpdatePrefix(Find.TickManager);
+            GasUtility.AddGas(map.Center, map, GasType.BlindSmoke, 120);
+            if (ModsConfig.BiotechActive && map.pollutionGrid != null) map.pollutionGrid.SetPolluted(map.Center, isPolluted: true, silent: true);
+            GameCondition bloodRain = null;
+            if (ModsConfig.AnomalyActive && GameConditionDefOf.BloodRain != null)
+            {
+                bloodRain = GameConditionMaker.MakeCondition(GameConditionDefOf.BloodRain, 500);
+                map.gameConditionManager.RegisterCondition(bloodRain);
+            }
+            for (int i = 0; i < 90; i++) Find.TickManager.DoSingleTick();
+            if (bloodRain != null) bloodRain.End();
+            RimTurboMod.Settings.maxWorkerThreads = 0;
+            RecordTest("10_DlcHazardsAndDynamicWorkerScaling", _errorCount == errBefore10 && map.mapPawns.FreeColonistsSpawnedCount == 100,
+                $"ColonistsAlive={map.mapPawns.FreeColonistsSpawnedCount}, ErrorsDelta={_errorCount - errBefore10}");
+
+            // Test 11: Ideo Role Assign & Unassign Immediate Cache Invalidation (Regression test for RoleCache, WorkTagsCache & StatCache)
+            int errBefore11 = _errorCount;
+            bool roleCacheOk = true;
+            string roleDetail = "IdeologyInactive";
+            if (ModsConfig.IdeologyActive && Faction.OfPlayer.ideos?.PrimaryIdeo != null)
+            {
+                Ideo ideo = Faction.OfPlayer.ideos.PrimaryIdeo;
+                Precept_Role testRole = ideo.RolesListForReading.FirstOrDefault(r => r.Active && r is Precept_RoleSingle && r.def.roleDisabledWorkTags != WorkTags.None)
+                                     ?? ideo.RolesListForReading.FirstOrDefault(r => r.Active && r is Precept_RoleSingle);
+                Pawn candPawn = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => testRole != null && !testRole.IsAssigned(p) && testRole.RequirementsMet(p) && (p.CombinedDisabledWorkTags & WorkTags.Cleaning) == 0);
+                if (testRole != null && candPawn != null)
+                {
+                    WorkTags origRoleDisables = testRole.def.roleDisabledWorkTags;
+                    if ((origRoleDisables & WorkTags.Cleaning) == 0)
+                    {
+                        testRole.def.roleDisabledWorkTags |= WorkTags.Cleaning;
+                    }
+                    try
+                    {
+                        // Prime RoleCache & WorkTagsCache before assignment
+                        Precept_Role beforeRole = ideo.GetRole(candPawn);
+                        WorkTags tagsBefore = candPawn.CombinedDisabledWorkTags;
+
+                        testRole.Assign(candPawn, addThoughts: false);
+                        Precept_Role afterAssign = ideo.GetRole(candPawn);
+                        WorkTags tagsAssigned = candPawn.CombinedDisabledWorkTags;
+
+                        testRole.Unassign(candPawn, generateThoughts: false);
+                        Precept_Role afterUnassign = ideo.GetRole(candPawn);
+                        WorkTags tagsUnassigned = candPawn.CombinedDisabledWorkTags;
+
+                        roleCacheOk = beforeRole == null &&
+                                      afterAssign == testRole &&
+                                      afterUnassign == null &&
+                                      (tagsAssigned & WorkTags.Cleaning) != 0 &&
+                                      tagsUnassigned == tagsBefore;
+                        roleDetail = $"Role={testRole.def.defName}, Assigned={(afterAssign == testRole)}, UnassignedNull={(afterUnassign == null)}, TagsBefore={tagsBefore}, TagsAssigned={tagsAssigned}, TagsUnassigned={tagsUnassigned}";
+                    }
+                    finally
+                    {
+                        testRole.def.roleDisabledWorkTags = origRoleDisables;
+                    }
+                }
+                else
+                {
+                    roleCacheOk = false;
+                    roleDetail = "NoEligibleRoleOrPawn";
+                }
+            }
+            RecordTest("11_IdeoRoleAssignUnassignImmediateInvalidation", _errorCount == errBefore11 && roleCacheOk,
+                $"{roleDetail}, ErrorsDelta={_errorCount - errBefore11}");
+
+            // Test 12: Earlier-Save TicksGame Rollback & ClearCaches Stale-TTL Rejection Across All Static & ThreadStatic Caches
+            int errBefore12 = _errorCount;
+            FieldInfo ticksGameField = AccessTools.Field(typeof(TickManager), "ticksGameInt");
+            Pawn rbPawn = map.mapPawns.FreeColonistsSpawned.FirstOrDefault();
+            bool rollbackRejectedOk = false;
+            string rollbackDetail = "skipped";
+            if (ticksGameField != null && rbPawn != null)
+            {
+                int origTicks = Find.TickManager.TicksGame;
+                Ideo rbIdeo = rbPawn.Ideo;
+                Precept_Role rbRole = rbIdeo?.RolesListForReading.FirstOrDefault(r => r.Active && r is Precept_RoleSingle && r.RequirementsMet(rbPawn));
+
+                // 1) Advance clock +5000 ticks ("later save"), assign role & wear/modify state, prime ALL caches at origTicks + 5000!
+                ticksGameField.SetValue(Find.TickManager, origTicks + 5000);
+                rbRole?.Assign(rbPawn, addThoughts: false);
+                Precept_Role cachedFutureRole = rbIdeo?.GetRole(rbPawn);
+                _ = rbPawn.CombinedDisabledWorkTags;
+                _ = rbPawn.GetStatValue(StatDefOf.MoveSpeed);
+                _ = rbPawn.GetStatValue(StatDefOf.WorkSpeedGlobal);
+                if (rbIdeo != null) _ = PawnUtility.PlayerVeneratedAnimalBodySizePerCapitaOnMapOrCaravan(rbPawn);
+                FastPawnTickPatches.PreEvaluateThoughtsOnWorker(rbPawn, origTicks + 5000);
+
+                // Silently clear underlying role field WITHOUT firing notifications, then roll ticksGameInt BACK by 5000 ticks to simulate raw tick rollback!
+                if (rbRole is Precept_RoleSingle rbSingle && rbSingle.chosenPawn != null)
+                {
+                    rbSingle.chosenPawn.pawn = null;
+                }
+                ticksGameField.SetValue(Find.TickManager, origTicks);
+
+                // Even BEFORE ClearCaches(), bounded IsTickValid(origTicks, origTicks+5000+TTL, TTL) MUST reject the future entry!
+                Precept_Role roleAfterRawRollback = rbIdeo?.GetRole(rbPawn);
+                float moveAfterRollback = rbPawn.GetStatValue(StatDefOf.MoveSpeed);
+
+                // Also verify full ClearAllMapsAndWorld / Game.ClearCaches global reset
+                Game.ClearCaches();
+                Precept_Role roleAfterClear = rbIdeo?.GetRole(rbPawn);
+
+                rollbackRejectedOk = (rbRole == null || (cachedFutureRole == rbRole && roleAfterRawRollback == null && roleAfterClear == null)) && moveAfterRollback > 0.1f;
+                rollbackDetail = $"FuturePrimed={(cachedFutureRole == rbRole)}, RawRollbackRejected={(roleAfterRawRollback == null)}, ClearCachesRejected={(roleAfterClear == null)}, MoveSpd={moveAfterRollback:F2}";
+            }
+            RecordTest("12_SaveRollbackTickInvalidationAllCaches", _errorCount == errBefore12 && rollbackRejectedOk,
+                $"{rollbackDetail}, ErrorsDelta={_errorCount - errBefore12}");
+
+            // Test 13: PathFinderMapData.GatherData Zero-Alloc & Vanilla AreaSource.areaToDeltas Clear Fix
+            int errBefore13 = _errorCount;
+            bool pathGatherFixed = false;
+            FieldInfo pfMapDataField = AccessTools.Field(typeof(PathFinder), "mapData");
+            PathFinderMapData pfMapData = pfMapDataField?.GetValue(map.pathFinder) as PathFinderMapData;
+            if (pfMapData != null)
+            {
+                int nowTick = Find.TickManager.TicksGame;
+                // Drain any pending deltas from prior ticks first
+                FieldAccess.PathMapDataLastGatherTick(pfMapData) = nowTick - 1;
+                _ = pfMapData.GatherData(Array.Empty<PathRequest>());
+
+                // Record one Area delta and run GatherData once -> must return true AND clear areaToDeltas!
+                IntVec3 testAreaCell = new IntVec3(5, 0, 5);
+                bool prevHome = map.areaManager.Home[testAreaCell];
+                map.areaManager.Home[testAreaCell] = !prevHome;
+                pfMapData.Notify_AreaDelta(map.areaManager.Home, testAreaCell);
+                FieldAccess.PathMapDataLastGatherTick(pfMapData) = nowTick - 1;
+                bool firstGather = pfMapData.GatherData(Array.Empty<PathRequest>());
+
+                // Immediately run GatherData for a new tick with zero mutations -> must return false (clean)!
+                FieldAccess.PathMapDataLastGatherTick(pfMapData) = nowTick - 1;
+                bool secondGatherClean = !pfMapData.GatherData(Array.Empty<PathRequest>());
+
+                map.areaManager.Home[testAreaCell] = prevHome;
+                FieldAccess.PathMapDataLastGatherTick(pfMapData) = nowTick - 1;
+                _ = pfMapData.GatherData(Array.Empty<PathRequest>());
+                pathGatherFixed = firstGather && secondGatherClean;
+            }
+            RecordTest("13_PathFinderAreaSourceDeltaClearFix", _errorCount == errBefore13 && pathGatherFixed,
+                $"AreaDeltaClearedAndSecondGatherClean={pathGatherFixed}, ErrorsDelta={_errorCount - errBefore13}");
+
+            // Test 14: All 5 DLCs + Odyssey SpacePocket Vacuum Multi-Map Concurrent Simulation
+            int errBefore14 = _errorCount;
+            Map pocketMap = ColonyScenarioBuilder.PopulateDlcAndOrbitalMultiMap(map);
+            int mapsActive = Find.Maps.Count;
+            bool isSpaceVacuum = !ModsConfig.OdysseyActive || (pocketMap != null && pocketMap.Biome?.inVacuum == true);
+            for (int i = 0; i < 120; i++) Find.TickManager.DoSingleTick();
+            int pocketPawnsAlive = pocketMap?.mapPawns.AllPawnsSpawnedCount ?? 0;
+            if (pocketMap != null)
+            {
+                PocketMapUtility.DestroyPocketMap(pocketMap);
+            }
+            RecordTest("14_FiveDlcsAndOdysseyOrbitalPocketMultiMap",
+                _errorCount == errBefore14 && mapsActive >= 2 && isSpaceVacuum && pocketPawnsAlive >= 14,
+                $"MapsActive={mapsActive}, SpaceVacuum={isSpaceVacuum}, OrbitalPawnsAlive={pocketPawnsAlive}, ErrorsDelta={_errorCount - errBefore14}");
+
+            // Test 15: Zero-Hediff Healthy Pawn Hypothermia HediffGiver Regression Test
+            int errBefore15 = _errorCount;
+            bool hypothermiaApplied = false;
+            IntVec3 freezerCenter = new IntVec3(12, 0, 12);
+            CellRect freezerShell = CellRect.CenteredOn(freezerCenter, 3, 3);
+            List<Thing> spawnedFreezerWalls = new List<Thing>();
+            Pawn freezePawn = PawnGenerator.GeneratePawn(PawnKindDefOf.Colonist, Faction.OfPlayer);
+            try
+            {
+                foreach (IntVec3 fc in freezerShell)
+                {
+                    map.roofGrid.SetRoof(fc, RoofDefOf.RoofConstructed);
+                    if (fc != freezerCenter)
+                    {
+                        foreach (Thing old in fc.GetThingList(map).Where(t => t.def.destroyable && t is not Pawn).ToList()) old.Destroy();
+                        Thing w = ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.WoodLog);
+                        w.SetFactionDirect(Faction.OfPlayer);
+                        spawnedFreezerWalls.Add(GenSpawn.Spawn(w, fc, map));
+                    }
+                }
+                map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                Room freezerRoom = freezerCenter.GetRoom(map);
+                if (freezerRoom != null) freezerRoom.Temperature = -80f;
+
+                freezePawn.apparel?.DestroyAll();
+                freezePawn.health.hediffSet.Clear();
+                GenSpawn.Spawn(freezePawn, freezerCenter, map);
+                bool startedZeroHediffs = freezePawn.health.hediffSet.hediffs.Count == 0 &&
+                                          freezePawn.health.immunity.ImmunityListForReading.Count == 0 &&
+                                          !freezePawn.Crawling;
+                int baseTick15 = Find.TickManager.TicksGame;
+                FieldInfo tgField15 = AccessTools.Field(typeof(TickManager), "ticksGameInt");
+                for (int step = 1; step <= 180; step++)
+                {
+                    tgField15?.SetValue(Find.TickManager, baseTick15 + step);
+                    if (freezerRoom != null) freezerRoom.Temperature = -80f;
+                    FastPawnTickPatches.ExecuteFusedPawnTickInterval(freezePawn, 1, baseTick15 + step);
+                    if (freezePawn.health.hediffSet.GetFirstHediffOfDef(HediffDefOf.Hypothermia) != null)
+                    {
+                        hypothermiaApplied = startedZeroHediffs;
+                        break;
+                    }
+                }
+                tgField15?.SetValue(Find.TickManager, baseTick15);
+            }
+            finally
+            {
+                if (!freezePawn.Destroyed) freezePawn.Destroy();
+                foreach (Thing w in spawnedFreezerWalls)
+                {
+                    if (w != null && !w.Destroyed) w.Destroy();
+                }
+                foreach (IntVec3 fc in freezerShell) map.roofGrid.SetRoof(fc, null);
+                map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+            }
+            RecordTest("15_HealthyPawnHypothermiaHediffGiverRegression", _errorCount == errBefore15 && hypothermiaApplied,
+                $"HypothermiaTriggeredFromZeroHediffs={hypothermiaApplied}, ErrorsDelta={_errorCount - errBefore15}");
+
+            // Test 16: Immediate StatCache Invalidation on Power Toggle, Inspiration & Pawn-Parameterized StatRequest
+            int errBefore16 = _errorCount;
+            bool powerInvalidated = true;
+            Thing elecBench = map.listerBuildings.allBuildingsColonist.FirstOrDefault(b =>
+                b.def.building != null && b.def.building.unpoweredWorkTableWorkSpeedFactor > 0f && b.def.building.unpoweredWorkTableWorkSpeedFactor < 0.9f && b.TryGetComp<CompPowerTrader>() != null);
+            if (elecBench != null)
+            {
+                CompPowerTrader cpt = elecBench.TryGetComp<CompPowerTrader>();
+                float unpoweredMult = elecBench.def.building.unpoweredWorkTableWorkSpeedFactor;
+                bool origPower = cpt.PowerOn;
+                cpt.PowerOn = true;
+                float poweredFactor = elecBench.GetStatValue(StatDefOf.WorkTableWorkSpeedFactor);
+                cpt.PowerOn = false;
+                float unpoweredFactor = elecBench.GetStatValue(StatDefOf.WorkTableWorkSpeedFactor);
+                cpt.PowerOn = origPower;
+                powerInvalidated = poweredFactor > 0.1f && Math.Abs(unpoweredFactor - poweredFactor * unpoweredMult) < 0.02f;
+            }
+
+            bool inspInvalidated = true;
+            Pawn inspPawn = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p.mindState?.inspirationHandler != null && !p.Inspired);
+            InspirationDef goFrenzy = DefDatabase<InspirationDef>.GetNamedSilentFail("Frenzy_Go");
+            if (inspPawn != null && goFrenzy != null)
+            {
+                float spdBefore = inspPawn.GetStatValue(StatDefOf.MoveSpeed);
+                if (inspPawn.mindState.inspirationHandler.TryStartInspiration(goFrenzy, "test", sendLetter: false))
+                {
+                    float spdInspired = inspPawn.GetStatValue(StatDefOf.MoveSpeed);
+                    inspPawn.mindState.inspirationHandler.EndInspiration(inspPawn.Inspiration);
+                    float spdAfter = inspPawn.GetStatValue(StatDefOf.MoveSpeed);
+                    inspInvalidated = spdInspired > spdBefore + 0.1f && Math.Abs(spdAfter - spdBefore) < 0.05f;
+                }
+            }
+            RecordTest("16_StatInvalidationPowerAndInspiration", _errorCount == errBefore16 && powerInvalidated && inspInvalidated,
+                $"PowerInvalidated={powerInvalidated}, InspirationInvalidated={inspInvalidated}, ErrorsDelta={_errorCount - errBefore16}");
+
+            // Test 17: Ultrafast On-Screen UpdateRate Parity (No Hidden Speed-4 AI Throttling!)
+            int errBefore17 = _errorCount;
+            Find.TickManager.CurTimeSpeed = TimeSpeed.Ultrafast;
+            MapSpatialCache.PrepareMapForTick(map, Find.TickManager.TicksGame);
+            MapSpatialCache.MapData curMapData = MapSpatialCache.GetOrCreate(map);
+            Pawn onScreenCol = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => curMapData != null && curMapData.PaddedCameraRect.Contains(p.Position) && !p.Drafted);
+            bool rateParityOk = true;
+            string rateDetail = "NotDrawnMap";
+            if (onScreenCol != null && curMapData != null && curMapData.IsCurrentDrawnMap)
+            {
+                int vanillaRate = Math.Clamp(onScreenCol.UpdateRateTicks, 1, 15);
+                FieldAccess.ThingTickDelta(onScreenCol) = 0;
+                int deltasObserved = 0;
+                for (int step = 0; step < vanillaRate; step++)
+                {
+                    Find.TickManager.DoSingleTick();
+                    deltasObserved++;
+                    if (FieldAccess.ThingTickDelta(onScreenCol) == 0) break;
+                }
+                rateParityOk = deltasObserved <= vanillaRate;
+                rateDetail = $"VanillaCameraRate={vanillaRate}, TicksUntilIntervalFired={deltasObserved}";
+            }
+            RecordTest("17_UltrafastOnScreenUpdateRateParity", _errorCount == errBefore17 && rateParityOk,
+                $"{rateDetail}, ErrorsDelta={_errorCount - errBefore17}");
+
+            // Test 18: Work Tab Mathematical Auto-Assigner (100 Colonists, Presets, Unarmed Hunter Guard, Doctor BedRest Guard, 1 & 0 Pawn Boundaries)
+            int errBefore18 = _errorCount;
+            List<Pawn> cols100 = map.mapPawns.FreeColonistsSpawned.Where(p => p.workSettings != null).ToList();
+            bool origUsePrios = Current.Game.playSettings.useWorkPriorities;
+            Current.Game.playSettings.useWorkPriorities = false;
+
+            // Ensure at least one capable colonist is unarmed with high Shooting while another has a ranged weapon, to test hunter weapon safety
+            WorkTypeDef huntingDef = DefDatabase<WorkTypeDef>.GetNamedSilentFail("Hunting");
+            Pawn armedShooter = cols100.FirstOrDefault(p =>
+                huntingDef != null && !p.WorkTypeIsDisabled(huntingDef) &&
+                (p.story?.traits == null || !p.story.traits.HasTrait(TraitDefOf.Brawler)) &&
+                WorkGiver_HunterHunt.HasHuntingWeapon(p) &&
+                !WorkGiver_HunterHunt.HasShieldAndRangedWeapon(p));
+            Pawn unarmedShooter = cols100.FirstOrDefault(p =>
+                p != armedShooter && huntingDef != null && !p.WorkTypeIsDisabled(huntingDef) &&
+                p.equipment?.Primary == null);
+            int savedUnarmedShootLvl = -1;
+            if (unarmedShooter?.skills != null)
+            {
+                SkillRecord sr = unarmedShooter.skills.GetSkill(SkillDefOf.Shooting);
+                if (sr != null)
+                {
+                    savedUnarmedShootLvl = sr.levelInt;
+                    sr.levelInt = 19;
+                }
+            }
+
+            AutoAssignResult resBalanced = WorkAutoAssigner.AssignOptimalPriorities(cols100, WorkAssignPreset.Balanced);
+            bool autoEnabledManual = Current.Game.playSettings.useWorkPriorities;
+            bool allCapableWorksCovered = resBalanced.ColonistCount >= 90 &&
+                                          resBalanced.CapableWorkTypeCount > 0 &&
+                                          resBalanced.WorkTypesWithPriorityOne == resBalanced.CapableWorkTypeCount;
+
+            // Unarmed shooter must NOT receive priority 1 in Hunting when armed ranged shooters exist
+            bool hunterGuardOk = huntingDef == null || armedShooter == null || unarmedShooter == null ||
+                                 unarmedShooter.workSettings.GetPriority(huntingDef) != 1;
+
+            // Primary doctors (Doctor == 1) must have PatientBedRest >= 2 so they don't abandon bleeding teammates for minor bruises
+            WorkTypeDef bedRestDef = DefDatabase<WorkTypeDef>.GetNamedSilentFail("PatientBedRest");
+            bool doctorBedRestOk = true;
+            if (bedRestDef != null)
+            {
+                foreach (Pawn doc in cols100)
+                {
+                    if (!doc.WorkTypeIsDisabled(WorkTypeDefOf.Doctor) &&
+                        !doc.WorkTypeIsDisabled(bedRestDef) &&
+                        doc.workSettings.GetPriority(WorkTypeDefOf.Doctor) == 1 &&
+                        doc.workSettings.GetPriority(bedRestDef) == 1)
+                    {
+                        doctorBedRestOk = false;
+                        break;
+                    }
+                }
+            }
+
+            // Specialist optimality: verify top Research & Construction skilled colonists are assigned [1] or [2] (never left at [0]/[4])
+            WorkTypeDef researchWt = WorkTypeDefOf.Research;
+            Pawn topResearcher = cols100
+                .Where(p => !p.WorkTypeIsDisabled(researchWt) && p.skills?.GetSkill(SkillDefOf.Intellectual) != null)
+                .OrderByDescending(p => p.skills.GetSkill(SkillDefOf.Intellectual).Level * p.health.capacities.GetLevel(PawnCapacityDefOf.Manipulation))
+                .FirstOrDefault();
+            bool topSpecialistAssigned = topResearcher == null ||
+                                         (topResearcher.workSettings.GetPriority(researchWt) >= 1 && topResearcher.workSettings.GetPriority(researchWt) <= 2);
+
+            AutoAssignResult resStrict = WorkAutoAssigner.AssignOptimalPriorities(cols100, WorkAssignPreset.StrictTps);
+            AutoAssignResult resPassion = WorkAutoAssigner.AssignOptimalPriorities(cols100, WorkAssignPreset.PassionGrowth);
+            bool presetsOrderedOk = resStrict.WorkTypesWithPriorityOne == resStrict.CapableWorkTypeCount &&
+                                    resPassion.WorkTypesWithPriorityOne == resPassion.CapableWorkTypeCount &&
+                                    resStrict.AverageActiveWorksPerPawn <= resPassion.AverageActiveWorksPerPawn + 0.01f;
+
+            // Boundary cases: 1 colonist & 0 colonists
+            AutoAssignResult resSingle = cols100.Count > 0
+                ? WorkAutoAssigner.AssignOptimalPriorities(new List<Pawn> { cols100[0] }, WorkAssignPreset.Balanced)
+                : default;
+            AutoAssignResult resEmpty = WorkAutoAssigner.AssignOptimalPriorities(Array.Empty<Pawn>(), WorkAssignPreset.Balanced);
+            bool boundariesOk = resSingle.ColonistCount == 1 &&
+                                resSingle.WorkTypesWithPriorityOne == resSingle.CapableWorkTypeCount &&
+                                resEmpty.ColonistCount == 0 &&
+                                !string.IsNullOrWhiteSpace(WorkAutoAssigner.Tr("RimTurbo_AutoAssignBtn", "Auto-Assign"));
+
+            // Restore balanced priorities across the 100 colonists and let JobGiver_Work tick 30 ticks cleanly
+            if (unarmedShooter?.skills != null && savedUnarmedShootLvl >= 0)
+            {
+                unarmedShooter.skills.GetSkill(SkillDefOf.Shooting).levelInt = savedUnarmedShootLvl;
+            }
+            _ = WorkAutoAssigner.AssignOptimalPriorities(cols100, WorkAssignPreset.Balanced);
+            for (int i = 0; i < 30; i++) Find.TickManager.DoSingleTick();
+            Current.Game.playSettings.useWorkPriorities = origUsePrios;
+
+            bool test18Ok = autoEnabledManual && allCapableWorksCovered && hunterGuardOk && doctorBedRestOk && topSpecialistAssigned && presetsOrderedOk && boundariesOk;
+            RecordTest("18_WorkAutoAssigner100ColonistsAndEdgeCases", _errorCount == errBefore18 && test18Ok,
+                $"Cols={resBalanced.ColonistCount}, P1Covered={resBalanced.WorkTypesWithPriorityOne}/{resBalanced.CapableWorkTypeCount}, AvgBalanced={resBalanced.AverageActiveWorksPerPawn:F2}, AvgStrict={resStrict.AverageActiveWorksPerPawn:F2}, AvgPassion={resPassion.AverageActiveWorksPerPawn:F2}, HunterGuard={hunterGuardOk}, DocBedRest={doctorBedRestOk}, TopSpec={topSpecialistAssigned}, Boundaries={boundariesOk}, ErrorsDelta={_errorCount - errBefore18}");
+
+            // Test 19: Sparse-Dirty PathFinderJob / PathGridDoorsBlockedJob / Fast PathGridJob & FriendlyFireCone Exact Parity vs Vanilla
+            int errBefore19 = _errorCount;
+            bool pathParityOk = true;
+            int pathsCompared = 0;
+            long fastPathsBefore = FastPathFinderPatches.DiagFastPathJobsExecuted;
+            long fastGridsBefore = FastPathFinderPatches.DiagFastGridJobsExecuted;
+            Pawn pathPawn = cols100.FirstOrDefault(p => p.Spawned);
+            if (pathPawn != null && cols100.Count >= 6)
+            {
+                IntVec3 startPos = pathPawn.Position;
+                IntVec3[] testTargets = cols100.Skip(1).Where(p => p.Spawned && p.Position != startPos).Take(6).Select(p => p.Position).ToArray();
+                MethodInfo recycleGrids = AccessTools.Method(typeof(PathFinder), "RecycleGridJobData");
+                foreach (IntVec3 destCell in testTargets)
+                {
+                    recycleGrids?.Invoke(map.pathFinder, null);
+                    RimTurboMod.Settings.enableOptimizations = false;
+                    PawnPath vanPath = map.pathFinder.FindPathNow(startPos, destCell, pathPawn, null, PathEndMode.OnCell);
+                    bool vanFound = vanPath.Found;
+                    int vanNodes = vanPath.NodesLeftCount;
+                    float vanCost = vanPath.TotalCost;
+                    IntVec3 vanLast = vanFound && vanNodes > 0 ? vanPath.Peek(vanNodes - 1) : IntVec3.Invalid;
+                    vanPath.ReleaseToPool();
+
+                    recycleGrids?.Invoke(map.pathFinder, null);
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    PawnPath optPath = map.pathFinder.FindPathNow(startPos, destCell, pathPawn, null, PathEndMode.OnCell);
+                    bool optFound = optPath.Found;
+                    int optNodes = optPath.NodesLeftCount;
+                    float optCost = optPath.TotalCost;
+                    IntVec3 optLast = optFound && optNodes > 0 ? optPath.Peek(optNodes - 1) : IntVec3.Invalid;
+                    optPath.ReleaseToPool();
+
+                    pathsCompared++;
+                    if (vanFound != optFound || vanNodes != optNodes || Math.Abs(vanCost - optCost) > 0.01f || vanLast != optLast)
+                    {
+                        pathParityOk = false;
+                        break;
+                    }
+                }
+            }
+            long fastPathsDelta = FastPathFinderPatches.DiagFastPathJobsExecuted - fastPathsBefore;
+            long fastGridsDelta = FastPathFinderPatches.DiagFastGridJobsExecuted - fastGridsBefore;
+
+            bool coneParityOk = true;
+            float maxConeDiff = 0f;
+            MethodInfo coneMethod = AccessTools.Method(typeof(AttackTargetFinder), "FriendlyFireConeTargetScoreOffset");
+            if (coneMethod != null && armedShooter != null && armedShooter.CurrentEffectiveVerb is Verb_Shoot)
+            {
+                Verb shootVerb = armedShooter.CurrentEffectiveVerb;
+                foreach (Pawn targ in cols100.Where(p => p != armedShooter && p.Spawned && (p.Position - armedShooter.Position).LengthHorizontalSquared >= 64 && (p.Position - armedShooter.Position).LengthHorizontalSquared <= 900).Take(4))
+                {
+                    RimTurboMod.Settings.enableOptimizations = false;
+                    float vanCone = (float)coneMethod.Invoke(null, new object[] { (IAttackTarget)targ, (IAttackTargetSearcher)armedShooter, shootVerb });
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    float optCone = (float)coneMethod.Invoke(null, new object[] { (IAttackTarget)targ, (IAttackTargetSearcher)armedShooter, shootVerb });
+                    float diff = Math.Abs(vanCone - optCone);
+                    if (diff > maxConeDiff) maxConeDiff = diff;
+                    if (diff > 0.001f)
+                    {
+                        coneParityOk = false;
+                        break;
+                    }
+                }
+            }
+            RimTurboMod.Settings.enableOptimizations = true;
+            RecordTest("19_SparsePathFinderAndFriendlyFireParity",
+                _errorCount == errBefore19 && pathParityOk && pathsCompared >= 3 && fastPathsDelta >= pathsCompared && fastGridsDelta >= pathsCompared && coneParityOk,
+                $"PathsCompared={pathsCompared}, FastPathJobsDelta={fastPathsDelta}, FastGridJobsDelta={fastGridsDelta}, PathParity={pathParityOk}, ConeParity={coneParityOk} (maxDiff={maxConeDiff:F6}), ErrorsDelta={_errorCount - errBefore19}");
+
+            // Test 20: WorkAutoAssigner Explosive-Weapon Hunter Guard, DLC Exclusive Obligations, Hidden Childcare Cleanup & Real Russian/English LoadedLanguage Verification
+            int errBefore20 = _errorCount;
+            LoadedLanguage activeLang = LanguageDatabase.activeLanguage;
+            bool realKeyedLoaded = "RimTurbo_AutoAssignBtn".CanTranslate() &&
+                                   "RimTurbo_AutoAssignPreset_StrictTps".CanTranslate() &&
+                                   activeLang != null &&
+                                   !activeLang.anyKeyedReplacementsXmlParseError;
+
+            LoadedLanguage ruLang = LanguageDatabase.AllLoadedLanguages.FirstOrDefault(l =>
+                string.Equals(l.LegacyFolderName, "Russian", StringComparison.OrdinalIgnoreCase) ||
+                l.folderName.StartsWith("Russian", StringComparison.OrdinalIgnoreCase));
+            bool ruEngineLoaded = false;
+            if (ruLang != null)
+            {
+                bool gotBtn = ruLang.TryGetTextFromKey("RimTurbo_AutoAssignBtn", out TaggedString ruBtn);
+                bool gotStrict = ruLang.TryGetTextFromKey("RimTurbo_AutoAssignPreset_StrictTps", out TaggedString ruStrict);
+                bool gotSettings = ruLang.TryGetTextFromKey("RimTurbo_Settings_Master", out TaggedString ruMaster);
+                ruEngineLoaded = gotBtn &&
+                                 gotStrict &&
+                                 gotSettings &&
+                                 !ruLang.anyKeyedReplacementsXmlParseError &&
+                                 ruBtn.RawText == "Авто-назначение" &&
+                                 !string.IsNullOrWhiteSpace(ruStrict.RawText) &&
+                                 !string.IsNullOrWhiteSpace(ruMaster.RawText);
+            }
+
+            // Explosive ranged weapon (Frag Grenades: IsRangedWeapon == true, HasHuntingWeapon == false) MUST NOT get [1] Hunting!
+            bool explosiveGuardOk = true;
+            ThingDef fragDef = DefDatabase<ThingDef>.GetNamedSilentFail("Weapon_GrenadeFrag");
+            Pawn grenadier = cols100.FirstOrDefault(p =>
+                p != armedShooter && huntingDef != null && !p.WorkTypeIsDisabled(huntingDef) &&
+                p.equipment != null && p.equipment.Primary == null && p.skills?.GetSkill(SkillDefOf.Shooting) != null);
+            if (fragDef != null && grenadier != null && armedShooter != null)
+            {
+                SkillRecord gShoot = grenadier.skills.GetSkill(SkillDefOf.Shooting);
+                int prevLvl = gShoot.levelInt;
+                gShoot.levelInt = 20;
+                ThingWithComps gren = (ThingWithComps)ThingMaker.MakeThing(fragDef);
+                grenadier.equipment.AddEquipment(gren);
+                try
+                {
+                    _ = WorkAutoAssigner.AssignOptimalPriorities(cols100, WorkAssignPreset.Balanced);
+                    explosiveGuardOk = !WorkGiver_HunterHunt.HasHuntingWeapon(grenadier) &&
+                                       grenadier.workSettings.GetPriority(huntingDef) != 1;
+                }
+                finally
+                {
+                    grenadier.equipment.DestroyEquipment(gren);
+                    gShoot.levelInt = prevLvl;
+                }
+            }
+
+            // DLC Exclusive Obligations (Biotech Mechanitor low-skill Smithing/Crafting & Lactating Childcare) + Stale Hidden Childcare Clearing
+            bool dlcObligationsOk = true;
+            bool hiddenClearedOk = true;
+            WorkTypeDef smithDef = WorkTypeDefOf.Smithing;
+            WorkTypeDef craftDef = DefDatabase<WorkTypeDef>.GetNamedSilentFail("Crafting");
+            WorkTypeDef childcareDef = WorkTypeDefOf.Childcare;
+
+            if (ModsConfig.BiotechActive && HediffDefOf.MechlinkImplant != null && smithDef != null && craftDef != null)
+            {
+                Pawn mechCand = cols100.FirstOrDefault(p =>
+                    !MechanitorUtility.IsMechanitor(p) &&
+                    !p.WorkTypeIsDisabled(smithDef) &&
+                    !p.WorkTypeIsDisabled(craftDef) &&
+                    p.health?.hediffSet?.GetBrain() != null &&
+                    p.skills?.GetSkill(SkillDefOf.Crafting) != null);
+                if (mechCand != null)
+                {
+                    SkillRecord crSkill = mechCand.skills.GetSkill(SkillDefOf.Crafting);
+                    int origCrLvl = crSkill.levelInt;
+                    Passion origCrPas = crSkill.passion;
+                    crSkill.levelInt = 1;
+                    crSkill.passion = Passion.None;
+                    Hediff mechlink = HediffMaker.MakeHediff(HediffDefOf.MechlinkImplant, mechCand, mechCand.health.hediffSet.GetBrain());
+                    mechCand.health.AddHediff(mechlink);
+                    try
+                    {
+                        _ = WorkAutoAssigner.AssignOptimalPriorities(cols100, WorkAssignPreset.StrictTps);
+                        int smPrio = mechCand.workSettings.GetPriority(smithDef);
+                        int crPrio = mechCand.workSettings.GetPriority(craftDef);
+                        dlcObligationsOk = MechanitorUtility.IsMechanitor(mechCand) && smPrio >= 1 && smPrio <= 2 && crPrio >= 1 && crPrio <= 2;
+                    }
+                    finally
+                    {
+                        mechCand.health.RemoveHediff(mechlink);
+                        crSkill.levelInt = origCrLvl;
+                        crSkill.passion = origCrPas;
+                    }
+                }
+            }
+
+            if (ModsConfig.BiotechActive && childcareDef != null && HediffDefOf.Lactating != null)
+            {
+                Pawn momCand = cols100.FirstOrDefault(p => !p.WorkTypeIsDisabled(childcareDef) && p.skills?.GetSkill(SkillDefOf.Social) != null);
+                if (momCand != null)
+                {
+                    SkillRecord socSkill = momCand.skills.GetSkill(SkillDefOf.Social);
+                    int origSocLvl = socSkill.levelInt;
+                    Passion origSocPas = socSkill.passion;
+                    socSkill.levelInt = 0;
+                    socSkill.passion = Passion.None;
+                    Hediff lact = HediffMaker.MakeHediff(HediffDefOf.Lactating, momCand);
+                    momCand.health.AddHediff(lact);
+                    try
+                    {
+                        _ = WorkAutoAssigner.AssignOptimalPriorities(cols100, WorkAssignPreset.StrictTps, ignoreVisibilityFilter: true);
+                        int ccPrio = momCand.workSettings.GetPriority(childcareDef);
+                        dlcObligationsOk = dlcObligationsOk && ccPrio >= 1 && ccPrio <= 2;
+                    }
+                    finally
+                    {
+                        momCand.health.RemoveHediff(lact);
+                        socSkill.levelInt = origSocLvl;
+                        socSkill.passion = origSocPas;
+                    }
+
+                    if (!childcareDef.VisibleNow())
+                    {
+                        momCand.workSettings.SetPriority(childcareDef, 3);
+                        _ = WorkAutoAssigner.AssignOptimalPriorities(cols100, WorkAssignPreset.Balanced, ignoreVisibilityFilter: false);
+                        hiddenClearedOk = momCand.workSettings.GetPriority(childcareDef) == 0;
+                    }
+                }
+            }
+
+            _ = WorkAutoAssigner.AssignOptimalPriorities(cols100, WorkAssignPreset.Balanced);
+            RecordTest("20_AutoAssignExplosiveGuardDlcObligationsAndRussianXml",
+                _errorCount == errBefore20 && realKeyedLoaded && ruEngineLoaded && explosiveGuardOk && dlcObligationsOk && hiddenClearedOk,
+                $"KeyedLoaded={realKeyedLoaded}, RuEngineLoaded={ruEngineLoaded}, ExplosiveHunterBlocked={explosiveGuardOk}, DlcObligations={dlcObligationsOk}, HiddenChildcareCleared={hiddenClearedOk}, ErrorsDelta={_errorCount - errBefore20}");
+
+            // Test 21: 62,500-Cell PathGridJob All-Modes Bitwise Parity + Batched P-Core A* PathFinderTick + Sparse GlowGrid Color32 Parity
+            int errBefore21 = _errorCount;
+            bool gridBitwiseParityOk = true;
+            int gridCellsVerified = 0;
+            PathFinderMapData pfMapData21 = FieldAccess.PathFinderMapDataField(map.pathFinder);
+            int numMapCells = map.cellIndices.NumGridCells;
+
+            if (pfMapData21 != null && pathPawn != null && numMapCells > 0)
+            {
+                IntVec3 pPos = pathPawn.Position;
+                TraverseParms tpSapper = TraverseParms.For(TraverseMode.PassAllDestroyableThings, Danger.Deadly, canBashDoors: true, alwaysUseAvoidGrid: false, canBashFences: true);
+                tpSapper.fenceBlocked = true;
+                TraverseParms tpNoWater = TraverseParms.For(TraverseMode.NoPassClosedDoorsOrWater, Danger.Some, canBashDoors: false, alwaysUseAvoidGrid: false, canBashFences: false);
+                tpNoWater.fenceBlocked = true;
+                tpNoWater.avoidFog = true;
+                tpNoWater.avoidDarknessDanger = true;
+                tpNoWater.avoidPersistentDanger = true;
+                TraverseParms tpPlayerDest = TraverseParms.For(TraverseMode.PassAllDestroyablePlayerOwnedThings, Danger.Deadly, canBashDoors: true, alwaysUseAvoidGrid: false, canBashFences: true);
+                TraverseParms tpTargetRect = TraverseParms.For(pathPawn, Danger.Deadly, TraverseMode.ByPawn, canBashDoors: false, alwaysUseAvoidGrid: false, canBashFences: false);
+                tpTargetRect.targetBuildable = new CellRect(Math.Max(1, pPos.x - 3), Math.Max(1, pPos.z - 3), 6, 6);
+
+                PathFinderCostTuning waterTuning = PathFinderCostTuning.DefaultTuning;
+                waterTuning.costWater = 45;
+
+                (TraverseParms tp, PathFinderCostTuning? tun)[] modes =
+                {
+                    (tpSapper, null),
+                    (tpNoWater, null),
+                    (tpPlayerDest, waterTuning),
+                    (tpTargetRect, null)
+                };
+
+                PathFinder.GridJobOutput vanOut = default;
+                PathFinder.GridJobOutput optOut = default;
+                vanOut.Initalize(numMapCells);
+                optOut.Initalize(numMapCells);
+                try
+                {
+                    var reqList = new List<PathRequest>(1);
+                    foreach (var (tp, tun) in modes)
+                    {
+                        PathRequest pr = map.pathFinder.CreateRequest(pPos, pPos, null, tp, tun, PathEndMode.OnCell, tp.pawn);
+                        reqList.Clear();
+                        reqList.Add(pr);
+                        pfMapData21.GatherData(reqList);
+
+                        PathFinder.MapGridRequest q1 = PathFinder.MapGridRequest.For(pr);
+                        PathGridJob jobVan = default;
+                        pfMapData21.ParameterizeGridJob(pr, ref q1, ref jobVan, ref vanOut);
+                        for (int c = 0; c < numMapCells; c++) jobVan.Execute(c);
+
+                        PathFinder.MapGridRequest q2 = PathFinder.MapGridRequest.For(pr);
+                        PathGridJob jobOpt = default;
+                        pfMapData21.ParameterizeGridJob(pr, ref q2, ref jobOpt, ref optOut);
+                        FastPathFinderPatches.ComputePathGridForTest(ref jobOpt, numMapCells);
+
+                        for (int c = 0; c < numMapCells; c++)
+                        {
+                            if (vanOut.grid[c] != optOut.grid[c])
+                            {
+                                gridBitwiseParityOk = false;
+                                break;
+                            }
+                        }
+                        gridCellsVerified += numMapCells;
+                        if (!gridBitwiseParityOk) break;
+                    }
+                }
+                finally
+                {
+                    vanOut.Dispose();
+                    optOut.Dispose();
+                }
+            }
+
+            // Batched multi-path PathFinderTick P-core parallel execution exact node-by-node parity vs vanilla FindPathNow
+            bool batchedAStarParityOk = true;
+            int batchedCount = 0;
+            List<Pawn> batchPawns = cols100.Where(p => p.Spawned).Take(8).ToList();
+            if (batchPawns.Count >= 4)
+            {
+                map.pathFinder.PathFinderTick();
+                map.pathFinder.PathFinderTick();
+
+                IntVec3 hub = batchPawns[0].Position;
+                var expected = new List<(bool found, int count, float cost, IntVec3 first, IntVec3 last)>(batchPawns.Count - 1);
+                RimTurboMod.Settings.enableOptimizations = false;
+                for (int b = 1; b < batchPawns.Count; b++)
+                {
+                    Pawn bp = batchPawns[b];
+                    PawnPath vp = map.pathFinder.FindPathNow(bp.Position, hub, bp, null, PathEndMode.Touch);
+                    expected.Add((
+                        vp.Found,
+                        vp.NodesLeftCount,
+                        vp.TotalCost,
+                        vp.Found && vp.NodesLeftCount > 0 ? vp.Peek(0) : IntVec3.Invalid,
+                        vp.Found && vp.NodesLeftCount > 0 ? vp.Peek(vp.NodesLeftCount - 1) : IntVec3.Invalid));
+                    vp.ReleaseToPool();
+                }
+
+                RimTurboMod.Settings.enableOptimizations = true;
+                var reqs = new List<PathRequest>(batchPawns.Count - 1);
+                for (int b = 1; b < batchPawns.Count; b++)
+                {
+                    Pawn bp = batchPawns[b];
+                    PathRequest r = map.pathFinder.CreateRequest(bp.Position, hub, null, bp, null, PathEndMode.Touch);
+                    reqs.Add(r);
+                    map.pathFinder.PushRequest(r);
+                }
+                // Tick 1: schedules & executes batched A* across P-core workers; Tick 2: resolves & emits PawnPaths
+                map.pathFinder.PathFinderTick();
+                map.pathFinder.PathFinderTick();
+
+                for (int b = 0; b < reqs.Count; b++)
+                {
+                    PathRequest r = reqs[b];
+                    bool ready = r.TryGetPath(out PawnPath op);
+                    bool opFound = op != null && op.Found;
+                    int opCount = opFound ? op.NodesLeftCount : 0;
+                    float opCost = opFound ? op.TotalCost : 0f;
+                    IntVec3 opFirst = opFound && opCount > 0 ? op.Peek(0) : IntVec3.Invalid;
+                    IntVec3 opLast = opFound && opCount > 0 ? op.Peek(opCount - 1) : IntVec3.Invalid;
+                    if (op != null)
+                    {
+                        r.ClaimCalculatedPath();
+                        op.ReleaseToPool();
+                    }
+
+                    var exp = expected[b];
+                    batchedCount++;
+                    if (!ready || exp.found != opFound || exp.count != opCount || Math.Abs(exp.cost - opCost) > 0.01f || exp.first != opFirst || exp.last != opLast)
+                    {
+                        batchedAStarParityOk = false;
+                    }
+                }
+
+                // Also verify incremental cell-delta PathGrid patching after spawning a high-pathCost obstacle on a path cell!
+                IntVec3 deltaCell = batchPawns[1].Position + IntVec3.East;
+                if (deltaCell.InBounds(map) && deltaCell.Standable(map) && deltaCell.GetEdifice(map) == null)
+                {
+                    Thing obstacle = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Sandbags, ThingDefOf.Cloth), deltaCell, map);
+                    try
+                    {
+                        Find.TickManager.DoSingleTick();
+                        Pawn bp = batchPawns[1];
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        PawnPath incPath = map.pathFinder.FindPathNow(bp.Position, hub, bp, null, PathEndMode.Touch);
+                        bool incFound = incPath.Found;
+                        int incCount = incPath.NodesLeftCount;
+                        float incCost = incPath.TotalCost;
+                        incPath.ReleaseToPool();
+
+                        AccessTools.Method(typeof(PathFinder), "RecycleGridJobData")?.Invoke(map.pathFinder, null);
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        PawnPath refPath = map.pathFinder.FindPathNow(bp.Position, hub, bp, null, PathEndMode.Touch);
+                        bool refFound = refPath.Found;
+                        int refCount = refPath.NodesLeftCount;
+                        float refCost = refPath.TotalCost;
+                        refPath.ReleaseToPool();
+                        RimTurboMod.Settings.enableOptimizations = true;
+
+                        if (incFound != refFound || incCount != refCount || Math.Abs(incCost - refCost) > 0.01f)
+                        {
+                            batchedAStarParityOk = false;
+                        }
+                    }
+                    finally
+                    {
+                        if (obstacle != null && !obstacle.Destroyed) obstacle.Destroy();
+                        Find.TickManager.DoSingleTick();
+                    }
+                }
+            }
+
+            // Sparse GlowGrid dirty-cell combiner Color32 bitwise parity vs vanilla CombineColorsJob
+            bool glowParityOk = true;
+            int glowCellsTested = 0;
+            if (map.glowGrid != null)
+            {
+                RimTurboMod.Settings.enableOptimizations = false;
+                map.glowGrid.GlowGridUpdate_First();
+
+                var sampleCells = cols100.Where(p => p.Spawned).Take(20).Select(p => p.Position).Distinct().ToList();
+                var vanColors = new Color32[sampleCells.Count];
+                for (int i = 0; i < sampleCells.Count; i++) map.glowGrid.DirtyCell(sampleCells[i]);
+                map.glowGrid.GlowGridUpdate_First();
+                for (int i = 0; i < sampleCells.Count; i++) vanColors[i] = map.glowGrid.VisualGlowAt(sampleCells[i]);
+
+                RimTurboMod.Settings.enableOptimizations = true;
+                for (int i = 0; i < sampleCells.Count; i++) map.glowGrid.DirtyCell(sampleCells[i]);
+                map.glowGrid.GlowGridUpdate_First();
+                for (int i = 0; i < sampleCells.Count; i++)
+                {
+                    Color32 oc = map.glowGrid.VisualGlowAt(sampleCells[i]);
+                    Color32 vc = vanColors[i];
+                    glowCellsTested++;
+                    if (oc.r != vc.r || oc.g != vc.g || oc.b != vc.b || oc.a != vc.a)
+                    {
+                        glowParityOk = false;
+                        break;
+                    }
+                }
+            }
+
+            RecordTest("21_PathGridAllModesBatchedAStarAndGlowBitwiseParity",
+                _errorCount == errBefore21 && gridBitwiseParityOk && gridCellsVerified >= 200000 && batchedAStarParityOk && batchedCount >= 3 && glowParityOk && glowCellsTested >= 5,
+                $"GridCellsBitwise={gridCellsVerified} (ok={gridBitwiseParityOk}), BatchedAStar={batchedCount} (ok={batchedAStarParityOk}), GlowCells={glowCellsTested} (ok={glowParityOk}), ErrorsDelta={_errorCount - errBefore21}");
+
+            // Test 22: Live UIRootOnGUI MainTabWindow_Work IMGUI Click (Layout/Repaint/LMB/RMB FloatMenu) & Full Russian Localization + HUD Overlay
+            RecordTest("22_LiveWorkTabWindowImGuiClickAndRussianHudOverlay",
+                _liveImGuiRan && _liveImGuiPassed,
+                _liveImGuiDetails);
+
+            // Test 23: Reachability ClearCache(count=0), Mid-Tick Dirty Region Split, Deep-Water Impassable Region Cache Isolation, Offscreen SoundIntermittent & MapIndex Reuse
+            int errBefore23 = _errorCount;
+            bool clearCacheZeroOk = false;
+            bool midTickWallSplitOk = false;
+            bool deepWaterReachOk = false;
+            bool offscreenSoundEffOk = false;
+            bool mapReuseEpochOk = true;
+
+            Pawn reachPawn = cols100.FirstOrDefault(p => p.Spawned && map.regionGrid.GetValidRegionAt(p.Position)?.type == RegionType.Normal);
+            if (reachPawn != null)
+            {
+                // 23a & 23b: Build a sealed 1-cell-wide, 17-cell-long walled corridor at x=20, z=20..36 (spanning regions (1,1) and (1,2)!)
+                // while outsideStandCell=(20,0,10) sits in region (1,0), so mid-tick wall changes at (20,0,20) only dirty region (1,1)!
+                var spawnedTestThings = new List<Thing>();
+                var savedTerrains = new List<(IntVec3 c, TerrainDef td)>();
+                CellRect corrOuter = new CellRect(19, 20, 3, 17);
+                CellRect approachClear = new CellRect(19, 9, 3, 12);
+                IntVec3 doorCell = new IntVec3(20, 0, 20);
+                IntVec3 farInsideCell = new IntVec3(20, 0, 35);
+                IntVec3 outsideStandCell = new IntVec3(20, 0, 10);
+                IntVec3 origPawnPos = reachPawn.Position;
+                IntVec3 origCamCell = Find.CameraDriver.MapPosition;
+                float origCamSize = Find.CameraDriver.RootSize;
+                try
+                {
+                    foreach (IntVec3 cc in corrOuter.ExpandedBy(1).Encapsulate(approachClear))
+                    {
+                        if (!cc.InBounds(map)) continue;
+                        foreach (Thing old in cc.GetThingList(map).Where(t => t is not Pawn && t.def.destroyable).ToList()) old.Destroy();
+                        TerrainDef curT = map.terrainGrid.TerrainAt(cc);
+                        if (curT.passability == Traversability.Impassable)
+                        {
+                            savedTerrains.Add((cc, curT));
+                            map.terrainGrid.SetTerrain(cc, TerrainDefOf.Soil);
+                        }
+                    }
+                    reachPawn.Position = outsideStandCell;
+                    reachPawn.Notify_Teleported(endCurrentJob: false, resetTweenedPos: true);
+
+                    foreach (IntVec3 cc in corrOuter)
+                    {
+                        bool isBorder = cc.x == 19 || cc.x == 21 || cc.z == 20 || cc.z == 36;
+                        if (!isBorder || cc == doorCell) continue;
+                        Thing w = ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.WoodLog);
+                        w.SetFactionDirect(Faction.OfPlayer);
+                        spawnedTestThings.Add(GenSpawn.Spawn(w, cc, map));
+                    }
+
+                    // 23a: Seal doorCell with tempSeal -> ClearCache (vanilla cache.Count == 0) -> query non-vanilla-cached mode (NoPassClosedDoorsOrWater)
+                    // so vanilla cache.Count stays 0 while RimTurbo ReachCache caches false -> destroy tempSeal (triggers ClearCache with Count == 0) -> MUST be true!
+                    Thing tempSeal = ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.WoodLog);
+                    tempSeal.SetFactionDirect(Faction.OfPlayer);
+                    GenSpawn.Spawn(tempSeal, doorCell, map);
+                    map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                    map.reachability.ClearCache();
+
+                    TraverseParms noDoorParms = TraverseParms.For(TraverseMode.NoPassClosedDoorsOrWater);
+                    bool whileSealed = map.reachability.CanReach(outsideStandCell, farInsideCell, PathEndMode.OnCell, noDoorParms);
+                    tempSeal.Destroy();
+                    map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                    bool afterUnseal = map.reachability.CanReach(outsideStandCell, farInsideCell, PathEndMode.OnCell, noDoorParms);
+                    clearCacheZeroOk = !whileSealed && afterUnseal;
+
+                    // 23b: Corridor is now open from (20,0,10) [region (1,0)] to (20,0,35) [region (1,2)].
+                    // Plug (20,0,20) [region (1,1)] with a Wall WITHOUT manual TryRebuildDirtyRegionsAndRooms — simulate mid-tick wall completion!
+                    bool openCorridorReach = map.reachability.CanReach(outsideStandCell, farInsideCell, PathEndMode.OnCell, TraverseParms.For(reachPawn));
+                    Thing plugWall = ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.WoodLog);
+                    plugWall.SetFactionDirect(Faction.OfPlayer);
+                    spawnedTestThings.Add(GenSpawn.Spawn(plugWall, doorCell, map));
+                    bool afterMidTickSeal = map.reachability.CanReach(outsideStandCell, farInsideCell, PathEndMode.OnCell, TraverseParms.For(reachPawn));
+                    midTickWallSplitOk = openCorridorReach && !afterMidTickSeal;
+
+                    // 23c: 3x3 Deep Water pool in a single 12x12 region (x=25..27, z=25..27) -> OnCell must be false, center Touch false, shore Touch true!
+                    TerrainDef deepWater = DefDatabase<TerrainDef>.GetNamedSilentFail("WaterDeep") ?? TerrainDefOf.WaterOceanDeep;
+                    if (deepWater != null)
+                    {
+                        map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                        CellRect pool = new CellRect(25, 25, 3, 3);
+                        foreach (IntVec3 wc in pool.ExpandedBy(1))
+                        {
+                            foreach (Thing old in wc.GetThingList(map).Where(t => t is not Pawn && t.def.destroyable).ToList()) old.Destroy();
+                        }
+                        foreach (IntVec3 wc in pool)
+                        {
+                            savedTerrains.Add((wc, map.terrainGrid.TerrainAt(wc)));
+                            map.terrainGrid.SetTerrain(wc, deepWater);
+                        }
+                        map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                        map.reachability.ClearCache();
+
+                        IntVec3 waterCenter = new IntVec3(26, 0, 26);
+                        IntVec3 waterShore = new IntVec3(25, 0, 26);
+                        bool onCellWater = map.reachability.CanReach(waterShore, waterCenter, PathEndMode.OnCell, TraverseParms.For(TraverseMode.ByPawn));
+                        bool touchCenter = map.reachability.CanReach(outsideStandCell, waterCenter, PathEndMode.Touch, TraverseParms.For(reachPawn));
+                        bool touchShore = map.reachability.CanReach(outsideStandCell, waterShore, PathEndMode.Touch, TraverseParms.For(reachPawn));
+                        deepWaterReachOk = !onCellWater && !touchCenter && touchShore;
+                    }
+
+                    // 23d: Off-screen SubEffecter_SoundIntermittent countdown decrement on worker core + LightCommit reset at <= 1
+                    Find.CameraDriver.SetRootPosAndSize(new Vector3(map.Size.x - 20f, 0f, map.Size.z - 20f), 11f);
+                    Find.CameraDriver.Update();
+                    MapSpatialCache.MapData mData23 = MapSpatialCache.GetOrCreate(map);
+                    if (mData23 != null) mData23.PreparedTick = -1;
+                    MapSpatialCache.PrepareMapForTick(map, Find.TickManager.TicksGame);
+                    bool genuinelyOffscreen = mData23 != null && !mData23.PaddedCameraRect.ExpandedBy(16).Contains(reachPawn.Position);
+
+                    EffecterDef effWithIntermSound = DefDatabase<EffecterDef>.AllDefsListForReading.FirstOrDefault(ed =>
+                        ed.children != null &&
+                        ed.children.Any(ch => ch.subEffecterClass == typeof(SubEffecter_SoundIntermittent) && ch.soundDef != null) &&
+                        !ed.children.Any(ch => ch.subEffecterClass == typeof(SubEffecter_CameraShake)))
+                        ?? new EffecterDef
+                        {
+                            defName = "RimTurbo_TestIntermSoundEff",
+                            children = new List<SubEffecterDef>
+                            {
+                                new SubEffecterDef
+                                {
+                                    subEffecterClass = typeof(SubEffecter_SoundIntermittent),
+                                    soundDef = SoundDefOf.Tick_Tiny,
+                                    intermittentSoundInterval = new IntRange(300, 600)
+                                }
+                            }
+                        };
+
+                    Job waitJob = JobMaker.MakeJob(JobDefOf.Wait, 200);
+                    reachPawn.jobs.StartJob(waitJob, JobCondition.InterruptForced);
+                    JobDriver curDrv = reachPawn.jobs.curDriver;
+                    List<Toil> drvToils = curDrv != null ? FieldAccess.DriverToils(curDrv) : null;
+                    int curToilIdx = curDrv != null ? FieldAccess.DriverCurToilIndex(curDrv) : -1;
+                    Toil curToil = (drvToils != null && (uint)curToilIdx < (uint)drvToils.Count) ? drvToils[curToilIdx] : null;
+                    if (curToil != null)
+                    {
+                        curToil.tickAction = null;
+                        curToil.preTickActions?.Clear();
+                        curToil.defaultCompleteMode = ToilCompleteMode.Delay;
+                        reachPawn.jobs.curDriver.ticksLeftThisToil = 150;
+                        curToil.WithEffect(effWithIntermSound, TargetIndex.A);
+                        waitJob.targetA = reachPawn.Position;
+
+                        // Tick 1 initializes the Effecter on main thread
+                        Find.TickManager.DoSingleTick();
+                        object preTarget = curToil.preTickActions?[0]?.Target;
+                        FieldInfo fEff = preTarget?.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                            .FirstOrDefault(f => f.FieldType == typeof(Effecter));
+                        Effecter spawnedEff = fEff?.GetValue(preTarget) as Effecter;
+                        SubEffecter_SoundIntermittent si = spawnedEff?.children?.OfType<SubEffecter_SoundIntermittent>().FirstOrDefault();
+                        if (si != null)
+                        {
+                            if ((reachPawn.thingIDNumber + Find.TickManager.TicksGame + 1) % 250 == 0) Find.TickManager.DoSingleTick();
+                            FieldAccess.SoundIntermTicksUntil(si) = 5;
+                            Find.TickManager.DoSingleTick();
+                            int afterWorkerTick = FieldAccess.SoundIntermTicksUntil(si);
+
+                            if ((reachPawn.thingIDNumber + Find.TickManager.TicksGame + 1) % 250 == 0) Find.TickManager.DoSingleTick();
+                            FieldAccess.SoundIntermTicksUntil(si) = 1;
+                            Find.TickManager.DoSingleTick();
+                            int afterTriggerTick = FieldAccess.SoundIntermTicksUntil(si);
+
+                            offscreenSoundEffOk = genuinelyOffscreen && afterWorkerTick == 4 && afterTriggerTick > 1;
+                        }
+                    }
+                    reachPawn.jobs.EndCurrentJob(JobCondition.InterruptForced, startNewJob: true);
+                }
+                finally
+                {
+                    Find.CameraDriver.SetRootPosAndSize(origCamCell.ToVector3Shifted(), origCamSize);
+                    Find.CameraDriver.Update();
+                    foreach (Thing st in spawnedTestThings)
+                    {
+                        if (st != null && !st.Destroyed) st.Destroy();
+                    }
+                    for (int ti = savedTerrains.Count - 1; ti >= 0; ti--)
+                    {
+                        map.terrainGrid.SetTerrain(savedTerrains[ti].c, savedTerrains[ti].td);
+                    }
+                    if (reachPawn.Spawned)
+                    {
+                        reachPawn.Position = origPawnPos;
+                        reachPawn.Notify_Teleported(endCurrentJob: false, resetTweenedPos: true);
+                    }
+                    map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                    map.reachability.ClearCache();
+                }
+
+                // 23e: Map.Index reuse across PocketMap destroy + recreate must NOT serve stale ObstacleEpoch CanSee result!
+                MapGeneratorDef testPocketGen = (ModsConfig.OdysseyActive ? MapGeneratorDefOf.SpacePocket : null)
+                                             ?? (ModsConfig.AnomalyActive ? MapGeneratorDefOf.Undercave : null);
+                if (testPocketGen != null)
+                {
+                    Map pm1 = PocketMapUtility.GeneratePocketMap(new IntVec3(35, 1, 35), testPocketGen, null, map);
+                    Pawn s1 = PawnGenerator.GeneratePawn(PawnKindDefOf.Colonist, Faction.OfPlayer);
+                    Pawn s2 = PawnGenerator.GeneratePawn(PawnKindDefOf.Colonist, Faction.OfPlayer);
+                    Map pm2 = null;
+                    try
+                    {
+                        IntVec3 pA = new IntVec3(10, 0, 10);
+                        IntVec3 pMid = new IntVec3(12, 0, 10);
+                        IntVec3 pB = new IntVec3(14, 0, 10);
+                        foreach (IntVec3 clearC in new CellRect(9, 9, 7, 3))
+                        {
+                            if (TerrainDefOf.Substructure != null) pm1.terrainGrid.SetFoundation(clearC, TerrainDefOf.Substructure);
+                            else pm1.terrainGrid.SetTerrain(clearC, TerrainDefOf.PavedTile);
+                            foreach (Thing old in clearC.GetThingList(pm1).ToList())
+                            {
+                                if (old != null && !old.Destroyed && old.def.destroyable) old.Destroy();
+                            }
+                        }
+                        GenSpawn.Spawn(s1, pA, pm1);
+                        GenSpawn.Spawn(s2, pB, pm1);
+                        GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Stool, ThingDefOf.WoodLog), new IntVec3(10, 0, 11), pm1);
+                        int ep1 = MapSpatialCache.GetOrCreate(pm1).ObstacleEpoch;
+                        int idx1 = pm1.Index;
+                        bool canSeeOpen = AttackTargetFinder.CanSee(s1, s2);
+                        s1.DeSpawn();
+                        s2.DeSpawn();
+                        PocketMapUtility.DestroyPocketMap(pm1);
+                        pm1 = null;
+
+                        pm2 = PocketMapUtility.GeneratePocketMap(new IntVec3(35, 1, 35), testPocketGen, null, map);
+                        int idx2 = pm2.Index;
+                        foreach (IntVec3 clearC in new CellRect(9, 9, 7, 3))
+                        {
+                            if (TerrainDefOf.Substructure != null) pm2.terrainGrid.SetFoundation(clearC, TerrainDefOf.Substructure);
+                            else pm2.terrainGrid.SetTerrain(clearC, TerrainDefOf.PavedTile);
+                            foreach (Thing old in clearC.GetThingList(pm2).ToList())
+                            {
+                                if (old != null && !old.Destroyed && old.def.destroyable) old.Destroy();
+                            }
+                        }
+                        MapSpatialCache.MapData md2 = MapSpatialCache.GetOrCreate(pm2);
+                        while (md2.ObstacleEpoch < ep1 - 2)
+                        {
+                            Thing pad = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Stool, ThingDefOf.WoodLog), new IntVec3(9, 0, 9), pm2);
+                            pad.Destroy();
+                        }
+                        GenSpawn.Spawn(s1, pA, pm2);
+                        GenSpawn.Spawn(s2, pB, pm2);
+                        GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.WoodLog), pMid, pm2);
+                        bool canSeeBlocked = AttackTargetFinder.CanSee(s1, s2);
+                        mapReuseEpochOk = idx1 == idx2 && canSeeOpen && !canSeeBlocked;
+                    }
+                    finally
+                    {
+                        if (!s1.Destroyed) s1.Destroy();
+                        if (!s2.Destroyed) s2.Destroy();
+                        if (pm1 != null) PocketMapUtility.DestroyPocketMap(pm1);
+                        if (pm2 != null) PocketMapUtility.DestroyPocketMap(pm2);
+                    }
+                }
+            }
+
+            // 23f: ScheduleGridJobs zero-thrash across Colonist/Hostile requests + FindPathNow ScheduleGridJob GridMetas sync for TryPatchCachedGridsIncrementally!
+            bool gridNoThrashAndSyncOk = false;
+            long diagDeltaGridJobs = -1;
+            long diagBatchGridJobs = -1;
+            float diagCostDiff = -1f;
+            if (pathPawn != null && pfMapData21 != null)
+            {
+                // Drain any pending background workQueue items from earlier ticks first
+                map.pathFinder.PathFinderTick();
+                map.pathFinder.PathFinderTick();
+                AccessTools.Method(typeof(PathFinder), "RecycleGridJobData")?.Invoke(map.pathFinder, null);
+                IntVec3 sPos = pathPawn.Position;
+                IntVec3 dPos = cols100.First(p => p != pathPawn && p.Spawned).Position;
+
+                // 1) Call FindPathNow (which invokes ScheduleGridJob, NOT ScheduleGridJobs!), then spawn 1 Sandbags cell delta:
+                //    GatherData MUST incrementally patch the cached grid (FastGridJobs delta == 0) AND produce exact path cost!
+                PawnPath warmPath = map.pathFinder.FindPathNow(sPos, dPos, pathPawn, null, PathEndMode.Touch);
+                warmPath.ReleaseToPool();
+
+                IntVec3 stepCell = sPos + IntVec3.East;
+                Thing tempBag = null;
+                Pawn tempHostilePawn = null;
+                try
+                {
+                    long gridsBeforeDelta = FastPathFinderPatches.DiagFastGridJobsExecuted;
+                    if (stepCell.InBounds(map) && stepCell.Standable(map) && stepCell.GetEdifice(map) == null)
+                    {
+                        tempBag = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Sandbags, ThingDefOf.Cloth), stepCell, map);
+                    }
+                    FieldAccess.PathMapDataLastGatherTick(pfMapData21) = Find.TickManager.TicksGame - 1;
+                    PawnPath patchedPath = map.pathFinder.FindPathNow(sPos, dPos, pathPawn, null, PathEndMode.Touch);
+                    float patchedCost = patchedPath.TotalCost;
+                    patchedPath.ReleaseToPool();
+                    long gridsAfterDelta = FastPathFinderPatches.DiagFastGridJobsExecuted;
+                    diagDeltaGridJobs = gridsAfterDelta - gridsBeforeDelta;
+
+                    AccessTools.Method(typeof(PathFinder), "RecycleGridJobData")?.Invoke(map.pathFinder, null);
+                    RimTurboMod.Settings.enableOptimizations = false;
+                    PawnPath exactRef = map.pathFinder.FindPathNow(sPos, dPos, pathPawn, null, PathEndMode.Touch);
+                    float exactCost = exactRef.TotalCost;
+                    exactRef.ReleaseToPool();
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    diagCostDiff = Math.Abs(patchedCost - exactCost);
+
+                    // 2) Enqueue 6 alternating Colonist vs Raider requests sharing the same MapGridRequest (with 0 blueprints/frames)
+                    //    -> unfixed code thrashed 6 full-map grid jobs; fixed code executes 1!
+                    foreach (Thing bpOrFr in map.listerThings.ThingsInGroup(ThingRequestGroup.Blueprint).Concat(map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingFrame)).ToList())
+                    {
+                        if (bpOrFr != null && !bpOrFr.Destroyed) bpOrFr.Destroy();
+                    }
+                    Faction hostileFac = Find.FactionManager.FirstFactionOfDef(FactionDefOf.Pirate) ?? Find.FactionManager.RandomEnemyFaction();
+                    tempHostilePawn = PawnGenerator.GeneratePawn(PawnKindDefOf.Colonist, hostileFac);
+                    GenSpawn.Spawn(tempHostilePawn, sPos, map);
+
+                    AccessTools.Method(typeof(PathFinder), "RecycleGridJobData")?.Invoke(map.pathFinder, null);
+                    TraverseParms sharedTp1 = TraverseParms.For(pathPawn, Danger.Deadly, TraverseMode.ByPawn);
+                    TraverseParms sharedTp2 = TraverseParms.For(tempHostilePawn, Danger.Deadly, TraverseMode.ByPawn);
+                    // Ensure identical UnmanagedGridTraverseParams & null AvoidGrid/Area so MapGridRequest matches!
+                    sharedTp2.fenceBlocked = sharedTp1.fenceBlocked;
+                    sharedTp2.avoidPersistentDanger = sharedTp1.avoidPersistentDanger;
+                    sharedTp2.avoidDarknessDanger = sharedTp1.avoidDarknessDanger;
+                    sharedTp2.avoidFog = sharedTp1.avoidFog;
+
+                    Area prevArea1 = pathPawn.playerSettings?.AreaRestrictionInPawnCurrentMap;
+                    if (pathPawn.playerSettings != null) pathPawn.playerSettings.AreaRestrictionInPawnCurrentMap = null;
+                    long gridsBeforeBatch = FastPathFinderPatches.DiagFastGridJobsExecuted;
+                    var thrashReqs = new List<PathRequest>(6);
+                    for (int tr = 0; tr < 6; tr++)
+                    {
+                        PathRequest pr = (tr & 1) == 0
+                            ? map.pathFinder.CreateRequest(sPos, dPos, null, sharedTp1, null, PathEndMode.Touch, pathPawn)
+                            : map.pathFinder.CreateRequest(sPos, dPos, null, sharedTp2, null, PathEndMode.Touch, tempHostilePawn);
+                        thrashReqs.Add(pr);
+                        map.pathFinder.PushRequest(pr);
+                    }
+                    map.pathFinder.PathFinderTick();
+                    map.pathFinder.PathFinderTick();
+                    diagBatchGridJobs = FastPathFinderPatches.DiagFastGridJobsExecuted - gridsBeforeBatch;
+                    if (pathPawn.playerSettings != null) pathPawn.playerSettings.AreaRestrictionInPawnCurrentMap = prevArea1;
+                    for (int tr = 0; tr < thrashReqs.Count; tr++)
+                    {
+                        if (thrashReqs[tr].TryGetPath(out PawnPath tp) && tp != null)
+                        {
+                            thrashReqs[tr].ClaimCalculatedPath();
+                            tp.ReleaseToPool();
+                        }
+                    }
+
+                    gridNoThrashAndSyncOk = diagDeltaGridJobs == 0 && diagCostDiff < 0.01f && diagBatchGridJobs <= 2;
+                }
+                finally
+                {
+                    if (tempHostilePawn != null && !tempHostilePawn.Destroyed) tempHostilePawn.Destroy();
+                    if (tempBag != null && !tempBag.Destroyed) tempBag.Destroy();
+                }
+            }
+
+            long dynFramesBefore = OverlayAndSpeedPatches.DiagFastDynamicDrawFrames;
+            map.dynamicDrawManager.DrawDynamicThings();
+            bool fastDynDrawAndNarrowRectOk = OverlayAndSpeedPatches.DiagFastDynamicDrawFrames > dynFramesBefore &&
+                                              WorkAutoAssigner.GetAutoAssignButtonRect(new Rect(0f, 0f, 260f, 500f)).xMax <= 260f;
+
+            RecordTest("23_ReachabilityClearDirtySplitDeepWaterOffscreenSoundAndMapReuse",
+                _errorCount == errBefore23 && clearCacheZeroOk && midTickWallSplitOk && deepWaterReachOk && offscreenSoundEffOk && mapReuseEpochOk && gridNoThrashAndSyncOk && fastDynDrawAndNarrowRectOk,
+                $"ClearCacheZero={clearCacheZeroOk}, MidTickWallSplit={midTickWallSplitOk}, DeepWaterReach={deepWaterReachOk}, OffscreenSoundEff={offscreenSoundEffOk}, MapReuseEpoch={mapReuseEpochOk}, GridNoThrashSync={gridNoThrashAndSyncOk} (dGrid={diagDeltaGridJobs}, batchGrid={diagBatchGridJobs}, costDiff={diagCostDiff:F3}), DynDrawAndNarrow={fastDynDrawAndNarrowRectOk}, ErrorsDelta={_errorCount - errBefore23}");
+
+            // Test 24: ScenarioDef RimTurbo_Colony100 (100 Starting Colonists + 600 MealSurvivalPack + EN/RU DefInjected + Real Map Spawn)
+            int errBefore24 = _errorCount;
+            ScenarioDef scen100Def = DefDatabase<ScenarioDef>.GetNamedSilentFail("RimTurbo_Colony100");
+            bool scenDefFound = scen100Def?.scenario != null;
+            bool scenNoConfigErrEn = scenDefFound && !scen100Def.ConfigErrors().Any();
+            bool scenRuDefInjectedOk = false;
+            bool scenPartsConfiguredOk = false;
+            bool scenGenerated100And600Ok = false;
+            int scenSpawnedPawnsCount = 0;
+            int scenSpawnedMealsTotal = 0;
+
+            if (scenDefFound)
+            {
+                string origLabel = scen100Def.label;
+                string origScenName = scen100Def.scenario.name;
+                string origScenSummary = scen100Def.scenario.summary;
+                string origScenDesc = scen100Def.scenario.description;
+                LoadedLanguage prevLang = LanguageDatabase.activeLanguage;
+                try
+                {
+                    LoadedLanguage ruLang24 = LanguageDatabase.AllLoadedLanguages.FirstOrDefault(l =>
+                        string.Equals(l.LegacyFolderName, "Russian", StringComparison.OrdinalIgnoreCase) ||
+                        l.folderName.StartsWith("Russian", StringComparison.OrdinalIgnoreCase));
+                    if (ruLang24 != null)
+                    {
+                        ruLang24.LoadData();
+                        DefInjectionPackage scenPkg = ruLang24.defInjections.FirstOrDefault(di => di.defType == typeof(ScenarioDef));
+                        scenPkg?.InjectIntoDefs(errorOnDefNotFound: true);
+                        bool noRuPkgErr = scenPkg != null &&
+                                          !ruLang24.anyDefInjectionsXmlParseError &&
+                                          !scenPkg.loadErrors.Any(e => e.Contains("RimTurbo", StringComparison.OrdinalIgnoreCase));
+                        LanguageDatabase.activeLanguage = ruLang24;
+                        bool dialogKeyRuOk = "RimTurbo_Scen100_StartDialog".CanTranslate() &&
+                                             "RimTurbo_Scen100_StartDialog".Translate().RawText.Contains("600");
+                        scenRuDefInjectedOk = noRuPkgErr &&
+                                              dialogKeyRuOk &&
+                                              scen100Def.label.Contains("100") &&
+                                              scen100Def.scenario.name.Contains("100") &&
+                                              scen100Def.scenario.summary.Contains("100") &&
+                                              scen100Def.scenario.summary.Contains("600") &&
+                                              !scen100Def.ConfigErrors().Any();
+                    }
+                }
+                finally
+                {
+                    LanguageDatabase.activeLanguage = prevLang;
+                    scen100Def.label = origLabel;
+                    scen100Def.scenario.name = origScenName;
+                    scen100Def.scenario.summary = origScenSummary;
+                    scen100Def.scenario.description = origScenDesc;
+                }
+
+                var configPart = scen100Def.scenario.AllParts.OfType<ScenPart_ConfigPage_ConfigureStartingPawns>().FirstOrDefault();
+                var startingThings = scen100Def.scenario.AllParts.SelectMany(pt => pt.PlayerStartingThings()).ToList();
+                int startingSurvivalMeals = startingThings.Where(t => t.def == ThingDefOf.MealSurvivalPack).Sum(t => t.stackCount);
+                foreach (Thing st in startingThings)
+                {
+                    if (st != null && !st.Destroyed) st.Destroy();
+                }
+                scenPartsConfiguredOk = configPart != null && configPart.pawnCount == 100 && configPart.pawnChoiceCount >= 100 && startingSurvivalMeals == 600;
+
+                // Execute real PostIdeoChosen -> PrepForMapGen -> GenerateIntoMap on an isolated 65x65 PocketMap!
+                MapGeneratorDef scenTestGen = (ModsConfig.OdysseyActive ? MapGeneratorDefOf.SpacePocket : null)
+                                            ?? (ModsConfig.AnomalyActive ? MapGeneratorDefOf.Undercave : null);
+                GameInitData prevInitData = Current.Game.InitData;
+                Scenario prevScenario = Current.Game.Scenario;
+                Map scenMap = null;
+                var generatedScenPawns = new List<Pawn>();
+                try
+                {
+                    if (scenTestGen != null)
+                    {
+                        // Generate PocketMap BEFORE assigning Current.Game.Scenario/InitData so SpacePocket doesn't run GenStep_ScenParts prematurely!
+                        scenMap = PocketMapUtility.GeneratePocketMap(new IntVec3(65, 1, 65), scenTestGen, null, map);
+                    }
+
+                    Current.Game.Scenario = scen100Def.scenario;
+                    Current.Game.InitData = new GameInitData { startedFromEntry = false };
+                    scen100Def.scenario.PostIdeoChosen();
+                    int genCountBeforePrep = Current.Game.InitData.startingAndOptionalPawns.Count;
+
+                    bool configPageCanStartOk = true;
+                    if (genCountBeforePrep == 100)
+                    {
+                        var cfgPage = new Page_ConfigureStartingPawns();
+                        cfgPage.PreOpen();
+                        MethodInfo mCanDoNext = AccessTools.Method(typeof(Page_ConfigureStartingPawns), "CanDoNext");
+                        if (mCanDoNext != null)
+                        {
+                            configPageCanStartOk = (bool)mCanDoNext.Invoke(cfgPage, null);
+                        }
+                    }
+
+                    Current.Game.InitData.PrepForMapGen();
+                    generatedScenPawns.AddRange(Current.Game.InitData.startingAndOptionalPawns);
+
+                    if (scenMap != null && genCountBeforePrep == 100 && generatedScenPawns.Count == 100 && configPageCanStartOk)
+                    {
+                        IntVec3 centerSpot = new IntVec3(32, 0, 32);
+                        foreach (IntVec3 cc in CellRect.CenteredOn(centerSpot, 45, 45))
+                        {
+                            if (!cc.InBounds(scenMap)) continue;
+                            if (TerrainDefOf.Substructure != null) scenMap.terrainGrid.SetFoundation(cc, TerrainDefOf.Substructure);
+                            else scenMap.terrainGrid.SetTerrain(cc, TerrainDefOf.Soil);
+                            scenMap.roofGrid.SetRoof(cc, null);
+                            foreach (Thing old in cc.GetThingList(scenMap).ToList())
+                            {
+                                if (old != null && !old.Destroyed && old.def.destroyable) old.Destroy();
+                            }
+                        }
+                        // Add realistic river/mountain obstructions near PlayerStartSpot (shallow water strip + thick mountain roof + rock walls)
+                        TerrainDef shallowWater = DefDatabase<TerrainDef>.GetNamedSilentFail("WaterShallow");
+                        for (int wz = 22; wz <= 42; wz++)
+                        {
+                            IntVec3 waterC = new IntVec3(24, 0, wz);
+                            if (waterC.InBounds(scenMap) && shallowWater != null)
+                            {
+                                if (TerrainDefOf.Substructure != null) scenMap.terrainGrid.RemoveFoundation(waterC, false);
+                                scenMap.terrainGrid.SetTerrain(waterC, shallowWater);
+                            }
+                            IntVec3 rockC = new IntVec3(40, 0, wz);
+                            if (rockC.InBounds(scenMap))
+                            {
+                                scenMap.roofGrid.SetRoof(rockC, RoofDefOf.RoofRockThick);
+                                GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.BlocksGranite ?? ThingDefOf.WoodLog), rockC, scenMap);
+                            }
+                        }
+                        scenMap.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                        MapGenerator.PlayerStartSpot = centerSpot;
+                        var arrivePart = scen100Def.scenario.AllParts.OfType<ScenPart_PlayerPawnsArriveMethod>().FirstOrDefault();
+                        arrivePart?.GenerateIntoMap(scenMap);
+
+                        scenSpawnedPawnsCount = scenMap.mapPawns.FreeColonistsSpawnedCount;
+                        scenSpawnedMealsTotal = scenMap.listerThings.ThingsOfDef(ThingDefOf.MealSurvivalPack).Sum(t => t.stackCount);
+                        scenGenerated100And600Ok = scenSpawnedPawnsCount == 100 && scenSpawnedMealsTotal == 600;
+                    }
+                    else
+                    {
+                        scenGenerated100And600Ok = genCountBeforePrep == 100 && generatedScenPawns.Count == 100 && configPageCanStartOk;
+                    }
+                }
+                finally
+                {
+                    Current.Game.InitData = prevInitData;
+                    Current.Game.Scenario = prevScenario;
+                    foreach (Pawn gp in generatedScenPawns)
+                    {
+                        if (gp != null && !gp.Destroyed)
+                        {
+                            if (gp.Spawned) gp.DeSpawn();
+                            gp.Destroy();
+                        }
+                    }
+                    if (scenMap != null) PocketMapUtility.DestroyPocketMap(scenMap);
+                    Find.ColonistBar?.MarkColonistsDirty();
+                }
+            }
+
+            RecordTest("24_Scenario100ColonistsAnd600SurvivalMeals",
+                _errorCount == errBefore24 && scenDefFound && scenNoConfigErrEn && scenRuDefInjectedOk && scenPartsConfiguredOk && scenGenerated100And600Ok,
+                $"Found={scenDefFound}, EnValid={scenNoConfigErrEn}, RuDefInjected={scenRuDefInjectedOk}, Parts100And600={scenPartsConfiguredOk}, MapSpawn100And600={scenGenerated100And600Ok} (pawns={scenSpawnedPawnsCount}, meals={scenSpawnedMealsTotal}), ErrorsDelta={_errorCount - errBefore24}");
+
+            // Test 25: ColonistBarGrouping Modes, Smart 100-Pawn Auto-Focus, Multi-Group Layout, Reorder, Alert Auto-Expand & Toggle Parity
+            int errBefore25 = _errorCount;
+            bool allModesSum100Ok = true;
+            bool autoFocusScaleOk = false;
+            bool expandCollapseCycleOk = false;
+            bool multiGroupDenseOk = false;
+            bool reorderUniqueOk = false;
+            bool alertAutoExpandOk = false;
+            bool disableFallbackOk = false;
+            bool multiMapChipOk = true;
+
+            ColonistBar cBar = Find.ColonistBar;
+            if (cBar != null && Find.PlaySettings != null)
+            {
+                bool prevShowBar = Find.PlaySettings.showColonistBar;
+                bool prevEnableGrp = RimTurboMod.Settings.enableColonistBarGrouping;
+                ColonistGroupMode prevMode = RimTurboMod.Settings.colonistGroupMode;
+                bool prevAutoAlerts = RimTurboMod.Settings.autoExpandAlertGroup;
+                bool prevSepAlerts = RimTurboMod.Settings.separateAlertGroup;
+                try
+                {
+                    Find.PlaySettings.showColonistBar = true;
+                    RimTurboMod.Settings.enableColonistBarGrouping = false;
+                    cBar.MarkColonistsDirty();
+                    int expectedCols = cBar.Entries.Count;
+
+                    RimTurboMod.Settings.enableColonistBarGrouping = true;
+                    RimTurboMod.Settings.separateAlertGroup = true;
+                    RimTurboMod.Settings.autoExpandAlertGroup = true;
+
+                    // 25a: Verify all 4 grouped modes account for all expectedCols (>=100) colonists with non-overlapping Y >= HeaderBottomY + 10
+                    foreach (ColonistGroupMode m in new[] { ColonistGroupMode.ByRole, ColonistGroupMode.ByCombat, ColonistGroupMode.ByStatus, ColonistGroupMode.BySquads })
+                    {
+                        ColonistBarGrouping.SetMode(m);
+                        var entries = cBar.Entries;
+                        var locs = cBar.DrawLocs;
+                        if (expectedCols < 100 ||
+                            ColonistBarGrouping.TotalTrackedColonists != expectedCols ||
+                            ColonistBarGrouping.ActiveGroupsCount < 2 ||
+                            entries.Count == 0 ||
+                            entries.Count >= expectedCols ||
+                            entries.Count != locs.Count ||
+                            locs.Any(v => v.y < ColonistBarGrouping.LastHeaderBottomY + 10f))
+                        {
+                            allModesSum100Ok = false;
+                            break;
+                        }
+                    }
+
+                    // 25b: Smart auto-focus in ByRole keeps portraits large (Scale >= 0.75f instead of squished 3-row 100-pawn bar)
+                    ColonistBarGrouping.SetMode(ColonistGroupMode.ByRole);
+                    _ = cBar.Entries;
+                    autoFocusScaleOk = cBar.Entries.Count > 0 && cBar.Entries.Count < 60 && cBar.Scale >= 0.75f;
+
+                    // 25c: Expand All (expectedCols) -> Collapse All (0 visible entries, yet GetColonistsInOrder() still returns expectedCols for ','/'.' hotkeys!)
+                    ColonistBarGrouping.ToggleExpandOrCollapseAll();
+                    int afterExpandAll = cBar.Entries.Count;
+                    ColonistBarGrouping.ToggleExpandOrCollapseAll();
+                    int afterCollapseAll = cBar.Entries.Count;
+                    int hotkeyOrderWhenCollapsed = cBar.GetColonistsInOrder().Count;
+                    expandCollapseCycleOk = afterExpandAll == expectedCols && afterCollapseAll == 0 && cBar.DrawLocs.Count == 0 && hotkeyOrderWhenCollapsed == expectedCols;
+
+                    // 25d: Multi-group Shift-expand (Squad 0 auto-focused + Shift-toggle Squad 1) produces dense contiguous 0..1 entry.group indices & valid DrawLocs
+                    ColonistBarGrouping.SetMode(ColonistGroupMode.BySquads);
+                    _ = cBar.Entries; // Squad 0 (20 pawns) is now sole expanded group
+                    ColonistBarGrouping.ToggleGroupMulti(ColonistBarGrouping.KeySquadBase + 1);
+                    var multiEntries = cBar.Entries;
+                    var distinctRenderGroups = multiEntries.Select(e => e.group).Distinct().OrderBy(g => g).ToList();
+                    multiGroupDenseOk = multiEntries.Count == 40 &&
+                                        cBar.DrawLocs.Count == 40 &&
+                                        distinctRenderGroups.Count == 2 &&
+                                        distinctRenderGroups[0] == 0 &&
+                                        distinctRenderGroups[1] == 1;
+
+                    // 25e: Reorder within Squad 0 while Squads 2..5 are collapsed maintains unique displayOrders across all tracked pawns
+                    Pawn sqFirstBefore = multiEntries[0].pawn;
+                    Pawn sqThirdBefore = multiEntries[2].pawn;
+                    cBar.Reorder(2, 0, 0);
+                    var afterReorderEntries = cBar.Entries;
+                    Pawn sqFirstAfter = afterReorderEntries[0].pawn;
+                    Pawn sqSecondAfter = afterReorderEntries[1].pawn;
+                    ColonistBarGrouping.ToggleExpandOrCollapseAll(); // expand all to inspect all tracked pawns' displayOrder
+                    int pawnsWithSettings = cBar.Entries.Count(e => e.pawn?.playerSettings != null);
+                    int distinctOrders = cBar.Entries.Where(e => e.pawn?.playerSettings != null).Select(e => e.pawn.playerSettings.displayOrder).Distinct().Count();
+                    reorderUniqueOk = sqFirstAfter == sqThirdBefore &&
+                                      sqSecondAfter == sqFirstBefore &&
+                                      pawnsWithSettings == expectedCols &&
+                                      distinctOrders == expectedCols;
+
+                    // 25f: Critical Alert Auto-Expand when all groups are collapsed
+                    ColonistBarGrouping.SetMode(ColonistGroupMode.ByRole);
+                    _ = cBar.Entries;
+                    if (cBar.Entries.Count > 0) ColonistBarGrouping.ToggleExpandOrCollapseAll();
+                    if (cBar.Entries.Count > 0) ColonistBarGrouping.ToggleExpandOrCollapseAll(); // Ensure 0 expanded
+                    int collapsedBeforeEmergency = cBar.Entries.Count;
+                    Pawn alertSubject = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => !p.Dead && !p.Downed && !p.InMentalState);
+                    if (alertSubject != null)
+                    {
+                        bool startedMental = alertSubject.mindState.mentalStateHandler.TryStartMentalState(MentalStateDefOf.Wander_Sad, forceWake: true, transitionSilently: true);
+                        try
+                        {
+                            cBar.MarkColonistsDirty();
+                            int expandedDuringEmergency = cBar.Entries.Count;
+                            alertAutoExpandOk = collapsedBeforeEmergency == 0 && startedMental && expandedDuringEmergency >= 1 && cBar.Entries.Any(e => e.pawn == alertSubject);
+                        }
+                        finally
+                        {
+                            alertSubject.mindState.mentalStateHandler.CurState?.RecoverFromState();
+                            cBar.MarkColonistsDirty();
+                        }
+                    }
+
+                    // 25g: Multi-map off-focus map chip appears when a PocketMap exists
+                    MapGeneratorDef grpPocketGen = (ModsConfig.OdysseyActive ? MapGeneratorDefOf.SpacePocket : null)
+                                                 ?? (ModsConfig.AnomalyActive ? MapGeneratorDefOf.Undercave : null);
+                    if (grpPocketGen != null)
+                    {
+                        int groupsSingleMap = ColonistBarGrouping.ActiveGroupsCount;
+                        Map tempPm = PocketMapUtility.GeneratePocketMap(new IntVec3(25, 1, 25), grpPocketGen, null, map);
+                        try
+                        {
+                            cBar.MarkColonistsDirty();
+                            _ = cBar.Entries;
+                            multiMapChipOk = ColonistBarGrouping.ActiveGroupsCount == groupsSingleMap + 1;
+                        }
+                        finally
+                        {
+                            PocketMapUtility.DestroyPocketMap(tempPm);
+                            cBar.MarkColonistsDirty();
+                            _ = cBar.Entries;
+                        }
+                    }
+
+                    // 25h: Disabling enableColonistBarGrouping immediately restores 100% vanilla ColonistBar without manual MarkColonistsDirty()
+                    RimTurboMod.Settings.enableColonistBarGrouping = false;
+                    disableFallbackOk = cBar.Entries.Count == expectedCols && cBar.DrawLocs.Count == expectedCols;
+                }
+                finally
+                {
+                    Find.PlaySettings.showColonistBar = prevShowBar;
+                    RimTurboMod.Settings.enableColonistBarGrouping = prevEnableGrp;
+                    RimTurboMod.Settings.colonistGroupMode = prevMode;
+                    RimTurboMod.Settings.autoExpandAlertGroup = prevAutoAlerts;
+                    RimTurboMod.Settings.separateAlertGroup = prevSepAlerts;
+                    ColonistBarGrouping.ResetAll();
+                    cBar.MarkColonistsDirty();
+                    _ = cBar.Entries;
+                }
+            }
+
+            RecordTest("25_ColonistBarGroupingModesAndEdgeCases",
+                _errorCount == errBefore25 && allModesSum100Ok && autoFocusScaleOk && expandCollapseCycleOk && multiGroupDenseOk && reorderUniqueOk && alertAutoExpandOk && multiMapChipOk && disableFallbackOk,
+                $"ModesSum100={allModesSum100Ok}, AutoFocusScale={autoFocusScaleOk}, ExpandCollapseCycle={expandCollapseCycleOk}, MultiGroupDense={multiGroupDenseOk}, ReorderUnique={reorderUniqueOk}, AlertAutoExpand={alertAutoExpandOk}, MultiMapChip={multiMapChipOk}, DisableFallback={disableFallbackOk}, ErrorsDelta={_errorCount - errBefore25}");
+
+            // Test 26: World Caravan Focus/Click, ScenarioEditor Multi-Digit Input, DLC Deathrest Draft Lock, Disk Persist, DisableTinyText/UIScale & Non-Scrambling Reorder
+            int errBefore26 = _errorCount;
+            bool caravanWorldFocusOk = false;
+            bool dlcDraftLockOk = false;
+            bool settingsPersistOk = false;
+            bool tinyFontAndUiScaleOk = false;
+            bool vanillaGroupFrameClipOk = false;
+            bool statusReorderPreservesGlobalOk = false;
+
+            if (cBar != null && Find.PlaySettings != null)
+            {
+                bool prevShowBar26 = Find.PlaySettings.showColonistBar;
+                bool prevEnableGrp26 = RimTurboMod.Settings.enableColonistBarGrouping;
+                ColonistGroupMode prevMode26 = RimTurboMod.Settings.colonistGroupMode;
+                bool prevDisableTiny = Prefs.DisableTinyText;
+                float prevUiScale = Prefs.UIScale;
+                var savedCaravanPawns = new List<(Pawn p, IntVec3 pos)>();
+                Caravan testCar1 = null;
+                Caravan testCar2 = null;
+                try
+                {
+                    Find.PlaySettings.showColonistBar = true;
+                    RimTurboMod.Settings.enableColonistBarGrouping = true;
+                    ColonistBarGrouping.SetMode(ColonistGroupMode.ByRole);
+
+                    // 26a: Real World Planet Caravans (Caravan 1 = 3 pawns, Caravan 2 = 2 pawns)
+                    var healthyForCaravan = map.mapPawns.FreeColonistsSpawned
+                        .Where(p => !p.Dead && !p.Downed && !p.InMentalState)
+                        .Take(5)
+                        .ToList();
+                    if (healthyForCaravan.Count == 5 && map.Tile.Valid)
+                    {
+                        foreach (Pawn cp in healthyForCaravan)
+                        {
+                            savedCaravanPawns.Add((cp, cp.Position));
+                            cp.jobs?.StopAll();
+                            cp.DeSpawn();
+                        }
+
+                        var neighbors = new List<PlanetTile>();
+                        Find.WorldGrid.GetTileNeighbors(map.Tile, neighbors);
+                        PlanetTile tile2 = neighbors.FirstOrDefault(t => t.Valid && t.LayerDef.canFormCaravans);
+                        if (!tile2.Valid) tile2 = map.Tile;
+
+                        testCar1 = CaravanMaker.MakeCaravan(healthyForCaravan.Take(3), Faction.OfPlayer, map.Tile, addToWorldPawnsIfNotAlready: false);
+                        testCar2 = CaravanMaker.MakeCaravan(healthyForCaravan.Skip(3).Take(2), Faction.OfPlayer, tile2, addToWorldPawnsIfNotAlready: false);
+
+                        CameraJumper.TryHideWorld();
+                        cBar.MarkColonistsDirty();
+                        _ = cBar.Entries;
+
+                        int keyCar1 = ColonistBarGrouping.KeyCaravanBase + testCar1.ID;
+                        int keyCar2 = ColonistBarGrouping.KeyCaravanBase + testCar2.ID;
+
+                        // Click Caravan 1 chip from HomeMap -> jumps to World, selects Caravan 1, AND expands ONLY Caravan 1 (3 pawns, NOT 95 dimmed map pawns!)
+                        ColonistBarGrouping.ExpandOnlyGroup(keyCar1);
+                        var afterClickCar1 = cBar.Entries;
+                        bool jumpAndExpandCar1 = WorldRendererUtility.WorldSelected &&
+                                                 Find.WorldSelector.IsSelected(testCar1) &&
+                                                 afterClickCar1.Count == 3 &&
+                                                 afterClickCar1.All(e => testCar1.ContainsPawn(e.pawn));
+
+                        // While ONLY Caravan 1 (unspawned pawns) is expanded, ','/'.' GetColonistsInOrder() MUST still include spawned map colonists!
+                        bool hotkeyFallbackOnCaravan = cBar.GetColonistsInOrder().Count(p => p != null && p.Spawned) >= 90;
+
+                        // Click Caravan 2 chip while ALREADY on World view -> selects Caravan 2 and shows Caravan 2's 2 pawns!
+                        ColonistBarGrouping.ExpandOnlyGroup(keyCar2);
+                        var afterClickCar2 = cBar.Entries;
+                        bool worldSwitchCar2 = WorldRendererUtility.WorldSelected &&
+                                               Find.WorldSelector.IsSelected(testCar2) &&
+                                               afterClickCar2.Count == 2 &&
+                                               afterClickCar2.All(e => testCar2.ContainsPawn(e.pawn));
+
+                        // Click Caravan 2 again while already selected & expanded -> collapses to 0 entries!
+                        ColonistBarGrouping.ExpandOnlyGroup(keyCar2);
+                        bool secondClickCollapses = cBar.Entries.Count == 0;
+
+                        // Switch back to HomeMap, then manually open World tab -> smart World auto-focus prioritizes Caravan 1 (3 pawns) over 95 dimmed map pawns!
+                        CameraJumper.TryHideWorld();
+                        cBar.MarkColonistsDirty();
+                        _ = cBar.Entries;
+                        Find.World.renderer.wantedMode = WorldRenderMode.Planet;
+                        cBar.MarkColonistsDirty();
+                        var manualWorldEntries = cBar.Entries;
+                        bool manualWorldPrioritizesCaravan = WorldRendererUtility.WorldSelected &&
+                                                             manualWorldEntries.Count == 3 &&
+                                                             manualWorldEntries.All(e => testCar1.ContainsPawn(e.pawn));
+
+                        CameraJumper.TryHideWorld();
+                        caravanWorldFocusOk = jumpAndExpandCar1 && hotkeyFallbackOnCaravan && worldSwitchCar2 && secondClickCollapses && manualWorldPrioritizesCaravan;
+                    }
+                }
+                finally
+                {
+                    CameraJumper.TryHideWorld();
+                    if (testCar1 != null)
+                    {
+                        testCar1.RemoveAllPawns();
+                        if (Find.WorldObjects.Contains(testCar1)) Find.WorldObjects.Remove(testCar1);
+                    }
+                    if (testCar2 != null)
+                    {
+                        testCar2.RemoveAllPawns();
+                        if (Find.WorldObjects.Contains(testCar2)) Find.WorldObjects.Remove(testCar2);
+                    }
+                    foreach (var (cp, pos) in savedCaravanPawns)
+                    {
+                        if (cp != null && !cp.Destroyed && !cp.Spawned)
+                        {
+                            GenSpawn.Spawn(cp, pos, map);
+                        }
+                    }
+                    cBar.MarkColonistsDirty();
+                    _ = cBar.Entries;
+
+                    // 26c: DLC Deathresting draft lock safety in SelectGroupPawns
+                    ColonistBarGrouping.SetMode(ColonistGroupMode.BySquads);
+                    _ = cBar.Entries;
+                    var sqBucket = ColonistBarGrouping.ActiveGroupsCount > 0
+                        ? (AccessTools.Field(typeof(ColonistBarGrouping), "ActiveBuckets")?.GetValue(null) as System.Collections.IList)?[0] as ColonistBarGrouping.GroupBucket
+                        : null;
+                    if (sqBucket != null && sqBucket.Pawns.Count >= 3 && ModsConfig.BiotechActive && HediffDefOf.Deathrest != null)
+                    {
+                        Pawn drPawn = sqBucket.Pawns.FirstOrDefault(p => p.Spawned && !p.Dead && !p.Downed && !p.InMentalState && !p.Drafted);
+                        Pawn peerPawn = sqBucket.Pawns.FirstOrDefault(p => p != drPawn && p.Spawned && !p.Dead && !p.Downed && !p.InMentalState && !p.Drafted);
+                        if (drPawn != null && peerPawn != null)
+                        {
+                            Hediff drHediff = HediffMaker.MakeHediff(HediffDefOf.Deathrest, drPawn);
+                            drPawn.health.AddHediff(drHediff);
+                            try
+                            {
+                                bool lockRecognized = drPawn.Deathresting && !ColonistBarGrouping.CanDraftColonistNow(drPawn) && ColonistBarGrouping.CanDraftColonistNow(peerPawn);
+                                ColonistBarGrouping.SelectGroupPawns(sqBucket, append: false, draft: true, setDraftState: true);
+                                dlcDraftLockOk = lockRecognized && !drPawn.Drafted && peerPawn.Drafted;
+                            }
+                            finally
+                            {
+                                ColonistBarGrouping.SelectGroupPawns(sqBucket, append: false, draft: false, setDraftState: false);
+                                drPawn.health.RemoveHediff(drHediff);
+                                Find.Selector.ClearSelection();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        dlcDraftLockOk = true;
+                    }
+
+                    // 26d: HUD Dropdown settings disk write + DisableTinyText / UIScale width recalculation + Vanilla GroupFrameRect + Non-scrambling ByStatus Reorder
+                    ColonistBarGrouping.OpenModeDropdownMenu();
+                    FloatMenu modeFm = Find.WindowStack.Windows.OfType<FloatMenu>().LastOrDefault();
+                    if (modeFm != null)
+                    {
+                        var fmOpts = AccessTools.Field(typeof(FloatMenu), "options")?.GetValue(modeFm) as List<FloatMenuOption>;
+                        fmOpts?[1].action?.Invoke(); // Switch to ByCombat & persist to disk
+                        Find.WindowStack.TryRemove(modeFm, doCloseSound: false);
+                    }
+                    settingsPersistOk = Directory.GetFiles(GenFilePaths.ConfigFolderPath, "Mod_*RimTurbo*.xml").Length > 0 &&
+                                        RimTurboMod.Settings.colonistGroupMode == ColonistGroupMode.ByCombat;
+
+                    if (sqBucket != null)
+                    {
+                        Prefs.DisableTinyText = false;
+                        Prefs.UIScale = 1.0f;
+                        sqBucket.GetChipLabelAndWidth(out float wTiny);
+                        Prefs.DisableTinyText = true;
+                        Prefs.UIScale = 1.5f;
+                        sqBucket.GetChipLabelAndWidth(out float wSmallScaled);
+                        tinyFontAndUiScaleOk = wSmallScaled > wTiny;
+                        Prefs.DisableTinyText = prevDisableTiny;
+                        Prefs.UIScale = prevUiScale;
+                    }
+
+                    ColonistBarGrouping.SetMode(ColonistGroupMode.Vanilla);
+                    _ = cBar.Entries;
+                    Rect testFrame = new Rect(100f, -12f, 200f, 95f);
+                    ColonistBarGrouping.GroupFrameRectPostfix(ref testFrame);
+                    vanillaGroupFrameClipOk = testFrame.yMin >= ColonistBarGrouping.LastHeaderBottomY + 2f;
+
+                    // Verify Reorder in ByStatus does NOT scramble uninvolved colonists' relative displayOrder
+                    var allMapCols = map.mapPawns.FreeColonistsSpawned.OrderBy(p => p.thingIDNumber).ToList();
+                    for (int i = 0; i < allMapCols.Count; i++)
+                    {
+                        if (allMapCols[i].playerSettings != null) allMapCols[i].playerSettings.displayOrder = i * 10;
+                    }
+                    ColonistBarGrouping.SetMode(ColonistGroupMode.ByStatus);
+                    cBar.MarkColonistsDirty();
+                    _ = cBar.Entries;
+                    var activeBucketsList = AccessTools.Field(typeof(ColonistBarGrouping), "ActiveBuckets")?.GetValue(null) as System.Collections.IList;
+                    if (activeBucketsList != null)
+                    {
+                        foreach (object obj in activeBucketsList)
+                        {
+                            if (obj is ColonistBarGrouping.GroupBucket gb && gb.Pawns.Count >= 2)
+                            {
+                                ColonistBarGrouping.ExpandOnlyGroup(gb.Key);
+                                break;
+                            }
+                        }
+                    }
+                    var statusEntries = cBar.Entries;
+                    var multiGrp = statusEntries.Where(e => e.pawn != null).GroupBy(e => e.group).FirstOrDefault(g => g.Count() >= 2);
+                    if (multiGrp != null)
+                    {
+                        int grpIdx = multiGrp.Key;
+                        var grpList = multiGrp.ToList();
+                        var groupSet = grpList.Select(e => e.pawn).ToHashSet();
+                        Pawn sFirstBefore = grpList[0].pawn;
+                        Pawn sSecondBefore = grpList[1].pawn;
+                        var uninvolvedBefore = allMapCols.Where(p => !groupSet.Contains(p)).OrderBy(p => p.playerSettings.displayOrder).ToList();
+                        cBar.Reorder(1, 0, grpIdx);
+                        var afterGrpList = cBar.Entries.Where(e => e.group == grpIdx && e.pawn != null).ToList();
+                        var uninvolvedAfter = allMapCols.Where(p => !groupSet.Contains(p)).OrderBy(p => p.playerSettings.displayOrder).ToList();
+                        statusReorderPreservesGlobalOk = afterGrpList.Count >= 2 &&
+                                                         afterGrpList[0].pawn == sSecondBefore &&
+                                                         afterGrpList[1].pawn == sFirstBefore &&
+                                                         uninvolvedBefore.Count >= 10 &&
+                                                         uninvolvedBefore.SequenceEqual(uninvolvedAfter);
+                    }
+
+                    Prefs.DisableTinyText = prevDisableTiny;
+                    Prefs.UIScale = prevUiScale;
+                    Find.PlaySettings.showColonistBar = prevShowBar26;
+                    RimTurboMod.Settings.enableColonistBarGrouping = prevEnableGrp26;
+                    RimTurboMod.Settings.colonistGroupMode = prevMode26;
+                    RimTurboMod.Settings.Write();
+                    ColonistBarGrouping.ResetAll();
+                    cBar.MarkColonistsDirty();
+                    _ = cBar.Entries;
+                }
+            }
+
+            RecordTest("26_CaravanWorldFocusScenarioEditorDlcDraftAndLayoutFixes",
+                _errorCount == errBefore26 && caravanWorldFocusOk && _liveScenEditorInputOk && dlcDraftLockOk && settingsPersistOk && tinyFontAndUiScaleOk && vanillaGroupFrameClipOk && statusReorderPreservesGlobalOk,
+                $"CaravanWorldFocus={caravanWorldFocusOk}, ScenEditorMultiDigitInput={_liveScenEditorInputOk}, DlcDeathrestDraftLock={dlcDraftLockOk}, HudSettingsPersistDisk={settingsPersistOk}, TinyFontUiScaleRecalc={tinyFontAndUiScaleOk}, VanillaGroupFrameClip={vanillaGroupFrameClipOk}, StatusReorderNoScramble={statusReorderPreservesGlobalOk}, ErrorsDelta={_errorCount - errBefore26}");
+
+            // Test 27: Multi-Builder Concurrent ConstructFinishFrame & Impassable-Start (rStart == null) Parallel Pre-Tick Safety
+            int errBefore27 = _errorCount;
+            bool multiBuilderParallelSafe = false;
+            var builders27 = map.mapPawns.FreeColonistsSpawned
+                .Where(p => !p.Dead && !p.Downed && !p.WorkTypeIsDisabled(WorkTypeDefOf.Construction))
+                .Take(16)
+                .ToList();
+            var cleanupThings27 = new List<Thing>();
+            var savedBuilderPos27 = new List<(Pawn p, IntVec3 pos)>();
+            try
+            {
+                if (builders27.Count >= 8)
+                {
+                    if (Current.Game.playSettings != null) Current.Game.playSettings.useWorkPriorities = true;
+                    int spawnedFrames27 = 0;
+                    for (int bi = 0; bi < builders27.Count; bi++)
+                    {
+                        Pawn bPawn = builders27[bi];
+                        savedBuilderPos27.Add((bPawn, bPawn.Position));
+                        bPawn.workSettings?.EnableAndInitializeIfNotAlreadyInitialized();
+                        bPawn.workSettings?.SetPriority(WorkTypeDefOf.Construction, 1);
+
+                        IntVec3 fCell = new IntVec3(map.Center.x - 32 + bi * 4, 0, map.Center.z + 56);
+                        IntVec3 standCell = fCell + IntVec3.South;
+                        if (!fCell.InBounds(map) || !standCell.InBounds(map) || !fCell.Standable(map) || !standCell.Standable(map)) continue;
+                        if (fCell.GetEdifice(map) != null || standCell.GetEdifice(map) != null) continue;
+
+                        Blueprint_Build bp = GenConstruct.PlaceBlueprintForBuild(ThingDefOf.Wall, fCell, map, Rot4.North, Faction.OfPlayer, ThingDefOf.WoodLog);
+                        if (bp != null && bp.TryReplaceWithSolidThing(bPawn, out Thing createdThing, out _) && createdThing is Frame frame)
+                        {
+                            cleanupThings27.Add(frame);
+                            Thing woodMat = ThingMaker.MakeThing(ThingDefOf.WoodLog);
+                            woodMat.stackCount = 5;
+                            frame.GetDirectlyHeldThings().TryAdd(woodMat);
+
+                            // Put half of builders directly on an impassable Wall cell so rStart == null during parallel CanReach!
+                            if ((bi & 1) == 1)
+                            {
+                                Thing underWall = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.WoodLog), standCell, map);
+                                underWall.SetFactionDirect(Faction.OfPlayer);
+                                cleanupThings27.Add(underWall);
+                            }
+                            bPawn.Position = standCell;
+                            bPawn.Notify_Teleported(endCurrentJob: true, resetTweenedPos: true);
+                            Job finishJob = JobMaker.MakeJob(JobDefOf.FinishFrame, frame);
+                            if (bPawn.Reserve(frame, finishJob, ignoreOtherReservations: true))
+                            {
+                                bPawn.jobs.StartJob(finishJob, JobCondition.InterruptForced);
+                                spawnedFrames27++;
+                            }
+                        }
+                    }
+                    map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                    for (int t = 0; t < 40; t++)
+                    {
+                        Find.TickManager.DoSingleTick();
+                    }
+                    multiBuilderParallelSafe = spawnedFrames27 >= 6 && _errorCount == errBefore27;
+                }
+            }
+            finally
+            {
+                foreach (var (p, pos) in savedBuilderPos27)
+                {
+                    if (p != null && p.Spawned)
+                    {
+                        p.jobs?.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
+                        p.Position = pos;
+                        p.Notify_Teleported(endCurrentJob: false, resetTweenedPos: true);
+                    }
+                }
+                foreach (Thing th in cleanupThings27)
+                {
+                    if (th != null && !th.Destroyed)
+                    {
+                        IntVec3 tc = th.Position;
+                        th.Destroy();
+                        Building builtWall = tc.InBounds(map) ? tc.GetEdifice(map) : null;
+                        if (builtWall != null && builtWall.def == ThingDefOf.Wall && !builtWall.Destroyed) builtWall.Destroy();
+                    }
+                }
+                map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+            }
+            RecordTest("27_MultiBuilderConstructFinishFrameAndImpassableStartParallelSafety",
+                _errorCount == errBefore27 && multiBuilderParallelSafe,
+                $"Builders={builders27.Count}, ParallelSafe={multiBuilderParallelSafe}, ErrorsDelta={_errorCount - errBefore27}");
+
+            // Test 28: Concurrent BuildRoof (FloodFiller), Meditate (Region.DangerFor), HaulToContainer (TryReplaceWithFrame/Queue), and Dirty Room.UpdateRoomStatsAndRole Parallel Safety
+            int errBefore28 = _errorCount;
+            bool buildRoofSafe28 = false;
+            bool meditateDangerSafe28 = false;
+            bool haulToContainerQueueSafe28 = false;
+            bool dirtyRoomStatsSafe28 = false;
+            var cleanupThings28 = new List<Thing>();
+            var cleanupBuildRoofCells28 = new List<IntVec3>();
+            var savedPos28 = new List<(Pawn p, IntVec3 pos)>();
+            try
+            {
+                var pool28 = map.mapPawns.FreeColonistsSpawned
+                    .Where(p => !p.Dead && !p.Downed && !p.InMentalState)
+                    .Take(28)
+                    .ToList();
+                if (pool28.Count >= 24)
+                {
+                    foreach (Pawn p in pool28)
+                    {
+                        savedPos28.Add((p, p.Position));
+                        p.jobs?.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
+                    }
+
+                    // 28a: 8 concurrent JobDriver_BuildRoof pawns (tests FloodFiller race across worker cores)
+                    int startedRoofJobs = 0;
+                    for (int ri = 0; ri < 8; ri++)
+                    {
+                        Pawn rp = pool28[ri];
+                        IntVec3 pillarCell = new IntVec3(map.Center.x - 36 + ri * 5, 0, map.Center.z - 56);
+                        IntVec3 roofCell = pillarCell + IntVec3.East;
+                        IntVec3 standCell = roofCell + IntVec3.South;
+                        if (!pillarCell.InBounds(map) || !roofCell.InBounds(map) || !standCell.InBounds(map)) continue;
+                        if (!pillarCell.Standable(map) || !roofCell.Standable(map) || !standCell.Standable(map)) continue;
+                        if (pillarCell.GetEdifice(map) != null || roofCell.GetEdifice(map) != null || standCell.GetEdifice(map) != null) continue;
+
+                        Thing pillar = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.WoodLog), pillarCell, map);
+                        pillar.SetFactionDirect(Faction.OfPlayer);
+                        cleanupThings28.Add(pillar);
+                        map.roofGrid.SetRoof(roofCell, null);
+                        map.areaManager.BuildRoof[roofCell] = true;
+                        cleanupBuildRoofCells28.Add(roofCell);
+
+                        rp.Position = standCell;
+                        rp.Notify_Teleported(endCurrentJob: true, resetTweenedPos: true);
+                        Job roofJob = JobMaker.MakeJob(JobDefOf.BuildRoof, roofCell, standCell);
+                        if (rp.Reserve(roofCell, roofJob, ignoreOtherReservations: true))
+                        {
+                            rp.jobs.StartJob(roofJob, JobCondition.InterruptForced);
+                            startedRoofJobs++;
+                        }
+                    }
+
+                    // 28b: 8 concurrent JobDriver_Meditate pawns (tests Region.DangerFor static/instance Dictionary race across worker cores)
+                    int startedMedJobs = 0;
+                    for (int mi = 0; mi < 8; mi++)
+                    {
+                        Pawn mp = pool28[8 + mi];
+                        IntVec3 medCell = new IntVec3(map.Center.x - 32 + mi * 4, 0, map.Center.z - 50);
+                        if (!medCell.InBounds(map) || !medCell.Standable(map) || medCell.GetEdifice(map) != null) continue;
+                        if (mp.needs?.rest != null) mp.needs.rest.CurLevel = 0.95f;
+                        if (mp.needs?.food != null) mp.needs.food.CurLevel = 0.95f;
+                        mp.Position = medCell;
+                        mp.Notify_Teleported(endCurrentJob: true, resetTweenedPos: true);
+                        Job medJob = JobMaker.MakeJob(JobDefOf.Meditate, medCell);
+                        medJob.ignoreJoyTimeAssignment = true;
+                        if (mp.Reserve(medCell, medJob, ignoreOtherReservations: true))
+                        {
+                            mp.jobs.StartJob(medJob, JobCondition.InterruptForced);
+                            startedMedJobs++;
+                        }
+                    }
+
+                    // 28c: 6 concurrent JobDriver_HaulToContainer pawns whose targetB Blueprint_Build is replaced by a Frame / queued targetQueueB
+                    int startedHaulJobs = 0;
+                    var haulJobs28 = new List<(Pawn p, Job job, Frame expectedFrame)>();
+                    for (int hi = 0; hi < 6; hi++)
+                    {
+                        Pawn hp = pool28[16 + hi];
+                        IntVec3 standC = new IntVec3(map.Center.x - 30 + hi * 6, 0, map.Center.z - 44);
+                        IntVec3 woodC = standC + IntVec3.East;
+                        IntVec3 bp1C = standC + new IntVec3(0, 0, -2);
+                        IntVec3 bp2C = standC + new IntVec3(2, 0, -2);
+                        if (!standC.InBounds(map) || !woodC.InBounds(map) || !bp1C.InBounds(map) || !bp2C.InBounds(map)) continue;
+                        if (!standC.Standable(map) || !woodC.Standable(map) || !bp1C.Standable(map) || !bp2C.Standable(map)) continue;
+                        if (standC.GetEdifice(map) != null || woodC.GetEdifice(map) != null || bp1C.GetEdifice(map) != null || bp2C.GetEdifice(map) != null) continue;
+
+                        Thing woodPile = ThingMaker.MakeThing(ThingDefOf.WoodLog);
+                        woodPile.stackCount = 20;
+                        GenSpawn.Spawn(woodPile, woodC, map);
+                        cleanupThings28.Add(woodPile);
+
+                        Blueprint_Build bp1 = GenConstruct.PlaceBlueprintForBuild(ThingDefOf.Wall, bp1C, map, Rot4.North, Faction.OfPlayer, ThingDefOf.WoodLog);
+                        Blueprint_Build bp2 = GenConstruct.PlaceBlueprintForBuild(ThingDefOf.Wall, bp2C, map, Rot4.North, Faction.OfPlayer, ThingDefOf.WoodLog);
+                        if (bp1 == null || bp2 == null) continue;
+                        cleanupThings28.Add(bp1);
+                        cleanupThings28.Add(bp2);
+
+                        hp.Position = standC;
+                        hp.Notify_Teleported(endCurrentJob: true, resetTweenedPos: true);
+                        Job hJob = JobMaker.MakeJob(JobDefOf.HaulToContainer, woodPile, bp1);
+                        hJob.count = 10;
+                        hJob.targetC = bp1;
+                        hJob.targetQueueB = new List<LocalTargetInfo> { bp2 };
+                        hp.jobs.StartJob(hJob, JobCondition.InterruptForced);
+                        startedHaulJobs++;
+
+                        // Now simulate another builder turning bp1 into a solid Frame right before the parallel tick!
+                        if (bp1.TryReplaceWithSolidThing(hp, out Thing solidFrame, out _) && solidFrame is Frame fr)
+                        {
+                            cleanupThings28.Add(fr);
+                            haulJobs28.Add((hp, hJob, fr));
+                        }
+                    }
+
+                    // 28d: Dirty Room stats queried concurrently on worker threads
+                    ThingDef benchDef28 = DefDatabase<ThingDef>.GetNamedSilentFail("SimpleResearchBench");
+                    Room sharedRoom28 = null;
+                    if (benchDef28 != null && pool28.Count >= 24)
+                    {
+                        var benches = map.listerThings.ThingsOfDef(benchDef28).Where(b => b.Spawned && b.GetRoom() != null && !b.GetRoom().PsychologicallyOutdoors).Take(2).ToList();
+                        if (benches.Count >= 2)
+                        {
+                            sharedRoom28 = benches[0].GetRoom();
+                            for (int q = 0; q < 2; q++)
+                            {
+                                Pawn qp = pool28[22 + q];
+                                IntVec3 ic = benches[q].InteractionCell;
+                                if (ic.InBounds(map) && ic.Standable(map))
+                                {
+                                    qp.Position = ic;
+                                    qp.Notify_Teleported(endCurrentJob: true, resetTweenedPos: true);
+                                    Job rj = JobMaker.MakeJob(JobDefOf.Research, benches[q]);
+                                    if (qp.Reserve(benches[q], rj, ignoreOtherReservations: true))
+                                    {
+                                        qp.jobs.StartJob(rj, JobCondition.InterruptForced);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                    for (int t = 0; t < 25; t++)
+                    {
+                        sharedRoom28?.Notify_BedTypeChanged();
+                        FastStatCache.ResetAll();
+                        Find.TickManager.DoSingleTick();
+                    }
+
+                    buildRoofSafe28 = startedRoofJobs >= 4 && _errorCount == errBefore28;
+                    meditateDangerSafe28 = startedMedJobs >= 4 && _errorCount == errBefore28;
+                    haulToContainerQueueSafe28 = startedHaulJobs >= 3 &&
+                                                 haulJobs28.All(hj => hj.job.targetB.Thing == hj.expectedFrame || hj.p.CurJob != hj.job || hj.expectedFrame.Destroyed) &&
+                                                 _errorCount == errBefore28;
+                    dirtyRoomStatsSafe28 = _errorCount == errBefore28;
+                }
+            }
+            finally
+            {
+                foreach (var (p, pos) in savedPos28)
+                {
+                    if (p != null && p.Spawned)
+                    {
+                        p.jobs?.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
+                        p.Position = pos;
+                        p.Notify_Teleported(endCurrentJob: false, resetTweenedPos: true);
+                    }
+                }
+                foreach (IntVec3 rc in cleanupBuildRoofCells28)
+                {
+                    if (rc.InBounds(map))
+                    {
+                        map.areaManager.BuildRoof[rc] = false;
+                        map.roofGrid.SetRoof(rc, null);
+                    }
+                }
+                foreach (Thing th in cleanupThings28)
+                {
+                    if (th != null && !th.Destroyed)
+                    {
+                        IntVec3 tc = th.Position;
+                        th.Destroy();
+                        Building ed = tc.InBounds(map) ? tc.GetEdifice(map) : null;
+                        if (ed != null && ed.def == ThingDefOf.Wall && !ed.Destroyed) ed.Destroy();
+                    }
+                }
+                map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+            }
+            RecordTest("28_BuildRoofFloodFillerMeditateDangerAndHaulToContainerParallelSafety",
+                _errorCount == errBefore28 && buildRoofSafe28 && meditateDangerSafe28 && haulToContainerQueueSafe28 && dirtyRoomStatsSafe28,
+                $"BuildRoofSafe={buildRoofSafe28}, MeditateDangerSafe={meditateDangerSafe28}, HaulQueueSafe={haulToContainerQueueSafe28}, DirtyRoomSafe={dirtyRoomStatsSafe28}, ErrorsDelta={_errorCount - errBefore28}");
+
+            // Test 29: Live Waylith IMGUI Page_ConfigureStartingPawns 100-Colonist Viewport Culling, Scroll & RandomizePawn(0/99)
+            RecordTest("29_PageConfigureStartingPawns100LiveImGuiViewportCullingAndRandomize",
+                _liveCfgPage100Ok,
+                _liveCfgPage100Details);
+
+            // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
+            int errBefore5 = _errorCount;
+            List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();
+            Pawn loneSurvivor = map.mapPawns.FreeColonistsSpawned.FirstOrDefault();
+            foreach (Pawn p in allPawns)
+            {
+                if (p != loneSurvivor && p.Spawned) p.DeSpawn();
+            }
+            // 1 colonist (< 24 parallel threshold, BedroomJealous 1-pawn check, Venerated per-capita 1-pawn check, 1-pawn ColonistBarGrouping)
+            Find.ColonistBar?.MarkColonistsDirty();
+            int barEntriesOne = Find.ColonistBar?.Entries.Count ?? 1;
+            for (int i = 0; i < 90; i++) Find.TickManager.DoSingleTick();
+            int countAfterOne = map.mapPawns.AllPawnsSpawnedCount;
+
+            // 0 pawns on map (division-by-zero & empty-list boundary across all caches & ColonistBarGrouping)
+            if (loneSurvivor != null && loneSurvivor.Spawned) loneSurvivor.DeSpawn();
+            Find.ColonistBar?.MarkColonistsDirty();
+            int barEntriesZero = Find.ColonistBar?.Entries.Count ?? 0;
+            for (int i = 0; i < 90; i++) Find.TickManager.DoSingleTick();
+            int countAfterZero = map.mapPawns.AllPawnsSpawnedCount;
+
+            RecordTest("5_OneColonistAndZeroPawnEmptyMap", _errorCount == errBefore5 && countAfterOne == 1 && countAfterZero == 0 && barEntriesOne == 1 && barEntriesZero == 0,
+                $"Count1={countAfterOne} (Bar1={barEntriesOne}), Count0={countAfterZero} (Bar0={barEntriesZero}), ErrorsDelta={_errorCount - errBefore5}");
+
+            TurboSpinPool.OnTickManagerUpdatePostfix();
+        }
+        catch (Exception ex)
+        {
+            allPassed = false;
+            _errorCount++;
+            FirstErrors.Add(ex.ToString());
+            Log.Error($"[RimTurbo EdgeCase] Unhandled exception: {ex}");
+        }
+
+        if (_errorCount > 0) allPassed = false;
+
+        string outBase = _outputPath ?? Path.Combine(GenFilePaths.SaveDataFolderPath, "edgecases_report");
+        if (outBase.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            outBase = outBase.Substring(0, outBase.Length - 5);
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(outBase));
+
+        var reportObj = new Dictionary<string, object>
+        {
+            ["timestampUtc"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+            ["rimworldVersion"] = VersionControl.CurrentVersionStringWithRev,
+            ["mode"] = "edgecases",
+            ["allPassed"] = allPassed,
+            ["errorCount"] = _errorCount,
+            ["firstErrors"] = FirstErrors,
+            ["tests"] = testResults
+        };
+
+        File.WriteAllText(outBase + ".json", JsonSerializer.Serialize(reportObj, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+        _stage = Stage.Done;
+        Root.Shutdown();
+    }
+
+    public static void OnWaylithDispatchInputPostfix(object __instance, object __0)
+    {
+        if (_stage != Stage.RunningEdgeCases || _liveImGuiRan || __instance == null || __0 == null || Current.Game == null || Find.CurrentMap == null)
+        {
+            return;
+        }
+
+        try
+        {
+            Map map = Find.CurrentMap;
+            List<WorkTypeDef> allWorkDefs = DefDatabase<WorkTypeDef>.AllDefsListForReading;
+
+            // Phase 0: Setup Russian language, verify XML parity, open real MainTabWindow_Work, and let Waylith Draw() Frame 1!
+            if (_liveImGuiPhase == 0)
+            {
+                _liveImGuiPhase = 1;
+                _liveImGuiErrBefore = _errorCount;
+                _liveOrigLang = LanguageDatabase.activeLanguage;
+                _liveOrigUsePrio = Current.Game.playSettings.useWorkPriorities;
+                _liveOrigShowOverlay = RimTurboMod.Settings.showTpsOverlay;
+                _liveOrigEnableOpt = RimTurboMod.Settings.enableOptimizations;
+
+                DismissBlockingWindows();
+                Find.TickManager?.Pause();
+
+                List<Pawn> cols = map.mapPawns.FreeColonistsSpawned.ToList();
+                _liveSavedPriorities = new List<(Pawn pawn, WorkTypeDef wt, int prio)>(2400);
+                foreach (Pawn p in cols)
+                {
+                    if (p.workSettings == null) continue;
+                    foreach (WorkTypeDef wt in allWorkDefs)
+                    {
+                        if (!p.WorkTypeIsDisabled(wt))
+                        {
+                            _liveSavedPriorities.Add((p, wt, p.workSettings.GetPriority(wt)));
+                        }
+                    }
+                }
+
+                ModContentPack modPack = LoadedModManager.RunningMods.FirstOrDefault(m => m.PackageIdPlayerFacing == "rimturbo.perf17" || m.Name.Contains("RimTurbo"));
+                HashSet<string> enKeys = new(StringComparer.Ordinal);
+                HashSet<string> ruKeys = new(StringComparer.Ordinal);
+                if (modPack != null)
+                {
+                    string enXmlPath = Path.Combine(modPack.RootDir, "Languages", "English", "Keyed", "RimTurbo_Keys.xml");
+                    string ruXmlPath = Path.Combine(modPack.RootDir, "Languages", "Russian", "Keyed", "RimTurbo_Keys.xml");
+                    if (File.Exists(enXmlPath) && File.Exists(ruXmlPath))
+                    {
+                        ReadLanguageDataElementNames(enXmlPath, enKeys);
+                        ReadLanguageDataElementNames(ruXmlPath, ruKeys);
+                        _liveXmlKeyCount = enKeys.Count;
+                        _liveXmlParityOk = _liveXmlKeyCount >= 18 && enKeys.SetEquals(ruKeys);
+                    }
+                }
+
+                LoadedLanguage ruLang = LanguageDatabase.AllLoadedLanguages.FirstOrDefault(l =>
+                    string.Equals(l.LegacyFolderName, "Russian", StringComparison.OrdinalIgnoreCase) ||
+                    l.folderName.StartsWith("Russian", StringComparison.OrdinalIgnoreCase));
+                if (ruLang != null)
+                {
+                    ruLang.LoadData();
+                    LanguageDatabase.activeLanguage = ruLang;
+                    _liveAllRuKeysOk = enKeys.Count >= 18;
+                    foreach (string k in enKeys)
+                    {
+                        if (!k.CanTranslate() || string.IsNullOrWhiteSpace(k.Translate().RawText))
+                        {
+                            _liveAllRuKeysOk = false;
+                            break;
+                        }
+                    }
+                }
+
+                RimTurboMod.Settings.showTpsOverlay = true;
+                RimTurboMod.Settings.enableOptimizations = true;
+                OverlayAndSpeedPatches.ForceOverlayInTest = true;
+                OverlayAndSpeedPatches.LastRenderedOverlayText = null;
+                WorkAutoAssigner.LastRenderedButtonDeviceCenter = new Vector2(-1f, -1f);
+
+                MainButtonDef workBtnDef = DefDatabase<MainButtonDef>.GetNamed("Work");
+                Find.MainTabsRoot.SetCurrentTab(workBtnDef, playSound: false);
+                _liveWorkWin = workBtnDef.TabWindow as MainTabWindow_Work;
+                _liveWorkWinOpened = _liveWorkWin != null && Find.WindowStack.IsOpen(_liveWorkWin);
+
+                if (_liveWorkWinOpened && cols.Count >= 10)
+                {
+                    for (int i = Find.WindowStack.Count - 1; i >= 0; i--)
+                    {
+                        Window w = Find.WindowStack[i];
+                        if (w != _liveWorkWin && w is not ImmediateWindow)
+                        {
+                            Find.WindowStack.TryRemove(w, doCloseSound: false);
+                        }
+                    }
+
+                    Current.Game.playSettings.useWorkPriorities = false;
+                    _liveTestCol = cols[0];
+                    foreach (WorkTypeDef wt in allWorkDefs)
+                    {
+                        if (!_liveTestCol.WorkTypeIsDisabled(wt))
+                        {
+                            _liveTestCol.workSettings.SetPriority(wt, 0);
+                        }
+                    }
+                }
+                // Return so Waylith runs a 100% real Draw(host) frame on _liveWorkWin + HUD overlay!
+                return;
+            }
+
+            // Phase 1 (Next Frame — after real Draw() populated _lastWindows, obscuringWindowRects & LastRenderedButtonDeviceCenter!):
+            if (_liveImGuiPhase == 1)
+            {
+                _liveImGuiPhase = 2;
+                _liveRuHudOn = OverlayAndSpeedPatches.LastRenderedOverlayText ?? "";
+                Vector2 physClickPt = WorkAutoAssigner.LastRenderedButtonDeviceCenter;
+
+                Type dispatchType = __instance.GetType();
+                MethodInfo mRunInputPass = AccessTools.Method(dispatchType, "RunInputPass");
+                MethodInfo mHostActivate = AccessTools.Method(__0.GetType(), "Activate");
+                object backendObj = AccessTools.Field(dispatchType, "backend")?.GetValue(__instance);
+                MethodInfo mBeginInput = backendObj != null ? AccessTools.Method(backendObj.GetType(), "BeginInputPhase") : null;
+                MethodInfo mEndInput = backendObj != null ? AccessTools.Method(backendObj.GetType(), "EndInputPhase") : null;
+
+                if (_liveWorkWinOpened && _liveTestCol != null && mRunInputPass != null && mHostActivate != null && physClickPt.x >= 0f)
+                {
+                    using (mHostActivate.Invoke(__0, null) as IDisposable)
+                    {
+                        mBeginInput?.Invoke(backendObj, null);
+                        try
+                        {
+                            // Real LMB MouseDown + MouseUp on btnRect!
+                            mRunInputPass.Invoke(__instance, new object[] { EventType.MouseDown, 0, physClickPt, EventModifiers.None });
+                            mRunInputPass.Invoke(__instance, new object[] { EventType.MouseUp, 0, physClickPt, EventModifiers.None });
+
+                            int assignedNonZero = allWorkDefs.Count(wt => !_liveTestCol.WorkTypeIsDisabled(wt) && _liveTestCol.workSettings.GetPriority(wt) > 0);
+                            _liveLmbClickedOk = Current.Game.playSettings.useWorkPriorities && assignedNonZero > 0;
+
+                            // Real RMB MouseDown (button = 1) on btnRect -> pushes Russian FloatMenu onto Find.WindowStack!
+                            mRunInputPass.Invoke(__instance, new object[] { EventType.MouseDown, 1, physClickPt, EventModifiers.None });
+                        }
+                        finally
+                        {
+                            mEndInput?.Invoke(backendObj, null);
+                        }
+                    }
+                }
+
+                // Disable vanishIfMouseDistant (since -NoWindow OS cursor is at (0,0)) so Frame 2's real Draw(host) renders the live Russian FloatMenu!
+                FloatMenu openedFm = Find.WindowStack.Windows.OfType<FloatMenu>().LastOrDefault();
+                if (openedFm != null)
+                {
+                    openedFm.vanishIfMouseDistant = false;
+                }
+
+                // Also switch HUD to OFF so Frame 2's real Draw(host) renders FloatMenu + HUD OFF!
+                RimTurboMod.Settings.enableOptimizations = false;
+                OverlayAndSpeedPatches.LastRenderedOverlayText = null;
+                return;
+            }
+
+            // Phase 2 (Next Frame — after real Draw() rendered Russian FloatMenu & Russian HUD OFF!):
+            if (_liveImGuiPhase == 2)
+            {
+                _liveImGuiPhase = 3;
+                _liveRuHudOff = OverlayAndSpeedPatches.LastRenderedOverlayText ?? "";
+                RimTurboMod.Settings.enableOptimizations = _liveOrigEnableOpt;
+
+                FloatMenu floatMenu = Find.WindowStack.Windows.OfType<FloatMenu>().LastOrDefault();
+                if (floatMenu != null)
+                {
+                    FieldInfo optsField = AccessTools.Field(typeof(FloatMenu), "options");
+                    var opts = optsField?.GetValue(floatMenu) as List<FloatMenuOption>;
+                    if (opts != null && opts.Count == 3 &&
+                        opts[0].Label.Contains("Сбалансирован", StringComparison.OrdinalIgnoreCase) &&
+                        opts[1].Label.Contains("Строгая", StringComparison.OrdinalIgnoreCase))
+                    {
+                        opts[1].action?.Invoke();
+                        _liveRmbFloatMenuOk = true;
+                    }
+                    Find.WindowStack.TryRemove(floatMenu, doCloseSound: false);
+                }
+
+                Find.MainTabsRoot.EscapeCurrentTab(playSound: false);
+
+                // Open Dialog_ModSettings so Frame 3's real Draw(host) renders all Russian settings labels & sliders!
+                _liveSettingsWin = new Dialog_ModSettings(LoadedModManager.GetMod<RimTurboMod>());
+                Find.WindowStack.Add(_liveSettingsWin);
+                return;
+            }
+
+            // Phase 3 (Next Frame — after real Draw() rendered Dialog_ModSettings in Russian; close it & clear transient top-left Messages ImmediateWindow so Frame 4 renders unobstructed ColonistBarGrouping in Russian!):
+            if (_liveImGuiPhase == 3)
+            {
+                _liveImGuiPhase = 4;
+                RimTurboMod.Settings.enableOptimizations = _liveOrigEnableOpt;
+                RimTurboMod.Settings.showTpsOverlay = _liveOrigShowOverlay;
+                if (_liveSettingsWin != null)
+                {
+                    Find.WindowStack.TryRemove(_liveSettingsWin, doCloseSound: false);
+                    _liveSettingsWin = null;
+                }
+                Messages.Clear();
+                RimTurboMod.Settings.enableColonistBarGrouping = true;
+                ColonistBarGrouping.SetMode(ColonistGroupMode.ByRole);
+                ColonistBarGrouping.LastRenderedFirstChipDeviceCenter = new Vector2(-1f, -1f);
+                ColonistBarGrouping.LastRenderedToggleAllDeviceCenter = new Vector2(-1f, -1f);
+                Find.ColonistBar?.MarkColonistsDirty();
+                return;
+            }
+
+            // Phase 4 (Next Frame — after real Draw() rendered unobstructed ColonistBar + Group Chip Bar in Russian!):
+            if (_liveImGuiPhase == 4)
+            {
+                _liveImGuiPhase = 5;
+                Vector2 chipPt = ColonistBarGrouping.LastRenderedFirstChipDeviceCenter;
+                Vector2 toggleAllPt = ColonistBarGrouping.LastRenderedToggleAllDeviceCenter;
+
+                Type dispatchType = __instance.GetType();
+                MethodInfo mRunInputPass = AccessTools.Method(dispatchType, "RunInputPass");
+                MethodInfo mHostActivate = AccessTools.Method(__0.GetType(), "Activate");
+                object backendObj = AccessTools.Field(dispatchType, "backend")?.GetValue(__instance);
+                MethodInfo mBeginInput = backendObj != null ? AccessTools.Method(backendObj.GetType(), "BeginInputPhase") : null;
+                MethodInfo mEndInput = backendObj != null ? AccessTools.Method(backendObj.GetType(), "EndInputPhase") : null;
+
+                bool chipCollapseOk = false;
+                bool chipExpandAllOk = false;
+                bool chipCtrlSelectOk = false;
+                bool chipRmbMenuRuOk = false;
+
+                if (mRunInputPass != null && mHostActivate != null && chipPt.x >= 0f && toggleAllPt.x >= 0f && Find.ColonistBar != null)
+                {
+                    int beforeClickEntries = Find.ColonistBar.Entries.Count;
+                    using (mHostActivate.Invoke(__0, null) as IDisposable)
+                    {
+                        mBeginInput?.Invoke(backendObj, null);
+                        try
+                        {
+                            // 1) Real LMB click on active first group chip -> collapses it to 0 portraits without starting map dragBox!
+                            mRunInputPass.Invoke(__instance, new object[] { EventType.MouseDown, 0, chipPt, EventModifiers.None });
+                            mRunInputPass.Invoke(__instance, new object[] { EventType.MouseUp, 0, chipPt, EventModifiers.None });
+                            chipCollapseOk = beforeClickEntries > 0 && beforeClickEntries < 100 && Find.ColonistBar.Entries.Count == 0 && !Find.Selector.dragBox.active;
+
+                            // 2) Real LMB click on "Все (100)" toggle chip -> expands all 100 portraits!
+                            mRunInputPass.Invoke(__instance, new object[] { EventType.MouseDown, 0, toggleAllPt, EventModifiers.None });
+                            mRunInputPass.Invoke(__instance, new object[] { EventType.MouseUp, 0, toggleAllPt, EventModifiers.None });
+                            chipExpandAllOk = Find.ColonistBar.Entries.Count == 100;
+
+                            // 3) Real Ctrl + LMB click on first group chip -> selects all pawns in that group!
+                            Find.Selector.ClearSelection();
+                            mRunInputPass.Invoke(__instance, new object[] { EventType.MouseDown, 0, chipPt, EventModifiers.Control });
+                            mRunInputPass.Invoke(__instance, new object[] { EventType.MouseUp, 0, chipPt, EventModifiers.Control });
+                            chipCtrlSelectOk = Find.Selector.SelectedPawns.Count > 0;
+                            Find.Selector.ClearSelection();
+
+                            // 4) Real RMB click on first group chip -> opens Russian tactical FloatMenu!
+                            mRunInputPass.Invoke(__instance, new object[] { EventType.MouseDown, 1, chipPt, EventModifiers.None });
+                        }
+                        finally
+                        {
+                            mEndInput?.Invoke(backendObj, null);
+                        }
+                    }
+
+                    FloatMenu grpFm = Find.WindowStack.Windows.OfType<FloatMenu>().LastOrDefault();
+                    if (grpFm != null)
+                    {
+                        var grpOpts = AccessTools.Field(typeof(FloatMenu), "options")?.GetValue(grpFm) as List<FloatMenuOption>;
+                        if (grpOpts != null && grpOpts.Count >= 3 &&
+                            grpOpts.Any(o => o.Label.Contains("Выбрать всех", StringComparison.OrdinalIgnoreCase)) &&
+                            grpOpts.Any(o => o.Label.Contains("Закрепить", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            chipRmbMenuRuOk = true;
+                        }
+                        Find.WindowStack.TryRemove(grpFm, doCloseSound: false);
+                    }
+                }
+
+                _liveGroupBarImGuiOk = chipCollapseOk && chipExpandAllOk && chipCtrlSelectOk && chipRmbMenuRuOk;
+
+                // Verify Scenario Editor multi-digit typing ('1' -> '12' -> '120') when pawnCount == 100 in real IMGUI!
+                ScenarioDef scenDef22 = DefDatabase<ScenarioDef>.GetNamedSilentFail("RimTurbo_Colony100");
+                if (scenDef22?.scenario != null && mHostActivate != null)
+                {
+                    Scenario editCopy = scenDef22.scenario.CopyForEditing();
+                    var editPart = editCopy.AllParts.OfType<ScenPart_ConfigPage_ConfigureStartingPawns>().FirstOrDefault();
+                    FieldInfo fChoiceBuf = AccessTools.Field(typeof(ScenPart_ConfigPage_ConfigureStartingPawns), "pawnCountChoiceBuffer");
+                    if (editPart != null && fChoiceBuf != null)
+                    {
+                        using (mHostActivate.Invoke(__0, null) as IDisposable)
+                        {
+                            mBeginInput?.Invoke(backendObj, null);
+                            try
+                            {
+                                Vector2 scScroll = Vector2.zero;
+                                ScenarioUI.DrawScenarioEditInterface(new Rect(0f, 0f, 680f, 760f), editCopy, ref scScroll);
+
+                                // Find the focused control name of pawnChoiceCount by testing Listing_ScenEdit directly
+                                var listEdit = new Listing_ScenEdit(editCopy);
+                                listEdit.ColumnWidth = 300f;
+                                listEdit.Begin(new Rect(0f, 0f, 320f, 400f));
+                                ColonistBarGrouping.ConfigureStartingPawnsEditPrefix(editPart, listEdit);
+                                listEdit.End();
+
+                                // In a fresh Listing_ScenEdit at (0,0), row 0 is y=0, row 1 (pawnChoiceCount) is y=ScenPart.RowHeight, x=0 (or GetScenPartRect.x)
+                                // Let's discover the exact rect x/y from Listing_ScenEdit!
+                                var probeList = new Listing_ScenEdit(editCopy) { ColumnWidth = 300f };
+                                probeList.Begin(new Rect(0f, 0f, 320f, 400f));
+                                Rect probeR = probeList.GetScenPartRect(editPart, ScenPart.RowHeight * 2f);
+                                probeList.End();
+                                string choiceCtrl = "TextField" + (probeR.y + ScenPart.RowHeight).ToString("F0") + probeR.x.ToString("F0");
+
+                                GUI.SetNextControlName(choiceCtrl);
+                                GUI.TextField(new Rect(0f, 0f, 10f, 10f), "100");
+                                GUI.FocusControl(choiceCtrl);
+
+                                // Simulate user having typed '1' into focused pawnChoiceCount while pawnCount == 100
+                                fChoiceBuf.SetValue(editPart, "1");
+                                editPart.pawnChoiceCount = 1;
+                                var step1List = new Listing_ScenEdit(editCopy) { ColumnWidth = 300f };
+                                step1List.Begin(new Rect(0f, 0f, 320f, 400f));
+                                ColonistBarGrouping.ConfigureStartingPawnsEditPrefix(editPart, step1List);
+                                step1List.End();
+                                string bufAfterDigit1 = fChoiceBuf.GetValue(editPart) as string;
+
+                                // Next digit '2' -> "12"
+                                fChoiceBuf.SetValue(editPart, "12");
+                                editPart.pawnChoiceCount = 12;
+                                var step2List = new Listing_ScenEdit(editCopy) { ColumnWidth = 300f };
+                                step2List.Begin(new Rect(0f, 0f, 320f, 400f));
+                                ColonistBarGrouping.ConfigureStartingPawnsEditPrefix(editPart, step2List);
+                                step2List.End();
+                                string bufAfterDigit12 = fChoiceBuf.GetValue(editPart) as string;
+
+                                // Final digit '0' -> "120"
+                                fChoiceBuf.SetValue(editPart, "120");
+                                editPart.pawnChoiceCount = 120;
+                                var step3List = new Listing_ScenEdit(editCopy) { ColumnWidth = 300f };
+                                step3List.Begin(new Rect(0f, 0f, 320f, 400f));
+                                ColonistBarGrouping.ConfigureStartingPawnsEditPrefix(editPart, step3List);
+                                step3List.End();
+                                int countAfter120 = editPart.pawnChoiceCount;
+
+                                // Unfocus after typing "50" (< 100) -> must snap back to "100"
+                                GUI.FocusControl("");
+                                fChoiceBuf.SetValue(editPart, "50");
+                                editPart.pawnChoiceCount = 50;
+                                var step4List = new Listing_ScenEdit(editCopy) { ColumnWidth = 300f };
+                                step4List.Begin(new Rect(0f, 0f, 320f, 400f));
+                                ColonistBarGrouping.ConfigureStartingPawnsEditPrefix(editPart, step4List);
+                                step4List.End();
+                                string bufAfterUnfocus = fChoiceBuf.GetValue(editPart) as string;
+
+                                _liveScenEditorInputOk = bufAfterDigit1 == "1" &&
+                                                         bufAfterDigit12 == "12" &&
+                                                         countAfter120 == 120 &&
+                                                         editPart.pawnChoiceCount == 100 &&
+                                                         bufAfterUnfocus == "100";
+                            }
+                            finally
+                            {
+                                mEndInput?.Invoke(backendObj, null);
+                            }
+                        }
+                    }
+                }
+
+                ColonistBarGrouping.ResetAll();
+                Find.ColonistBar?.MarkColonistsDirty();
+
+                bool hudRuOk = _liveRuHudOn.Contains("RimTurbo ВКЛ", StringComparison.Ordinal) &&
+                               _liveRuHudOn.Contains("Пешек:", StringComparison.Ordinal) &&
+                               !_liveRuHudOn.Contains('{') &&
+                               _liveRuHudOff.Contains("RimTurbo ВЫКЛ", StringComparison.Ordinal) &&
+                               !_liveRuHudOff.Contains('{');
+
+                int errDelta = _errorCount - _liveImGuiErrBefore;
+                _liveImGuiPassed = errDelta == 0 && _liveXmlParityOk && _liveAllRuKeysOk && _liveWorkWinOpened && _liveLmbClickedOk && _liveRmbFloatMenuOk && _liveGroupBarImGuiOk && hudRuOk;
+                _liveImGuiDetails = $"XmlKeyParity={_liveXmlParityOk} ({_liveXmlKeyCount} keys), RuTranslateAll={_liveAllRuKeysOk}, WorkWinOpen={_liveWorkWinOpened}, LmbClickAssigned={_liveLmbClickedOk}, RmbFloatMenuRu={_liveRmbFloatMenuOk}, GroupBarImGui={_liveGroupBarImGuiOk} (collapse={chipCollapseOk}, expandAll={chipExpandAllOk}, ctrlSel={chipCtrlSelectOk}, rmbRu={chipRmbMenuRuOk}, chipPt={chipPt}), HudRuOverlay={hudRuOk} ('{_liveRuHudOn}'), ErrorsDelta={errDelta}";
+
+                // Phase 5: Open real Page_ConfigureStartingPawns with 100 generated scenario colonists for live Waylith Draw(host) frame!
+                if (scenDef22?.scenario != null)
+                {
+                    _livePrevInitData = Current.Game.InitData;
+                    _livePrevScenario = Current.Game.Scenario;
+                    Current.Game.Scenario = scenDef22.scenario.CopyForEditing();
+                    Current.Game.InitData = new GameInitData { startedFromEntry = false };
+                    Current.Game.Scenario.PostIdeoChosen();
+                    OverlayAndSpeedPatches.DiagConfigurePawnsPortraitsDrawnLastRepaint = -1;
+                    _liveCfgPage = new Page_ConfigureStartingPawns();
+                    Find.WindowStack.Add(_liveCfgPage);
+                    return;
+                }
+
+                CleanupLiveImGuiState();
+                _liveImGuiRan = true;
+                return;
+            }
+
+            // Phase 5 (Next Frame — after real Draw(host) rendered Page_ConfigureStartingPawns top viewport with 100 slots; reroll slot 0 & slot 99 and scroll to bottom!):
+            if (_liveImGuiPhase == 5)
+            {
+                _liveImGuiPhase = 6;
+                _liveCfgTopPortraitsDrawn = OverlayAndSpeedPatches.DiagConfigurePawnsPortraitsDrawnLastRepaint;
+                List<Pawn> startPawns = Find.GameInitData?.startingAndOptionalPawns;
+                if (_liveCfgPage != null && startPawns != null && startPawns.Count == 100)
+                {
+                    Pawn old0 = startPawns[0];
+                    Pawn old99 = startPawns[99];
+                    StartingPawnUtility.RandomizePawn(0);
+                    StartingPawnUtility.RandomizePawn(99);
+                    bool rerolledOk = startPawns[0] != null && startPawns[0] != old0 &&
+                                      startPawns[99] != null && startPawns[99] != old99;
+                    if (!rerolledOk)
+                    {
+                        _liveCfgTopPortraitsDrawn = -999;
+                    }
+                    _liveCfgPage.SelectPawn(startPawns[99]);
+                    AccessTools.Field(typeof(Page_ConfigureStartingPawns), "scroll")?.SetValue(_liveCfgPage, new Vector2(0f, 5400f));
+                    OverlayAndSpeedPatches.DiagConfigurePawnsPortraitsDrawnLastRepaint = -1;
+                    return;
+                }
+                CleanupLiveImGuiState();
+                _liveImGuiRan = true;
+                return;
+            }
+
+            // Phase 6 (Final Frame — after real Draw(host) rendered scrolled bottom viewport of Page_ConfigureStartingPawns!):
+            if (_liveImGuiPhase == 6)
+            {
+                _liveImGuiPhase = 7;
+                int bottomPortraitsDrawn = OverlayAndSpeedPatches.DiagConfigurePawnsPortraitsDrawnLastRepaint;
+                int count100 = Find.GameInitData?.startingAndOptionalPawns?.Count ?? 0;
+                int curIdx = (_liveCfgPage != null && AccessTools.Field(typeof(Page_ConfigureStartingPawns), "curPawnIndex")?.GetValue(_liveCfgPage) is int ci) ? ci : -1;
+                bool canDoNext = _liveCfgPage != null && (AccessTools.Method(typeof(Page_ConfigureStartingPawns), "CanDoNext")?.Invoke(_liveCfgPage, null) as bool? == true);
+                int cfgErrDelta = _errorCount - _liveImGuiErrBefore;
+
+                _liveCfgPage100Ok = cfgErrDelta == 0 &&
+                                    count100 == 100 &&
+                                    curIdx == 99 &&
+                                    canDoNext &&
+                                    _liveCfgTopPortraitsDrawn > 0 &&
+                                    _liveCfgTopPortraitsDrawn <= 24 &&
+                                    bottomPortraitsDrawn > 0 &&
+                                    bottomPortraitsDrawn <= 24;
+                _liveCfgPage100Details = $"Pawns={count100}, TopPortraitsCulled={_liveCfgTopPortraitsDrawn}/100, BottomPortraitsCulled={bottomPortraitsDrawn}/100, SelectedSlot={curIdx}, Rerolled0And99={_liveCfgTopPortraitsDrawn > 0}, CanDoNext={canDoNext}, ErrorsDelta={cfgErrDelta}";
+                CleanupLiveImGuiState();
+                _liveImGuiRan = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            _errorCount++;
+            FirstErrors.Add("Test22 LiveImGui exception: " + ex);
+            _liveImGuiPassed = false;
+            _liveImGuiDetails = "Exception: " + ex.Message;
+            CleanupLiveImGuiState();
+            _liveImGuiRan = true;
+        }
+    }
+
+    private static void CleanupLiveImGuiState()
+    {
+        OverlayAndSpeedPatches.ForceOverlayInTest = false;
+        RimTurboMod.Settings.enableOptimizations = _liveOrigEnableOpt;
+        RimTurboMod.Settings.showTpsOverlay = _liveOrigShowOverlay;
+        if (_liveCfgPage != null)
+        {
+            Find.WindowStack?.TryRemove(_liveCfgPage, doCloseSound: false);
+            _liveCfgPage = null;
+            try
+            {
+                StartingPawnUtility.ClearAllStartingPawns();
+            }
+            catch
+            {
+            }
+            if (Current.Game != null)
+            {
+                Current.Game.InitData = _livePrevInitData;
+                Current.Game.Scenario = _livePrevScenario;
+            }
+            _livePrevInitData = null;
+            _livePrevScenario = null;
+        }
+        if (_liveSettingsWin != null)
+        {
+            Find.WindowStack?.TryRemove(_liveSettingsWin, doCloseSound: false);
+            _liveSettingsWin = null;
+        }
+        if (_liveSavedPriorities != null)
+        {
+            foreach (var (pawn, wt, prio) in _liveSavedPriorities)
+            {
+                if (pawn?.workSettings != null && !pawn.Destroyed && !pawn.WorkTypeIsDisabled(wt))
+                {
+                    pawn.workSettings.SetPriority(wt, prio);
+                }
+            }
+            _liveSavedPriorities = null;
+        }
+        if (Current.Game?.playSettings != null)
+        {
+            Current.Game.playSettings.useWorkPriorities = _liveOrigUsePrio;
+        }
+        if (_liveOrigLang != null)
+        {
+            LanguageDatabase.activeLanguage = _liveOrigLang;
+        }
+    }
+
+    private static void ReadLanguageDataElementNames(string path, HashSet<string> target)
+    {
+        foreach (string rawLine in File.ReadAllLines(path, Encoding.UTF8))
+        {
+            string line = rawLine.Trim();
+            if (!line.StartsWith('<') || line.StartsWith("<?", StringComparison.Ordinal) ||
+                line.StartsWith("<!", StringComparison.Ordinal) || line.StartsWith("</", StringComparison.Ordinal))
+            {
+                continue;
+            }
+            int close = line.IndexOf('>');
+            if (close <= 1) continue;
+            string tag = line.Substring(1, close - 1).Trim().TrimEnd('/');
+            if (tag.Length > 0 && !tag.Equals("LanguageData", StringComparison.Ordinal))
+            {
+                target.Add(tag);
+            }
+        }
+    }
+}

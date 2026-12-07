@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <!-- Work Tab Auto-Assign -->
+  <RimTurbo_AutoAssignBtn>Auto-Assign</RimTurbo_AutoAssignBtn>
+  <RimTurbo_AutoAssignTip>Automatically calculate and assign optimal 1–4 work priorities for all colonists.\n\n• Evaluates skill vectors, passions, body capacities (Manipulation/Sight/Moving), and weapon readiness.\n• Uses Ricardian comparative advantage + 2-opt swap balancing so top specialists always get [1] in every work type without overloading generalists.\n• Assigns [2] backups, [3] passion training, dedicated logistics ([1] Hauling/Cleaning for non-specialists), and disables [0] unrelated skilled trades to prevent botched work and speed up JobGiver scanning.\n\nLeft-click: Apply Balanced Optimization\nRight-click: Choose preset mode</RimTurbo_AutoAssignTip>
+  <RimTurbo_AutoAssignPreset_Balanced>Balanced Optimization (Recommended)</RimTurbo_AutoAssignPreset_Balanced>
+  <RimTurbo_AutoAssignPreset_StrictTps>Strict Specialization (Max TPS for 50–100+ pawns)</RimTurbo_AutoAssignPreset_StrictTps>
+  <RimTurbo_AutoAssignPreset_Passion>Passion &amp; Skill Growth</RimTurbo_AutoAssignPreset_Passion>
+  <RimTurbo_AutoAssignDone>RimTurbo: Assigned optimal priorities for {0} colonists ({1} work types covered with [1], avg {2} active works/pawn).</RimTurbo_AutoAssignDone>
+  <RimTurbo_AutoAssignNoPawns>RimTurbo: No capable colonists found to assign work priorities.</RimTurbo_AutoAssignNoPawns>
+
+  <!-- Colonist Bar Portrait Grouping -->
+  <RimTurbo_CB_ModeBtn>[{0}]</RimTurbo_CB_ModeBtn>
+  <RimTurbo_CB_ModeTip>Colonist Bar Portrait Grouping ({0})\n\nClick to switch grouping mode (Roles, Combat Squads, Status &amp; Mood, Fixed Squads, or Vanilla) and configure alert auto-expand.</RimTurbo_CB_ModeTip>
+  <RimTurbo_CB_Mode_Role>Roles</RimTurbo_CB_Mode_Role>
+  <RimTurbo_CB_Mode_Combat>Combat</RimTurbo_CB_Mode_Combat>
+  <RimTurbo_CB_Mode_Status>Status</RimTurbo_CB_Mode_Status>
+  <RimTurbo_CB_Mode_Squads>Squads</RimTurbo_CB_Mode_Squads>
+  <RimTurbo_CB_Mode_Vanilla>Groups: Off</RimTurbo_CB_Mode_Vanilla>
+  <RimTurbo_CB_Menu_ModeRole>Group by Role / Work Specialization</RimTurbo_CB_Menu_ModeRole>
+  <RimTurbo_CB_Menu_ModeCombat>Group by Combat / Weapon Type</RimTurbo_CB_Menu_ModeCombat>
+  <RimTurbo_CB_Menu_ModeStatus>Group by Status &amp; Mood</RimTurbo_CB_Menu_ModeStatus>
+  <RimTurbo_CB_Menu_ModeSquads>Group into Fixed Squads ({0})</RimTurbo_CB_Menu_ModeSquads>
+  <RimTurbo_CB_Menu_ModeVanilla>Ungrouped (Vanilla Colonist Bar)</RimTurbo_CB_Menu_ModeVanilla>
+  <RimTurbo_CB_Menu_SepAlerts>Separate "Alerts" Priority Group: {0}</RimTurbo_CB_Menu_SepAlerts>
+  <RimTurbo_CB_Menu_AutoAlerts>Auto-Expand Critical Alerts: {0}</RimTurbo_CB_Menu_AutoAlerts>
+  <RimTurbo_CB_StateOn>ON</RimTurbo_CB_StateOn>
+  <RimTurbo_CB_StateOff>OFF</RimTurbo_CB_StateOff>
+  <RimTurbo_CB_BtnExpandAll>All ({0})</RimTurbo_CB_BtnExpandAll>
+  <RimTurbo_CB_BtnCollapseAll>Hide</RimTurbo_CB_BtnCollapseAll>
+  <RimTurbo_CB_BtnExpandCollapseTip>Left-click: Toggle between showing all portraits and collapsing all unpinned portrait groups for a clear map view.</RimTurbo_CB_BtnExpandCollapseTip>
+  <RimTurbo_CB_Grp_Alerts>Alerts</RimTurbo_CB_Grp_Alerts>
+  <RimTurbo_CB_Grp_Drafted>Combat</RimTurbo_CB_Grp_Drafted>
+  <RimTurbo_CB_Grp_Medics>Medics</RimTurbo_CB_Grp_Medics>
+  <RimTurbo_CB_Grp_Builders>Builders</RimTurbo_CB_Grp_Builders>
+  <RimTurbo_CB_Grp_Farmers>Farming</RimTurbo_CB_Grp_Farmers>
+  <RimTurbo_CB_Grp_Crafters>Crafting</RimTurbo_CB_Grp_Crafters>
+  <RimTurbo_CB_Grp_Scholars>Research</RimTurbo_CB_Grp_Scholars>
+  <RimTurbo_CB_Grp_Logistics>Logistics</RimTurbo_CB_Grp_Logistics>
+  <RimTurbo_CB_Grp_Ranged>Ranged</RimTurbo_CB_Grp_Ranged>
+  <RimTurbo_CB_Grp_Melee>Melee</RimTurbo_CB_Grp_Melee>
+  <RimTurbo_CB_Grp_Unarmed>Unarmed</RimTurbo_CB_Grp_Unarmed>
+  <RimTurbo_CB_Grp_Pacifist>Non-Combat</RimTurbo_CB_Grp_Pacifist>
+  <RimTurbo_CB_Grp_Critical>Critical</RimTurbo_CB_Grp_Critical>
+  <RimTurbo_CB_Grp_BreakRisk>Break Risk</RimTurbo_CB_Grp_BreakRisk>
+  <RimTurbo_CB_Grp_Idle>Idle</RimTurbo_CB_Grp_Idle>
+  <RimTurbo_CB_Grp_Working>Working</RimTurbo_CB_Grp_Working>
+  <RimTurbo_CB_Grp_Resting>Sleeping</RimTurbo_CB_Grp_Resting>
+  <RimTurbo_CB_Grp_SquadFmt>Squad {0}</RimTurbo_CB_Grp_SquadFmt>
+  <RimTurbo_CB_Grp_MapFmt>Map: {0}</RimTurbo_CB_Grp_MapFmt>
+  <RimTurbo_CB_Grp_CaravanFmt>Caravan: {0}</RimTurbo_CB_Grp_CaravanFmt>
+  <RimTurbo_CB_ChipTip>{0} ({1} colonists)\n\n• Left-click: Show only this group (click again to collapse)\n• Shift + Left-click: Open/close alongside other groups\n• Ctrl + Left-click: Select all colonists in group\n• Right-click: Group tactical menu (Select, Draft, Pin)</RimTurbo_CB_ChipTip>
+  <RimTurbo_CB_Ctx_SelectAll>Select all in group ({0})</RimTurbo_CB_Ctx_SelectAll>
+  <RimTurbo_CB_Ctx_AddSelect>Add group to selection ({0})</RimTurbo_CB_Ctx_AddSelect>
+  <RimTurbo_CB_Ctx_SelectDraft>Select &amp; Draft all ({0})</RimTurbo_CB_Ctx_SelectDraft>
+  <RimTurbo_CB_Ctx_Undraft>Undraft all in group ({0})</RimTurbo_CB_Ctx_Undraft>
+  <RimTurbo_CB_Ctx_Pin>Pin group always expanded</RimTurbo_CB_Ctx_Pin>
+  <RimTurbo_CB_Ctx_Unpin>Unpin group</RimTurbo_CB_Ctx_Unpin>
+  <RimTurbo_CB_Ctx_JumpMap>Switch to map: {0}</RimTurbo_CB_Ctx_JumpMap>
+  <RimTurbo_CB_Ctx_SelectCaravan>Select caravan: {0}</RimTurbo_CB_Ctx_SelectCaravan>
+
+  <!-- 100-Colonist Scenario -->
+  <RimTurbo_Scen100_StartDialog>Your hundred-strong colonial expedition has arrived safely at the landing site with 600 packaged survival meals and foundational camp materials.\n\nTip: Use the group tabs at the top of the screen to switch cleanly between colonist roles or combat squads without crowding your view, and click "Auto-Assign" in the Work tab to distribute optimal 1–4 priorities across all 100 colonists in one click.</RimTurbo_Scen100_StartDialog>
+
+  <!-- Mod Settings -->
+  <RimTurbo_Settings_Master>Enable RimTurbo 1.7 Master Switch</RimTurbo_Settings_Master>
+  <RimTurbo_Settings_MasterDesc>Master toggle for all RimTurbo simulation &amp; multi-core optimizations.</RimTurbo_Settings_MasterDesc>
+  <RimTurbo_Settings_Parallel>Multi-Core Parallel Pre-Tick &amp; Pawn Subsystem Batching</RimTurbo_Settings_Parallel>
+  <RimTurbo_Settings_ParallelDesc>Parallelizes thread-safe pawn &amp; map computations across CPU cores (e.g. 14600KF P-cores) with deterministic commit.</RimTurbo_Settings_ParallelDesc>
+  <RimTurbo_Settings_Stats>Dirty-Tracked / Same-Tick Stat Value Cache</RimTurbo_Settings_Stats>
+  <RimTurbo_Settings_StatsDesc>Eliminates redundant StatWorker recomputations within ticks and across unchanged pawn/thing states.</RimTurbo_Settings_StatsDesc>
+  <RimTurbo_Settings_Work>WorkGiver, Bill &amp; Sparse PathFinder Acceleration</RimTurbo_Settings_Work>
+  <RimTurbo_Settings_WorkDesc>Accelerates JobGiver_Work, WorkGiver_DoBill, PathFinder A*, growing, cleaning, and reachability pre-filtering.</RimTurbo_Settings_WorkDesc>
+  <RimTurbo_Settings_Haul>Spatial Haulables &amp; Stockpile Priority Index</RimTurbo_Settings_Haul>
+  <RimTurbo_Settings_HaulDesc>Replaces O(N*M) haulable and stockpile cell scans with indexed spatial &amp; priority lookups.</RimTurbo_Settings_HaulDesc>
+  <RimTurbo_Settings_Needs>Needs, Mood, Thoughts &amp; Social Fast-Paths</RimTurbo_Settings_Needs>
+  <RimTurbo_Settings_NeedsDesc>Optimizes ThoughtHandler, Precept thoughts, Pawn_InteractionsTracker, and CombinedDisabledWorkTags without changing behavior.</RimTurbo_Settings_NeedsDesc>
+  <RimTurbo_Settings_Room>Room Stats &amp; Glow / Environment Fast-Paths</RimTurbo_Settings_Room>
+  <RimTurbo_Settings_RoomDesc>Caches clean room stats and accelerates SteadyEnvironmentEffects and cell beauty/style queries.</RimTurbo_Settings_RoomDesc>
+  <RimTurbo_Settings_Combat>Combat, Friendly-Fire Cone &amp; Target Search Acceleration</RimTurbo_Settings_Combat>
+  <RimTurbo_Settings_CombatDesc>Accelerates AttackTargetFinder, zero-alloc friendly-fire cone scoring, and line-of-sight target scanning during large raids.</RimTurbo_Settings_CombatDesc>
+  <RimTurbo_Settings_PortraitGroups>Enable Smart Colonist Bar Portrait Grouping</RimTurbo_Settings_PortraitGroups>
+  <RimTurbo_Settings_PortraitGroupsDesc>Groups colonist portraits into compact clickable category tabs (Roles, Combat, Status, Squads) so 100+ portraits stay large and don't block half the screen.</RimTurbo_Settings_PortraitGroupsDesc>
+  <RimTurbo_Settings_SepAlerts>Separate "Alerts" Priority Group on Colonist Bar</RimTurbo_Settings_SepAlerts>
+  <RimTurbo_Settings_SepAlertsDesc>Separates downed, bleeding, burning, or severe break-risk colonists into a dedicated Alerts priority group.</RimTurbo_Settings_SepAlertsDesc>
+  <RimTurbo_Settings_AutoAlerts>Auto-Expand Critical "Alerts" Group on Colonist Bar</RimTurbo_Settings_AutoAlerts>
+  <RimTurbo_Settings_AutoAlertsDesc>Automatically reveals downed, bleeding, burning, or mental-break colonists even when all other portrait groups are collapsed.</RimTurbo_Settings_AutoAlertsDesc>
+  <RimTurbo_Settings_GroupModeLabel>Portrait Grouping Mode: {0}</RimTurbo_Settings_GroupModeLabel>
+  <RimTurbo_Settings_SquadSize>Fixed Squad Size (Squads mode): {0} colonists</RimTurbo_Settings_SquadSize>
+  <RimTurbo_Settings_WorkTabBtn>Show "Auto-Assign" Button in Work Tab</RimTurbo_Settings_WorkTabBtn>
+  <RimTurbo_Settings_WorkTabBtnDesc>Adds a smart mathematical Auto-Assign button to the Work tab header to distribute [1]–[4] priorities across specialists.</RimTurbo_Settings_WorkTabBtnDesc>
+  <RimTurbo_Settings_Speed4>Uncapped Speed 4 (Ultrafast Boost)</RimTurbo_Settings_Speed4>
+  <RimTurbo_Settings_Speed4Desc>Removes the 900 TPS cap on Speed 4 so fast CPUs can push maximum TPS while maintaining smooth FPS.</RimTurbo_Settings_Speed4Desc>
+  <RimTurbo_Settings_Overlay>Show Live TPS &amp; ms/tick Overlay in Bottom-Right</RimTurbo_Settings_Overlay>
+  <RimTurbo_Settings_OverlayDesc>Displays live TPS, ms/tick, FPS, and active pawn count above the time speed controls.</RimTurbo_Settings_OverlayDesc>
+  <RimTurbo_Settings_ThreadsAuto>Simulation Threads: Auto ({0} P-core threads = Main + {1} workers)</RimTurbo_Settings_ThreadsAuto>
+  <RimTurbo_Settings_ThreadsOne>Simulation Threads: 1 (Main Thread Only)</RimTurbo_Settings_ThreadsOne>
+  <RimTurbo_Settings_ThreadsCustom>Simulation Threads: {0} (Main + {1} workers)</RimTurbo_Settings_ThreadsCustom>
+  <RimTurbo_Overlay_On>RimTurbo ON</RimTurbo_Overlay_On>
+  <RimTurbo_Overlay_Off>RimTurbo OFF</RimTurbo_Overlay_Off>
+  <RimTurbo_Overlay_Format>{0} | TPS: {1} ({2}ms) | FPS: {3} | Pawns: {4}</RimTurbo_Overlay_Format>
+</LanguageData>

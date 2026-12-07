@@ -1,0 +1,610 @@
+using System;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading;
+using HarmonyLib;
+using Verse;
+
+namespace RimTurbo.Core;
+
+public static class TurboSpinPool
+{
+    public static readonly int MaxSupportedWorkers = Math.Clamp(Environment.ProcessorCount - 1, 1, 16);
+    public static int AutoWorkerCount { get; private set; } = Math.Clamp(Environment.ProcessorCount >= 16 ? 3 : (Environment.ProcessorCount >= 8 ? 2 : 1), 1, 4);
+
+    [StructLayout(LayoutKind.Sequential, Size = 64)]
+    private struct PaddedCounter
+    {
+        public int Value;
+    }
+
+    private sealed class WorkBatch
+    {
+        public Action<int> Action;
+        public Action<int, int> SlottedAction;
+        public int TotalItems;
+        public int BatchSize;
+        public int ActiveWorkerLimit;
+        public PaddedCounter NextIndex;
+        public PaddedCounter RemainingItems;
+    }
+
+    private const int BatchRingMask = 63;
+    private static readonly WorkBatch[] BatchRing = CreateBatchRing();
+    private static WorkBatch _currentBatch;
+
+    private static Thread[] _workers;
+    private static readonly object InitLock = new();
+    private static readonly object ParkLock = new();
+    private static volatile bool _preWakeActive;
+    private static volatile bool _inFrameTickBurst;
+    private static long _lastJobTimestamp;
+    // Stay hot across back-to-back ticks inside a single TickManagerUpdate frame burst (<2.5ms apart), but park within 65us as soon as the frame's tick burst ends!
+    private static readonly long BurstSpinTicks = Math.Max(1L, Stopwatch.Frequency * 2500L / 1_000_000L);
+    private static readonly long IdleGraceSpinTicks = Math.Max(1L, Stopwatch.Frequency * 65L / 1_000_000L);
+    private static int _parkedCount;
+    private static int _jobGeneration;
+
+    private static WorkBatch[] CreateBatchRing()
+    {
+        var ring = new WorkBatch[BatchRingMask + 1];
+        for (int i = 0; i < ring.Length; i++) ring[i] = new WorkBatch();
+        return ring;
+    }
+
+    private static ulong _pCoreAffinityMask;
+    private static ulong _pCorePrimaryMask;
+    private static int _pCoreLogicalCount;
+    private static bool _mainThreadConfigured;
+    private static bool _timerPeriodSet;
+
+    internal static volatile bool RecordProfileTimings;
+    internal static long ProfileStopwatchTicks;
+    internal static long ProfileCalls;
+
+    public static int WorkerCount => GetDesiredWorkerCount();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PowerThrottlingState
+    {
+        public uint Version;
+        public uint ControlMask;
+        public uint StateMask;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GroupAffinity
+    {
+        public UIntPtr Mask;
+        public ushort Group;
+        public ushort Reserved0;
+        public ushort Reserved1;
+        public ushort Reserved2;
+    }
+
+    private const int ProcessPowerThrottling = 4;
+    private const int ThreadPowerThrottling = 0;
+    private const uint PowerThrottlingExecutionSpeed = 0x1;
+    private const int RelationProcessorCore = 0;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint GetPriorityClass(IntPtr hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetPriorityClass(IntPtr hProcess, uint dwPriorityClass);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetCurrentThread();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetProcessInformation(IntPtr hProcess, int infoClass, ref PowerThrottlingState info, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetThreadInformation(IntPtr hThread, int infoClass, ref PowerThrottlingState info, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern UIntPtr SetThreadAffinityMask(IntPtr hThread, UIntPtr dwThreadAffinityMask);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetLogicalProcessorInformationEx(int relationshipType, IntPtr buffer, ref uint returnedLength);
+
+    private static unsafe void DetectHybridPCores()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try
+        {
+            uint len = 0;
+            GetLogicalProcessorInformationEx(RelationProcessorCore, IntPtr.Zero, ref len);
+            if (len == 0 || len > 65536) return;
+
+            IntPtr buf = Marshal.AllocHGlobal((int)len);
+            try
+            {
+                if (!GetLogicalProcessorInformationEx(RelationProcessorCore, buf, ref len)) return;
+
+                byte maxEfficiency = 0;
+                byte minEfficiency = 255;
+                uint offset = 0;
+                byte* basePtr = (byte*)buf;
+
+                while (offset + 8 <= len)
+                {
+                    int rel = *(int*)(basePtr + offset);
+                    uint size = *(uint*)(basePtr + offset + 4);
+                    if (size < 8 || offset + size > len) break;
+                    if (rel == RelationProcessorCore && size >= 32)
+                    {
+                        byte eff = *(basePtr + offset + 9);
+                        if (eff > maxEfficiency) maxEfficiency = eff;
+                        if (eff < minEfficiency) minEfficiency = eff;
+                    }
+                    offset += size;
+                }
+
+                // Hybrid architecture detected (e.g. Intel 12th/13th/14th Gen 14600KF: 6 P-cores / 12 threads + 8 E-cores)
+                if (maxEfficiency > minEfficiency)
+                {
+                    ulong pMask = 0UL;
+                    int pCoresPhysical = 0;
+                    int pLogical = 0;
+                    offset = 0;
+                    while (offset + 8 <= len)
+                    {
+                        int rel = *(int*)(basePtr + offset);
+                        uint size = *(uint*)(basePtr + offset + 4);
+                        if (size < 8 || offset + size > len) break;
+                        if (rel == RelationProcessorCore && size >= 32 + sizeof(GroupAffinity))
+                        {
+                            byte eff = *(basePtr + offset + 9);
+                            ushort groupCount = *(ushort*)(basePtr + offset + 30);
+                            if (eff == maxEfficiency && groupCount >= 1)
+                            {
+                                GroupAffinity ga = *(GroupAffinity*)(basePtr + offset + 32);
+                                if (ga.Group == 0)
+                                {
+                                    ulong m = ga.Mask.ToUInt64();
+                                    pMask |= m;
+                                    pCoresPhysical++;
+                                    pLogical += System.Numerics.BitOperations.PopCount(m);
+                                }
+                            }
+                        }
+                        offset += size;
+                    }
+
+                    if (pMask != 0UL && pCoresPhysical >= 2)
+                    {
+                        _pCoreAffinityMask = pMask;
+                        _pCorePrimaryMask = pMask;
+                        _pCoreLogicalCount = pLogical;
+                        // 3 workers + 1 Main Thread across 6 physical P-cores (leaving 2 physical P-cores + 8 E-cores free for background jobs/OS)
+                        AutoWorkerCount = Math.Clamp(pCoresPhysical >= 6 ? 3 : Math.Max(1, pCoresPhysical - 1), 1, 4);
+                    }
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buf);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static void TryPromoteProcessHighQoS()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try
+        {
+            IntPtr hProc = GetCurrentProcess();
+            if (RimTurboMod.OptimizationsActive)
+            {
+                if (GetPriorityClass(hProc) == 0x20u)
+                {
+                    SetPriorityClass(hProc, 0x8000u);
+                }
+                if (!_timerPeriodSet)
+                {
+                    _timerPeriodSet = true;
+                    timeBeginPeriod(1u);
+                }
+            }
+            PowerThrottlingState state = new PowerThrottlingState
+            {
+                Version = 1,
+                ControlMask = PowerThrottlingExecutionSpeed,
+                StateMask = 0
+            };
+            uint sz = (uint)Marshal.SizeOf<PowerThrottlingState>();
+            SetProcessInformation(hProc, ProcessPowerThrottling, ref state, sz);
+        }
+        catch
+        {
+        }
+    }
+
+    private static void TryConfigureSimThread(bool pinToPCores, ThreadPriority targetPriority)
+    {
+        try
+        {
+            if (RimTurboMod.OptimizationsActive && Thread.CurrentThread.Priority < targetPriority)
+            {
+                Thread.CurrentThread.Priority = targetPriority;
+            }
+        }
+        catch
+        {
+        }
+
+        if (!OperatingSystem.IsWindows()) return;
+        try
+        {
+            IntPtr hThread = GetCurrentThread();
+            PowerThrottlingState state = new PowerThrottlingState
+            {
+                Version = 1,
+                ControlMask = PowerThrottlingExecutionSpeed,
+                StateMask = 0
+            };
+            uint sz = (uint)Marshal.SizeOf<PowerThrottlingState>();
+            SetThreadInformation(hThread, ThreadPowerThrottling, ref state, sz);
+
+            ulong mask = _pCorePrimaryMask != 0UL ? _pCorePrimaryMask : _pCoreAffinityMask;
+            if (pinToPCores && mask != 0UL)
+            {
+                SetThreadAffinityMask(hThread, (UIntPtr)mask);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int GetDesiredWorkerCount()
+    {
+        int configured = RimTurboMod.Settings?.maxWorkerThreads ?? 0;
+        if (configured <= 0) return AutoWorkerCount;
+        if (configured == 1) return 0; // maxWorkerThreads == 1 means single-threaded (Main Thread only)
+        return Math.Clamp(configured - 1, 1, MaxSupportedWorkers);
+    }
+
+    public static void Install(Harmony harmony)
+    {
+        DetectHybridPCores();
+        TryPromoteProcessHighQoS();
+        EnsureWorkersStarted(GetDesiredWorkerCount());
+
+        Log.Message($"[RimTurbo 1.7] TurboSpinPool ready: AutoWorkers={AutoWorkerCount} (+ Main Thread), PCoreLogical={_pCoreLogicalCount}, PCoreMask=0x{_pCoreAffinityMask:X}");
+
+        harmony.Patch(
+            AccessTools.Method(typeof(TickManager), nameof(TickManager.TickManagerUpdate)),
+            prefix: new HarmonyMethod(typeof(TurboSpinPool), nameof(OnTickManagerUpdatePrefix)) { priority = Priority.First },
+            postfix: new HarmonyMethod(typeof(TurboSpinPool), nameof(OnTickManagerUpdatePostfix)) { priority = Priority.Last });
+    }
+
+    public static void OnTickManagerUpdatePrefix(TickManager __instance)
+    {
+        if (!_mainThreadConfigured && RimTurboMod.Settings.enableOptimizations)
+        {
+            _mainThreadConfigured = true;
+            TryConfigureSimThread(pinToPCores: true, targetPriority: ThreadPriority.AboveNormal);
+        }
+        if (RimTurboMod.Settings.enableOptimizations && RimTurboMod.Settings.enableParallelTicking && __instance != null && !__instance.Paused)
+        {
+            EnsureWorkersStarted(GetDesiredWorkerCount());
+            _inFrameTickBurst = true;
+        }
+    }
+
+    public static void OnTickManagerUpdatePostfix()
+    {
+        _inFrameTickBurst = false;
+        _preWakeActive = false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void PreWakeWorkers()
+    {
+        if (GetDesiredWorkerCount() <= 0) return;
+        _preWakeActive = true;
+        Volatile.Write(ref _lastJobTimestamp, Stopwatch.GetTimestamp());
+        if (Volatile.Read(ref _parkedCount) > 0)
+        {
+            lock (ParkLock)
+            {
+                Monitor.PulseAll(ParkLock);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void EndPreWake()
+    {
+        _preWakeActive = false;
+    }
+
+    private static void EnsureWorkersStarted(int neededWorkers)
+    {
+        if (neededWorkers <= 0) return;
+        Thread[] current = _workers;
+        if (current != null && current.Length >= neededWorkers) return;
+
+        lock (InitLock)
+        {
+            current = _workers;
+            int prevLen = current?.Length ?? 0;
+            if (prevLen >= neededWorkers) return;
+
+            int newLen = Math.Clamp(neededWorkers, AutoWorkerCount, MaxSupportedWorkers);
+            Thread[] arr = new Thread[newLen];
+            if (current != null)
+            {
+                Array.Copy(current, arr, prevLen);
+            }
+            for (int i = prevLen; i < newLen; i++)
+            {
+                int id = i;
+                Thread t = new Thread(() => WorkerLoop(id))
+                {
+                    Name = $"RimTurboWorker-{id}",
+                    IsBackground = true,
+                    Priority = RimTurboMod.OptimizationsActive ? ThreadPriority.AboveNormal : ThreadPriority.Normal
+                };
+                t.Start();
+                arr[i] = t;
+            }
+            _workers = arr;
+        }
+    }
+
+    public static void ParallelFor(int count, int batchSize, Action<int> body)
+    {
+        if (count <= 0) return;
+
+        int activeWorkers = GetDesiredWorkerCount();
+        if (activeWorkers <= 0 || count < 20)
+        {
+            for (int i = 0; i < count; i++) body(i);
+            return;
+        }
+
+        EnsureWorkersStarted(activeWorkers);
+        if (_workers == null)
+        {
+            for (int i = 0; i < count; i++) body(i);
+            return;
+        }
+
+        long nowTs = Stopwatch.GetTimestamp();
+        Volatile.Write(ref _lastJobTimestamp, nowTs);
+        long t0 = RecordProfileTimings ? nowTs : 0L;
+
+        int chunk = batchSize > 2 ? batchSize : Math.Clamp(count / ((activeWorkers + 1) * 8), 2, 6);
+
+        WorkBatch wb = BatchRing[(Volatile.Read(ref _jobGeneration) + 1) & BatchRingMask];
+        wb.Action = body;
+        wb.SlottedAction = null;
+        wb.TotalItems = count;
+        wb.BatchSize = chunk;
+        wb.ActiveWorkerLimit = activeWorkers;
+        wb.NextIndex.Value = 0;
+        Volatile.Write(ref wb.RemainingItems.Value, count);
+
+        Volatile.Write(ref _currentBatch, wb);
+        Interlocked.Increment(ref _jobGeneration);
+
+        if (Volatile.Read(ref _parkedCount) > 0)
+        {
+            lock (ParkLock)
+            {
+                Monitor.PulseAll(ParkLock);
+            }
+        }
+
+        try
+        {
+            DrainBatch(wb, 0);
+
+            int spins = 0;
+            while (Volatile.Read(ref wb.RemainingItems.Value) > 0)
+            {
+                if (++spins < 4096)
+                {
+                    Thread.SpinWait(16);
+                }
+                else
+                {
+                    Thread.Yield();
+                }
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _currentBatch, null);
+            wb.Action = null;
+            wb.SlottedAction = null;
+            _preWakeActive = false;
+            long endTs = Stopwatch.GetTimestamp();
+            Volatile.Write(ref _lastJobTimestamp, endTs);
+            if (t0 != 0L)
+            {
+                Interlocked.Add(ref ProfileStopwatchTicks, endTs - t0);
+                Interlocked.Increment(ref ProfileCalls);
+            }
+        }
+    }
+
+    public static void ParallelForHeavy(int count, Action<int, int> bodyWithThreadSlot)
+    {
+        if (count <= 0) return;
+
+        int activeWorkers = GetDesiredWorkerCount();
+        if (activeWorkers <= 0 || count < 2)
+        {
+            for (int i = 0; i < count; i++) bodyWithThreadSlot(i, 0);
+            return;
+        }
+
+        EnsureWorkersStarted(activeWorkers);
+        if (_workers == null)
+        {
+            for (int i = 0; i < count; i++) bodyWithThreadSlot(i, 0);
+            return;
+        }
+
+        int useWorkers = Math.Min(activeWorkers, count - 1);
+        long nowTs = Stopwatch.GetTimestamp();
+        Volatile.Write(ref _lastJobTimestamp, nowTs);
+        long t0 = RecordProfileTimings ? nowTs : 0L;
+
+        WorkBatch wb = BatchRing[(Volatile.Read(ref _jobGeneration) + 1) & BatchRingMask];
+        wb.Action = null;
+        wb.SlottedAction = bodyWithThreadSlot;
+        wb.TotalItems = count;
+        wb.BatchSize = 1;
+        wb.ActiveWorkerLimit = useWorkers;
+        wb.NextIndex.Value = 0;
+        Volatile.Write(ref wb.RemainingItems.Value, count);
+
+        Volatile.Write(ref _currentBatch, wb);
+        Interlocked.Increment(ref _jobGeneration);
+
+        if (Volatile.Read(ref _parkedCount) > 0)
+        {
+            lock (ParkLock)
+            {
+                Monitor.PulseAll(ParkLock);
+            }
+        }
+
+        try
+        {
+            DrainBatch(wb, 0);
+
+            int spins = 0;
+            while (Volatile.Read(ref wb.RemainingItems.Value) > 0)
+            {
+                if (++spins < 4096)
+                {
+                    Thread.SpinWait(16);
+                }
+                else
+                {
+                    Thread.Yield();
+                }
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _currentBatch, null);
+            wb.Action = null;
+            wb.SlottedAction = null;
+            _preWakeActive = false;
+            long endTs = Stopwatch.GetTimestamp();
+            Volatile.Write(ref _lastJobTimestamp, endTs);
+            if (t0 != 0L)
+            {
+                Interlocked.Add(ref ProfileStopwatchTicks, endTs - t0);
+                Interlocked.Increment(ref ProfileCalls);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void DrainBatch(WorkBatch wb, int threadSlot)
+    {
+        Action<int> body = wb.Action;
+        Action<int, int> slottedBody = wb.SlottedAction;
+        if (body == null && slottedBody == null) return;
+        int total = wb.TotalItems;
+        int chunk = wb.BatchSize;
+
+        while (true)
+        {
+            int start = Interlocked.Add(ref wb.NextIndex.Value, chunk) - chunk;
+            if (start >= total) break;
+            int end = start + chunk;
+            if (end > total) end = total;
+            int countThisChunk = end - start;
+
+            try
+            {
+                if (body != null)
+                {
+                    for (int idx = start; idx < end; idx++)
+                    {
+                        body(idx);
+                    }
+                }
+                else
+                {
+                    for (int idx = start; idx < end; idx++)
+                    {
+                        slottedBody(idx, threadSlot);
+                    }
+                }
+            }
+            finally
+            {
+                Interlocked.Add(ref wb.RemainingItems.Value, -countThisChunk);
+            }
+        }
+    }
+
+    private static void WorkerLoop(int workerId)
+    {
+        int maxPCoreWorkers = _pCoreLogicalCount > 2 ? (_pCoreLogicalCount - 2) : AutoWorkerCount;
+        TryConfigureSimThread(pinToPCores: workerId < maxPCoreWorkers, targetPriority: ThreadPriority.AboveNormal);
+        int seenGen = Volatile.Read(ref _jobGeneration);
+        int checkCounter = 0;
+
+        while (true)
+        {
+            int curGen = Volatile.Read(ref _jobGeneration);
+            if (curGen != seenGen)
+            {
+                seenGen = curGen;
+                checkCounter = 0;
+                WorkBatch wb = Volatile.Read(ref _currentBatch);
+                if (wb != null && workerId < wb.ActiveWorkerLimit && Volatile.Read(ref wb.RemainingItems.Value) > 0)
+                {
+                    DrainBatch(wb, workerId + 1);
+                }
+            }
+            else if (workerId < GetDesiredWorkerCount() &&
+                     (_preWakeActive || ((++checkCounter & 15) != 0 ||
+                      (Stopwatch.GetTimestamp() - Volatile.Read(ref _lastJobTimestamp)) < (_inFrameTickBurst ? BurstSpinTicks : IdleGraceSpinTicks))))
+            {
+                Thread.SpinWait(32);
+            }
+            else
+            {
+                checkCounter = 0;
+                lock (ParkLock)
+                {
+                    Interlocked.Increment(ref _parkedCount);
+                    try
+                    {
+                        if (Volatile.Read(ref _jobGeneration) == seenGen && !_preWakeActive)
+                        {
+                            Monitor.Wait(ParkLock);
+                        }
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _parkedCount);
+                    }
+                }
+            }
+        }
+    }
+}

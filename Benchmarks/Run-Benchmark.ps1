@@ -1,0 +1,137 @@
+param(
+    [ValidateSet("generate", "generate-multimap", "generate-scenario", "baseline", "profile", "optimized", "edgecases")]
+    [string]$Mode = "baseline",
+    [string]$Save = "Bench100_Colony",
+    [int]$Ticks = 2500,
+    [int]$Warmup = 150,
+    [switch]$Headless,
+    [switch]$ProfileOpt,
+    [string]$Speed = "",
+    [string]$AutoAssign = "",
+    [string]$WorldSeed = "",
+    [string]$TileFilter = "",
+    [string]$BarGroup = "",
+    [string]$Tag = ""
+)
+
+$ErrorActionPreference = "Stop"
+$rimworldRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
+$benchRoot = $PSScriptRoot
+$saveDataDir = Join-Path $benchRoot "SaveData"
+$configDir = Join-Path $saveDataDir "Config"
+$savesDir = Join-Path $saveDataDir "Saves"
+$resultsDir = Join-Path $benchRoot "Results"
+
+New-Item -ItemType Directory -Force -Path $configDir, $savesDir, $resultsDir | Out-Null
+Remove-Item -Path (Join-Path $configDir "Mod_*RimTurbo*.xml") -Force -ErrorAction SilentlyContinue
+
+# Write isolated ModsConfig.xml (Vanilla + All 5 DLCs + Harmony + RimTurbo)
+$modsConfigPath = Join-Path $configDir "ModsConfig.xml"
+@"
+<?xml version="1.0" encoding="utf-8"?>
+<ModsConfigData>
+  <version>1.7.5028 rev893</version>
+  <activeMods>
+    <li>brrainz.harmony</li>
+    <li>ludeon.rimworld</li>
+    <li>ludeon.rimworld.royalty</li>
+    <li>ludeon.rimworld.ideology</li>
+    <li>ludeon.rimworld.biotech</li>
+    <li>ludeon.rimworld.anomaly</li>
+    <li>ludeon.rimworld.odyssey</li>
+    <li>rimturbo.perf17</li>
+  </activeMods>
+  <knownExpansions>
+    <li>ludeon.rimworld.royalty</li>
+    <li>ludeon.rimworld.ideology</li>
+    <li>ludeon.rimworld.biotech</li>
+    <li>ludeon.rimworld.anomaly</li>
+    <li>ludeon.rimworld.odyssey</li>
+  </knownExpansions>
+</ModsConfigData>
+"@ | Set-Content -Path $modsConfigPath -Encoding UTF8
+
+# Write isolated silent Prefs.xml
+$prefsPath = Join-Path $configDir "Prefs.xml"
+@"
+<?xml version="1.0" encoding="utf-8"?>
+<PrefsData>
+  <volumeGame>0</volumeGame>
+  <volumeMusic>0</volumeMusic>
+  <volumeAmbient>0</volumeAmbient>
+  <runInBackground>True</runInBackground>
+  <adaptiveTrainingEnabled>False</adaptiveTrainingEnabled>
+  <pauseOnLoad>False</pauseOnLoad>
+  <devMode>False</devMode>
+</PrefsData>
+"@ | Set-Content -Path $prefsPath -Encoding UTF8
+
+$renderTag = if ($Headless) { "headless" } else { "fullloop" }
+$suffix = if ($Tag) { "_$Tag" } else { "" }
+$outBase = Join-Path $resultsDir "${Mode}_${Save}_${renderTag}${suffix}"
+
+$exePath = Join-Path $rimworldRoot "RimWorld.exe"
+$argList = @(
+    "`"-savedatafolder=$saveDataDir`"",
+    "-NoCrashDialog",
+    "-SuppressUnityStubs",
+    "-DisableLogStackTraces",
+    "-TargetFrameRate=0",
+    "`"-rimturbo-bench=$Mode`"",
+    "`"-rimturbo-save=$Save`"",
+    "`"-rimturbo-ticks=$Ticks`"",
+    "`"-rimturbo-warmup=$Warmup`"",
+    "`"-rimturbo-out=$outBase`""
+)
+
+if ($Headless) {
+    $argList += "-Headless"
+} else {
+    $argList += "-NoWindow"
+}
+
+if ($ProfileOpt) {
+    $argList += "-rimturbo-opt"
+}
+
+if ($Speed) {
+    $argList += "`"-rimturbo-speed=$Speed`""
+}
+
+if ($AutoAssign) {
+    $argList += "`"-rimturbo-autoassign=$AutoAssign`""
+}
+
+if ($WorldSeed) {
+    $argList += "`"-rimturbo-worldseed=$WorldSeed`""
+}
+
+if ($TileFilter) {
+    $argList += "`"-rimturbo-tilefilter=$TileFilter`""
+}
+
+if ($BarGroup) {
+    $argList += "`"-rimturbo-bargroup=$BarGroup`""
+}
+
+Write-Host "Launching RimWorld 1.7 [$Mode | $Save | $renderTag]..."
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$proc = Start-Process -FilePath $exePath -ArgumentList ($argList -join " ") -WorkingDirectory $rimworldRoot -PassThru
+try { $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
+if (-not $proc.WaitForExit(120000)) {
+    Write-Warning "RimWorld process $($proc.Id) exceeded 120s timeout; terminating and retrying once..."
+    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    $sw.Restart()
+    $proc = Start-Process -FilePath $exePath -ArgumentList ($argList -join " ") -WorkingDirectory $rimworldRoot -PassThru
+    try { $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
+    $proc.WaitForExit(120000) | Out-Null
+}
+$sw.Stop()
+Start-Sleep -Milliseconds 1200
+Write-Host "RimWorld exited with code $($proc.ExitCode) in $([math]::Round($sw.Elapsed.TotalSeconds, 1))s."
+
+$jsonFile = "$outBase.json"
+if (Test-Path $jsonFile) {
+    Get-Content $jsonFile
+}

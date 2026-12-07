@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+
+  <!-- EN: Expedition: 100 Colonists -->
+  <RimTurbo_Colony100.label>Экспедиция: 100 колонистов</RimTurbo_Colony100.label>
+  <!-- EN: A full hundred-strong colonial expedition arrives together on an untamed rimworld to establish a major settlement from day one. You command 100 colonists equipped with 600 packaged survival meals and foundational camp supplies — engineered for smooth large-scale high-TPS gameplay with RimTurbo 1.7. -->
+  <RimTurbo_Colony100.description>Полномасштабная колониальная экспедиция из ста человек высаживается на неизведанный окраинный мир, чтобы с первого дня заложить крупное поселение. Под вашим началом сразу 100 колонистов, 600 упакованных сухпайков и базовый запас материалов для развёртывания лагеря — сценарий специально рассчитан на комфортную игру большой колонией с высоким TPS в RimTurbo 1.7.</RimTurbo_Colony100.description>
+  <RimTurbo_Colony100.scenario.name>Экспедиция: 100 колонистов</RimTurbo_Colony100.scenario.name>
+  <RimTurbo_Colony100.scenario.summary>Старт сразу со 100 колонистами и 600 сухпайками — масштабная колония с первого дня для RimTurbo 1.7.</RimTurbo_Colony100.scenario.summary>
+  <RimTurbo_Colony100.scenario.description>Полномасштабная колониальная экспедиция из ста человек высаживается на неизведанный окраинный мир, чтобы с первого дня заложить крупное поселение. Под вашим началом сразу 100 колонистов, 600 упакованных сухпайков и базовый запас материалов для развёртывания лагеря — сценарий специально рассчитан на комфортную игру большой колонией с высоким TPS в RimTurbo 1.7.</RimTurbo_Colony100.scenario.description>
+
+</LanguageData>

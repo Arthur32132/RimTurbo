@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <!-- Work Tab Auto-Assign -->
+  <RimTurbo_AutoAssignBtn>Авто-назначение</RimTurbo_AutoAssignBtn>
+  <RimTurbo_AutoAssignTip>Автоматически рассчитать и расставить оптимальные числовые приоритеты работ (1–4) для всех колонистов.\n\n• Учитывает вектора навыков, огоньки страсти, физические показатели (Работа/Зрение/Движение) и наличие дальнобойного оружия у охотников.\n• Использует сравнительное преимущество Рикардо и парную 2-opt балансировку: лучшие специалисты гарантированно получают [1] в каждой доступной работе без перегрузки универсалов.\n• Выставляет [2] дублёрам, [3] ученикам со страстью, выделяет профильных носильщиков/уборщиков с [1] и отключает [0] чужие сложные ремёсла (защита от брака и ускорение поиска работ).\n\nЛКМ: Сбалансированное авто-назначение\nПКМ: Выбрать режим распределения</RimTurbo_AutoAssignTip>
+  <RimTurbo_AutoAssignPreset_Balanced>Сбалансированный (Рекомендуется)</RimTurbo_AutoAssignPreset_Balanced>
+  <RimTurbo_AutoAssignPreset_StrictTps>Строгая специализация (Макс. TPS для 50–100+ пешек)</RimTurbo_AutoAssignPreset_StrictTps>
+  <RimTurbo_AutoAssignPreset_Passion>Упор на огоньки и прокачку</RimTurbo_AutoAssignPreset_Passion>
+  <RimTurbo_AutoAssignDone>RimTurbo: Приоритеты расставлены для {0} колонистов (закрыто работ на [1]: {1}, в среднем {2} активных работ/пешку).</RimTurbo_AutoAssignDone>
+  <RimTurbo_AutoAssignNoPawns>RimTurbo: Нет доступных колонистов для назначения работ.</RimTurbo_AutoAssignNoPawns>
+
+  <!-- Colonist Bar Portrait Grouping -->
+  <RimTurbo_CB_ModeBtn>[{0}]</RimTurbo_CB_ModeBtn>
+  <RimTurbo_CB_ModeTip>Группировка портретов колонистов ({0})\n\nНажмите, чтобы переключить режим группировки (Роли, Бой, Статус, Отряды или Ваниль) и настроить авто-показ тревог.</RimTurbo_CB_ModeTip>
+  <RimTurbo_CB_Mode_Role>Роли</RimTurbo_CB_Mode_Role>
+  <RimTurbo_CB_Mode_Combat>Бой</RimTurbo_CB_Mode_Combat>
+  <RimTurbo_CB_Mode_Status>Статус</RimTurbo_CB_Mode_Status>
+  <RimTurbo_CB_Mode_Squads>Отряды</RimTurbo_CB_Mode_Squads>
+  <RimTurbo_CB_Mode_Vanilla>Группы: Выкл</RimTurbo_CB_Mode_Vanilla>
+  <RimTurbo_CB_Menu_ModeRole>Группировка: По ролям и специализации</RimTurbo_CB_Menu_ModeRole>
+  <RimTurbo_CB_Menu_ModeCombat>Группировка: Боевые отряды и оружие</RimTurbo_CB_Menu_ModeCombat>
+  <RimTurbo_CB_Menu_ModeStatus>Группировка: Состояние и настроение</RimTurbo_CB_Menu_ModeStatus>
+  <RimTurbo_CB_Menu_ModeSquads>Группировка: Отряды по {0} пешек</RimTurbo_CB_Menu_ModeSquads>
+  <RimTurbo_CB_Menu_ModeVanilla>Без группировки (Стандартная панель)</RimTurbo_CB_Menu_ModeVanilla>
+  <RimTurbo_CB_Menu_SepAlerts>Выделять проблемных в группу «Тревога»: {0}</RimTurbo_CB_Menu_SepAlerts>
+  <RimTurbo_CB_Menu_AutoAlerts>Авто-показ критических тревог: {0}</RimTurbo_CB_Menu_AutoAlerts>
+  <RimTurbo_CB_StateOn>ВКЛ</RimTurbo_CB_StateOn>
+  <RimTurbo_CB_StateOff>ВЫКЛ</RimTurbo_CB_StateOff>
+  <RimTurbo_CB_BtnExpandAll>Все ({0})</RimTurbo_CB_BtnExpandAll>
+  <RimTurbo_CB_BtnCollapseAll>Скрыть</RimTurbo_CB_BtnCollapseAll>
+  <RimTurbo_CB_BtnExpandCollapseTip>ЛКМ: Развернуть все портреты или свернуть незакреплённые группы для чистого обзора карты.</RimTurbo_CB_BtnExpandCollapseTip>
+  <RimTurbo_CB_Grp_Alerts>Тревога</RimTurbo_CB_Grp_Alerts>
+  <RimTurbo_CB_Grp_Drafted>В бою</RimTurbo_CB_Grp_Drafted>
+  <RimTurbo_CB_Grp_Medics>Медики</RimTurbo_CB_Grp_Medics>
+  <RimTurbo_CB_Grp_Builders>Стройка</RimTurbo_CB_Grp_Builders>
+  <RimTurbo_CB_Grp_Farmers>Агро</RimTurbo_CB_Grp_Farmers>
+  <RimTurbo_CB_Grp_Crafters>Ремесло</RimTurbo_CB_Grp_Crafters>
+  <RimTurbo_CB_Grp_Scholars>Наука</RimTurbo_CB_Grp_Scholars>
+  <RimTurbo_CB_Grp_Logistics>Тыл</RimTurbo_CB_Grp_Logistics>
+  <RimTurbo_CB_Grp_Ranged>Стрелки</RimTurbo_CB_Grp_Ranged>
+  <RimTurbo_CB_Grp_Melee>Ближний</RimTurbo_CB_Grp_Melee>
+  <RimTurbo_CB_Grp_Unarmed>Без оружия</RimTurbo_CB_Grp_Unarmed>
+  <RimTurbo_CB_Grp_Pacifist>Мирные</RimTurbo_CB_Grp_Pacifist>
+  <RimTurbo_CB_Grp_Critical>Критично</RimTurbo_CB_Grp_Critical>
+  <RimTurbo_CB_Grp_BreakRisk>Риск срыва</RimTurbo_CB_Grp_BreakRisk>
+  <RimTurbo_CB_Grp_Idle>Без дела</RimTurbo_CB_Grp_Idle>
+  <RimTurbo_CB_Grp_Working>Работа</RimTurbo_CB_Grp_Working>
+  <RimTurbo_CB_Grp_Resting>Сон</RimTurbo_CB_Grp_Resting>
+  <RimTurbo_CB_Grp_SquadFmt>Отряд {0}</RimTurbo_CB_Grp_SquadFmt>
+  <RimTurbo_CB_Grp_MapFmt>Карта: {0}</RimTurbo_CB_Grp_MapFmt>
+  <RimTurbo_CB_Grp_CaravanFmt>Караван: {0}</RimTurbo_CB_Grp_CaravanFmt>
+  <RimTurbo_CB_ChipTip>{0} (колонистов: {1})\n\n• ЛКМ: Показать только эту группу (повторный клик — свернуть)\n• Shift + ЛКМ: Открыть/скрыть вместе с другими группами\n• Ctrl + ЛКМ: Выбрать всех пешек в группе\n• ПКМ: Меню отряда (Выбрать, Призвать в бой, Закрепить)</RimTurbo_CB_ChipTip>
+  <RimTurbo_CB_Ctx_SelectAll>Выбрать всех в группе ({0})</RimTurbo_CB_Ctx_SelectAll>
+  <RimTurbo_CB_Ctx_AddSelect>Добавить группу к выделению ({0})</RimTurbo_CB_Ctx_AddSelect>
+  <RimTurbo_CB_Ctx_SelectDraft>Выбрать и призвать всех ({0})</RimTurbo_CB_Ctx_SelectDraft>
+  <RimTurbo_CB_Ctx_Undraft>Снять боевой призыв у группы ({0})</RimTurbo_CB_Ctx_Undraft>
+  <RimTurbo_CB_Ctx_Pin>Закрепить группу всегда открытой</RimTurbo_CB_Ctx_Pin>
+  <RimTurbo_CB_Ctx_Unpin>Открепить группу</RimTurbo_CB_Ctx_Unpin>
+  <RimTurbo_CB_Ctx_JumpMap>Переключиться на карту: {0}</RimTurbo_CB_Ctx_JumpMap>
+  <RimTurbo_CB_Ctx_SelectCaravan>Выбрать караван: {0}</RimTurbo_CB_Ctx_SelectCaravan>
+
+  <!-- 100-Colonist Scenario -->
+  <RimTurbo_Scen100_StartDialog>Экспедиция из ста колонистов благополучно развернулась на месте высадки вместе с запасом из 600 упакованных сухпайков и базовых строительных материалов.\n\nПодсказка: используйте вкладки групп над портретами вверху экрана, чтобы переключаться между специалистами и боевыми отрядами без загромождения обзора, а кнопка «Авто-назначение» во вкладке «Работа» за один клик распределит оптимальные приоритеты (1–4) всем 100 колонистам.</RimTurbo_Scen100_StartDialog>
+
+  <!-- Mod Settings -->
+  <RimTurbo_Settings_Master>Включить оптимизации RimTurbo 1.7 (Главный рубильник)</RimTurbo_Settings_Master>
+  <RimTurbo_Settings_MasterDesc>Главный переключатель всех многопоточных и алгоритмических ускорений RimTurbo.</RimTurbo_Settings_MasterDesc>
+  <RimTurbo_Settings_Parallel>Многоядерный параллельный Pre-Tick и пакетная обработка пешек</RimTurbo_Settings_Parallel>
+  <RimTurbo_Settings_ParallelDesc>Распределяет потокобезопасные расчёты пешек и карты по ядрам процессора (включая P-ядра 14600KF) без потери точности симуляции.</RimTurbo_Settings_ParallelDesc>
+  <RimTurbo_Settings_Stats>Умный кэш характеристик (StatWorker) с отслеживанием изменений</RimTurbo_Settings_Stats>
+  <RimTurbo_Settings_StatsDesc>Убирает повторные пересчёты характеристик пешек и предметов внутри тика и при неизменном состоянии.</RimTurbo_Settings_StatsDesc>
+  <RimTurbo_Settings_Work>Ускорение поиска работ (WorkGiver), рецептов и A* поиска пути</RimTurbo_Settings_Work>
+  <RimTurbo_Settings_WorkDesc>Ускоряет JobGiver_Work, поиск ингредиентов на верстаках, разреженный PathFinder A*, фермерство, уборку и проверки достижимости.</RimTurbo_Settings_WorkDesc>
+  <RimTurbo_Settings_Haul>Пространственный индекс переноски и приоритетов складов</RimTurbo_Settings_Haul>
+  <RimTurbo_Settings_HaulDesc>Заменяет тяжёлые переборы предметов и клеток складов быстрыми индексными проверками.</RimTurbo_Settings_HaulDesc>
+  <RimTurbo_Settings_Needs>Быстрые тракты потребностей, настроения, мыслей и общения</RimTurbo_Settings_Needs>
+  <RimTurbo_Settings_NeedsDesc>Ускоряет расчёт ситуативных/идеологических мыслей, социальных контактов и доступных тегов работ без изменения логики пешек.</RimTurbo_Settings_NeedsDesc>
+  <RimTurbo_Settings_Room>Быстрый кэш параметров комнат, красоты и эффектов среды</RimTurbo_Settings_Room>
+  <RimTurbo_Settings_RoomDesc>Ускоряет расчёты красоты/стиля клеток и погодные/температурные проверки карты.</RimTurbo_Settings_RoomDesc>
+  <RimTurbo_Settings_Combat>Ускорение боя, расчёта дружественного огня и поиска целей в рейдах</RimTurbo_Settings_Combat>
+  <RimTurbo_Settings_CombatDesc>Ускоряет AttackTargetFinder, конус дружественного огня без аллокаций и проверки линии огня в крупных сражениях.</RimTurbo_Settings_CombatDesc>
+  <RimTurbo_Settings_PortraitGroups>Умная группировка портретов колонистов (верхняя панель)</RimTurbo_Settings_PortraitGroups>
+  <RimTurbo_Settings_PortraitGroupsDesc>Группирует портреты 100+ колонистов в компактные сворачиваемые вкладки по ролям, бою, статусу или отрядам, чтобы портреты оставались крупными и не закрывали пол-экрана.</RimTurbo_Settings_PortraitGroupsDesc>
+  <RimTurbo_Settings_SepAlerts>Выделять проблемных в группу «Тревога» на панели портретов</RimTurbo_Settings_SepAlerts>
+  <RimTurbo_Settings_SepAlertsDesc>Выносит раненых, кровоточащих, горящих и близких к срыву пешек в отдельную приоритетную группу «Тревога».</RimTurbo_Settings_SepAlertsDesc>
+  <RimTurbo_Settings_AutoAlerts>Автоматически показывать группу «Тревога» при ЧП</RimTurbo_Settings_AutoAlerts>
+  <RimTurbo_Settings_AutoAlertsDesc>Автоматически разворачивает портреты раненых, горящих, упавших или срывающихся пешек, даже если все остальные группы свёрнуты.</RimTurbo_Settings_AutoAlertsDesc>
+  <RimTurbo_Settings_GroupModeLabel>Режим группировки портретов: {0}</RimTurbo_Settings_GroupModeLabel>
+  <RimTurbo_Settings_SquadSize>Размер отряда (режим «Отряды»): {0} пешек</RimTurbo_Settings_SquadSize>
+  <RimTurbo_Settings_WorkTabBtn>Показывать кнопку «Авто-назначение» во вкладке «Работа»</RimTurbo_Settings_WorkTabBtn>
+  <RimTurbo_Settings_WorkTabBtnDesc>Добавляет кнопку умного математического распределения приоритетов (1–4) в верхнюю панель меню «Работа».</RimTurbo_Settings_WorkTabBtnDesc>
+  <RimTurbo_Settings_Speed4>Снять лимит TPS на 4-й скорости (Ultrafast Boost)</RimTurbo_Settings_Speed4>
+  <RimTurbo_Settings_Speed4Desc>Снимает стандартное ограничение 900 TPS на 4-й скорости для максимальной скорости симуляции на мощных ПК.</RimTurbo_Settings_Speed4Desc>
+  <RimTurbo_Settings_Overlay>Показывать счётчик TPS / мс / FPS в правом нижнем углу</RimTurbo_Settings_Overlay>
+  <RimTurbo_Settings_OverlayDesc>Отображает живой TPS, время тика в мс, FPS и число пешек над кнопками скорости времени.</RimTurbo_Settings_OverlayDesc>
+  <RimTurbo_Settings_ThreadsAuto>Потоки симуляции: Авто ({0} потоков P-ядер = Главный + {1} воркеров)</RimTurbo_Settings_ThreadsAuto>
+  <RimTurbo_Settings_ThreadsOne>Потоки симуляции: 1 (Только главный поток)</RimTurbo_Settings_ThreadsOne>
+  <RimTurbo_Settings_ThreadsCustom>Потоки симуляции: {0} (Главный + {1} воркеров)</RimTurbo_Settings_ThreadsCustom>
+  <RimTurbo_Overlay_On>RimTurbo ВКЛ</RimTurbo_Overlay_On>
+  <RimTurbo_Overlay_Off>RimTurbo ВЫКЛ</RimTurbo_Overlay_Off>
+  <RimTurbo_Overlay_Format>{0} | TPS: {1} ({2}мс) | FPS: {3} | Пешек: {4}</RimTurbo_Overlay_Format>
+</LanguageData>
