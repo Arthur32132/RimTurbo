@@ -301,6 +301,16 @@ if (Test-HasBackedUpItems) {
 # 1. Optional Release Build
 $csprojPath = Join-Path $ModRoot "Source\RimTurbo\RimTurbo.csproj"
 $targetDllPath = Join-Path $ModRoot "1.7\Assemblies\RimTurbo.dll"
+$outOfPlaceAsmDir = $null
+
+function Test-HasLeakedLocalBuildPath([string]$binaryPath) {
+    if (-not (Test-Path -LiteralPath $binaryPath)) {
+        return $false
+    }
+    $rawText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($binaryPath))
+    return [regex]::IsMatch($rawText, '(?i)[a-z]:\\[^\x00-\x1f"<>|]{3,200}')
+}
+
 if (-not $SkipBuild -and -not $ValidateOnly) {
     Assert-Condition (Test-Path -LiteralPath $csprojPath) "Missing project file: $csprojPath"
     $dllLocked = $false
@@ -316,11 +326,36 @@ if (-not $SkipBuild -and -not $ValidateOnly) {
 
     if ($dllLocked) {
         $dllWriteUtc = (Get-Item -LiteralPath $targetDllPath).LastWriteTimeUtc
-        $latestCs = Get-ChildItem -LiteralPath (Join-Path $ModRoot "Source") -Filter "*.cs" -Recurse -File | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-        if ($null -ne $latestCs -and $dllWriteUtc -lt $latestCs.LastWriteTimeUtc) {
-            throw "1.7\Assemblies\RimTurbo.dll is locked by running RimWorld.exe AND C# source '$($latestCs.Name)' was modified more recently than RimTurbo.dll. Close RimWorld first so the updated code can be compiled (or pass -SkipBuild)."
+        $buildInputExts = @(".cs", ".csproj", ".props", ".targets")
+        $latestSourceInput = Get-ChildItem -LiteralPath (Join-Path $ModRoot "Source") -Recurse -File |
+            Where-Object { $buildInputExts -contains $_.Extension.ToLowerInvariant() -and $_.FullName -notmatch '[\\/](?:bin|obj)[\\/]' } |
+            Sort-Object LastWriteTimeUtc -Descending |
+            Select-Object -First 1
+        $targetPdbPath = Join-Path $ModRoot "1.7\Assemblies\RimTurbo.pdb"
+        $hasUnsanitizedPaths = (Test-HasLeakedLocalBuildPath $targetDllPath) -or (Test-HasLeakedLocalBuildPath $targetPdbPath)
+
+        if ($StageForUpload -or $InteractiveUpload) {
+            if ($null -ne $latestSourceInput -and $dllWriteUtc -lt $latestSourceInput.LastWriteTimeUtc) {
+                throw "1.7\Assemblies\RimTurbo.dll is locked by running RimWorld.exe AND '$($latestSourceInput.Name)' was modified more recently than RimTurbo.dll. Close RimWorld first so the updated assembly can be compiled in-place (or pass -SkipBuild)."
+            }
+            if ($hasUnsanitizedPaths) {
+                throw "1.7\Assemblies\RimTurbo.dll or RimTurbo.pdb is locked by running RimWorld.exe AND still embeds unsanitized local Windows build paths. Close RimWorld first so PathMap-sanitized assemblies can be compiled in-place."
+            }
+            Write-Host "[RimTurbo Workshop] RimWorld.exe is running (RimTurbo.dll is open, deterministic, and up-to-date) — skipping in-place rebuild." -ForegroundColor Yellow
         }
-        Write-Host "[RimTurbo Workshop] RimWorld.exe is running (RimTurbo.dll is open and up-to-date with all C# sources) — skipping rebuild and using existing Release DLL." -ForegroundColor Yellow
+        else {
+            $outOfPlaceAsmDir = Join-Path $env:TEMP ("RimTurbo-StagedAsm-" + [guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Path $outOfPlaceAsmDir -Force | Out-Null
+            $msbuildOutArg = "-p:OutputPath=$($outOfPlaceAsmDir.Replace('\', '/'))/"
+            Write-Step "1.7\Assemblies\RimTurbo.dll is locked by running RimWorld.exe — building fresh deterministic Release assembly out-of-place for Dist package..."
+            & dotnet build $csprojPath -c Release $msbuildOutArg --nologo
+            if ($LASTEXITCODE -ne 0) {
+                Remove-Item -LiteralPath $outOfPlaceAsmDir -Recurse -Force -ErrorAction SilentlyContinue
+                Assert-Condition $false "Out-of-place dotnet build failed with exit code $LASTEXITCODE"
+            }
+            Remove-Item -LiteralPath (Join-Path $outOfPlaceAsmDir "RimTurbo.deps.json") -Force -ErrorAction SilentlyContinue
+            Write-Pass "Out-of-place deterministic Release build succeeded for Dist staging."
+        }
     }
     else {
         Write-Step "Building Release assembly via dotnet build..."
@@ -489,7 +524,22 @@ foreach ($item in $releaseWhitelist) {
     Assert-Condition (Test-Path -LiteralPath $srcPath) "Missing required release entry: $srcPath"
     Copy-Item -LiteralPath $srcPath -Destination (Join-Path $distModDir $item) -Recurse -Force
 }
+if ($null -ne $outOfPlaceAsmDir -and (Test-Path -LiteralPath $outOfPlaceAsmDir)) {
+    try {
+        foreach ($builtFile in @("RimTurbo.dll", "RimTurbo.pdb")) {
+            $builtSrc = Join-Path $outOfPlaceAsmDir $builtFile
+            if (Test-Path -LiteralPath $builtSrc) {
+                Copy-Item -LiteralPath $builtSrc -Destination (Join-Path $distModDir "1.7\Assemblies\$builtFile") -Force
+            }
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $outOfPlaceAsmDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 Remove-Item -LiteralPath (Join-Path $distModDir "1.7\Assemblies\RimTurbo.deps.json") -Force -ErrorAction SilentlyContinue
+Assert-Condition (-not (Test-HasLeakedLocalBuildPath (Join-Path $distModDir "1.7\Assemblies\RimTurbo.dll"))) "Dist\RimTurbo\1.7\Assemblies\RimTurbo.dll contains unsanitized local Windows build paths!"
+Assert-Condition (-not (Test-HasLeakedLocalBuildPath (Join-Path $distModDir "1.7\Assemblies\RimTurbo.pdb"))) "Dist\RimTurbo\1.7\Assemblies\RimTurbo.pdb contains unsanitized local Windows build paths!"
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
