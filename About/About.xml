@@ -28,25 +28,27 @@
     <li>Ludeon.RimWorld.Anomaly</li>
     <li>Ludeon.RimWorld.Odyssey</li>
   </loadAfter>
-  <description>High-performance multi-core and algorithmic optimization engine engineered for RimWorld 1.7 (Waylith / .NET) targeting 100+ colonist colonies with 100% simulation parity.
+  <description>Multi-core simulation &amp; late-game TPS optimizer for RimWorld 1.7 — built for 50–100+ pawn colonies without tick-throttling or AI delays.
 
-KEY FEATURES:
-• Multi-Core Parallel Pre-Tick &amp; P-Core Spin Pool: Distributes thread-safe pawn &amp; map workloads across hybrid CPU P-cores with deterministic main-thread commit.
-• Two-Tier Lock-Free Stat &amp; Thought Caching: Eliminates redundant StatWorker, ThoughtHandler, Precept, Room, Beauty, Style, and Reservation recomputations via versioned L1/L2 SeqLock caches.
-• Sparse PathFinder A*, WorkGiver &amp; Combat Acceleration: Delta-tracked path grids, spatial haulable/stockpile indices, segmented grower scanning, and zero-allocation friendly-fire cone evaluation.
-• Smart Work Tab "Auto-Assign" (1–4): One-click mathematical priority assignment using Ricardian comparative advantage + 2-opt balancing (Balanced, Strict TPS, and Passion Growth presets).
-• Smart ColonistBar Portrait Grouping: Collapsible category chips (Roles, Combat, Status, Squads) with auto-expanding critical "Alerts" priority group, multi-map/caravan tabs, and tactical squad actions.
-• "Expedition: 100 Colonists" Scenario: Ready-to-play large-colony starting scenario (100 colonists + 600 packaged survival meals) plus live TPS / ms / FPS HUD overlay and uncapped Speed 4.
+IMPORTANT:
+• Load RimTurbo near the very bottom of your mod list.
+• Safe to add or remove mid-save (writes zero custom data to .rws save files).
+• Every optimization &amp; UI feature can be toggled live in Mod Settings without restarting.
 
-BENCHMARKS (100 Colonists + All 5 Official DLCs):
-• Colony (Ultrafast): 816 TPS (+90% vs Vanilla 1.6 + 5 DLC; 2.57x vs un-warmed 1.7)
-• Colony (Speed 3 / 360 TPS): 116.9 FPS camera smoothness (2.70x higher FPS than 1.6)
-• Raid 100v70 Combat: 404 TPS (+56% vs 1.6; ~2.0x vs Vanilla 1.7)
-• Multi-Map + Odyssey Orbital (10k ticks): 715 TPS (+96% vs Vanilla 1.6)
+WHAT IT DOES:
+• Multi-Core Pre-Tick (P-Core Worker Pool): Offloads thread-safe movement, job/sleep/aim timers, and cache warming to physical CPU P-cores with deterministic main-thread commits.
+• Instant-Invalidation Stat &amp; Thought Cache: Caches repeated StatDefs, room beauty, ideology precepts/style, and colony thoughts across threads — invalidated the exact tick gear, health, power, or roles change.
+• Pathfinding, Hauling &amp; Raid Combat Fixes: Delta-cleared A* path grids (no full 250k-cell wipes), spatial haulable/stockpile indices, fewer empty WorkGiver scans, and cached line-of-sight aiming checks.
+• Optional 100+ Pawn QoL Tools: Collapsible Colonist Bar grouping (with auto-expanding Alerts chip &amp; right-click squad drafting), 1-click Work Tab "Auto-Assign" (1–4), live TPS/ms/FPS readout, uncapped Speed 4, and the "Expedition: 100 Colonists" scenario.
 
-Safe to add or remove mid-save (stores no custom save-file data).
-Languages: English, Русский.
+BENCHMARKS (Core + All 5 DLCs):
+• 100 Colonists + 65 Animals (Ultrafast): 318 TPS -&gt; 816 TPS (2.57x vs 1.7; +90% vs 1.6)
+• 100 Colonists (Speed 3 / 360 cap): 299 TPS / 32 FPS -&gt; 360 TPS / 117 FPS
+• 100 vs 70 Active Raid Combat: 204 TPS -&gt; 404 TPS (~2.0x raid TPS)
+
+Incompatible with: RimThreaded, Multiplayer.
+Languages: English, Russian (Русский).
 
 ---
-[RU] Многоядерный и алгоритмический оптимизатор для RimWorld 1.7 под колонии на 100+ пешек без урезания симуляции: параллельный Pre-Tick на P-ядрах, умный кэш характеристик/мыслей/путей/складов, кнопка «Авто-назначение» (1–4) во вкладке «Работа», группировка портретов верхней панели с авто-тревогой и сценарий «Экспедиция: 100 колонистов». Безопасно подключать и отключать на текущих сохранениях.</description>
+[RU] Многоядерная оптимизация симуляции и TPS для RimWorld 1.7 под колонии на 50–100+ пешек без урезания тиков и отупления ИИ. Задействует быстрые P-ядра CPU, кэширует характеристики/мысли с мгновенным сбросом, ускоряет A* поиск пути, склады и бой в рейдах + опционально группирует панель портретов и расставляет приоритеты работ (1–4) в 1 клик. Ставьте в низ списка модов. Безопасно добавлять и удалять на текущих сейвах.</description>
 </ModMetaData>

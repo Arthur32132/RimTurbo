@@ -105,7 +105,7 @@ RimTurbo/
 │   └── Defs/Scenarios/              # Стартовый сценарий «Экспедиция: 100 колонистов»
 ├── About/
 │   ├── About.xml                    # Метаданные мода, зависимости и порядок загрузки
-│   ├── Preview.png                  # Баннер для Steam Workshop и менеджера модов (640x360, < 1 МБ)
+│   ├── Preview.png                  # Баннер для Steam Workshop и менеджера модов (1024x576, < 1 МБ)
 │   └── ModIcon.png                  # Иконка мода в списке модов и настройках (64x64)
 ├── Languages/
 │   ├── English/Keyed/               # Полная английская локализация (92 ключа)
@@ -126,6 +126,7 @@ RimTurbo/
 │   └── CHANGELOG_v1.0.0.txt         # Готовый текст списка изменений релиза v1.0.0 для Steam
 ├── scripts/
 │   ├── Prepare-Workshop.ps1         # Валидатор, упаковщик релиза и безопасный стейджинг для Workshop
+│   ├── Sync-Workshop-Card.ps1       # Прямая синхронизация обложки, пакета и EN/RU описаний в SteamUGC
 │   └── Interactive-Workshop-Upload.cmd # Запуск безопасной публикации в Steam Workshop в один клик
 ├── docs/
 │   ├── ARCHITECTURE.md              # Подробное техническое описание всех 15 подсистем
@@ -171,6 +172,11 @@ powershell -ExecutionPolicy Bypass -File scripts\Prepare-Workshop.ps1 -Interacti
 *(или дважды кликните `scripts\Interactive-Workshop-Upload.cmd`)*
 
 Скрипт проверит все 12 требований Steam Workshop, соберёт чистый релизный архив `Dist\RimTurbo-v1.0.0.zip`, временно вынесет `.git` и dev-папки из `Mods\RimTurbo` на время нажатия кнопки **«Расширенные настройки... → Загрузить в Мастерскую Steam»** в игре, а затем мгновенно вернёт весь рабочий репозиторий на место, сохранив выданный Steam идентификатор `About\PublishedFileId.txt`.
+
+Для последующих обновлений обложки `About\Preview.png`, релизного пакета и обоих региональных описаний (`English` + `Русский`) напрямую через Steamworks UGC без запуска игры:
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\Sync-Workshop-Card.ps1
+```
 
 Подробная пошаговая инструкция с готовыми BBCode-описаниями — в [**`docs/STEAM_WORKSHOP.md`**](docs/STEAM_WORKSHOP.md).
 

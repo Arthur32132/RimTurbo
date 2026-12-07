@@ -87,8 +87,11 @@ dotnet build Source\RimTurbo\RimTurbo.csproj -c Release
 # Run all 29 in-engine edge-case & simulation-parity tests:
 powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Tag verify
 
-# Validate & package a clean <1.2 MB Steam Workshop release bundle:
+# Validate & package a clean ~1.6 MB Steam Workshop release bundle:
 powershell -ExecutionPolicy Bypass -File scripts\Prepare-Workshop.ps1
+
+# Sync Preview.png, release bundle, and localized EN/RU descriptions directly to Steam Workshop:
+powershell -ExecutionPolicy Bypass -File scripts\Sync-Workshop-Card.ps1
 ```
 
 ## License
