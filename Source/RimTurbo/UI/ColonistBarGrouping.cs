@@ -999,10 +999,10 @@ public static class ColonistBarGrouping
 
         // Apply smart initial auto-focus when entering a map or switching modes, or fallback if non-collapsed active bucket vanished
         int relevantCount = worldSelected ? AllOrderedColonists.Count : focusMapColonistCount;
-        if (!worldSelected && focusMapColonistCount == 0)
+        if (relevantCount == 0)
         {
-            // Viewing an empty focus map (e.g. Odyssey GravshipLandingMarker while all 70+ colonists are still inside Current.Game.Gravship.Pawns):
-            // do NOT burn _needsInitialAutoFocus and do NOT latch _expandAllOverride = true from 0 <= 24!
+            // Viewing an empty focus map (e.g. Odyssey GravshipLandingMarker while all 70+ colonists are still inside Current.Game.Gravship.Pawns)
+            // or World Planet while all colonists are in Gravship flight: do NOT burn _needsInitialAutoFocus and do NOT latch _expandAllOverride = true from 0 <= 24!
             if (!_userExplicitlyExpandedAll && !_userExplicitlyCollapsed)
             {
                 _needsInitialAutoFocus = true;
@@ -1168,23 +1168,44 @@ public static class ColonistBarGrouping
         }
 
         int firstFocusIdx = -1;
+        int firstSubThresholdOrAlertIdx = -1;
+        int smallestFocusIdx = -1;
+        int smallestFocusCount = int.MaxValue;
         int focusBucketCount = 0;
         for (int i = 0; i < ActiveBuckets.Count; i++)
         {
-            if (!ActiveBuckets[i].IsOffFocusMapOrCaravan)
+            GroupBucket b = ActiveBuckets[i];
+            if (!b.IsOffFocusMapOrCaravan)
             {
                 if (firstFocusIdx < 0) firstFocusIdx = i;
+                if (firstSubThresholdOrAlertIdx < 0 && (b.IsAlertCategory || b.Pawns.Count <= AutoCollapseColonistThreshold))
+                {
+                    firstSubThresholdOrAlertIdx = i;
+                }
+                if (b.Pawns.Count < smallestFocusCount)
+                {
+                    smallestFocusCount = b.Pawns.Count;
+                    smallestFocusIdx = i;
+                }
                 focusBucketCount++;
             }
         }
         if (firstFocusIdx >= 0)
         {
-            // If all 70+ focus-map colonists land into a single homogeneous bucket (e.g. ByStatus on tick 0 of Gravship landing where all 70 pawns are Drafted or Unassigned),
-            // do NOT auto-expand that single >24-pawn mega-bucket across the whole screen unless it is an emergency Alert category!
+            // Never auto-expand a >24-pawn non-alert mega-bucket (e.g. 68 Drafted pawns in Combat + 2 pawns in Logistics, or all 70 pawns in a single Combat/Idle bucket)
+            // across the entire screen when a compact <=24-pawn group exists or when all pawns are in a single homogeneous >24 bucket!
             GroupBucket fb = ActiveBuckets[firstFocusIdx];
-            if (focusBucketCount > 1 || fb.IsAlertCategory || fb.Pawns.Count <= AutoCollapseColonistThreshold)
+            if (fb.IsAlertCategory || fb.Pawns.Count <= AutoCollapseColonistThreshold)
             {
                 ExpandedKeys.Add(fb.Key);
+            }
+            else if (focusBucketCount > 1)
+            {
+                int chosenIdx = firstSubThresholdOrAlertIdx >= 0 ? firstSubThresholdOrAlertIdx : smallestFocusIdx;
+                if (chosenIdx >= 0)
+                {
+                    ExpandedKeys.Add(ActiveBuckets[chosenIdx].Key);
+                }
             }
         }
     }

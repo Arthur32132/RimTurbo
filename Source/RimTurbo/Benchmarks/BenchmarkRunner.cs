@@ -2668,12 +2668,13 @@ public static class BenchmarkRunner
                             }
                         }
                         scenMap.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                        int preExistingMeals24 = scenMap.listerThings.ThingsOfDef(ThingDefOf.MealSurvivalPack).Sum(t => t.stackCount);
                         MapGenerator.PlayerStartSpot = centerSpot;
                         var arrivePart = scen100Def.scenario.AllParts.OfType<ScenPart_PlayerPawnsArriveMethod>().FirstOrDefault();
                         arrivePart?.GenerateIntoMap(scenMap);
 
                         scenSpawnedPawnsCount = scenMap.mapPawns.FreeColonistsSpawnedCount;
-                        scenSpawnedMealsTotal = scenMap.listerThings.ThingsOfDef(ThingDefOf.MealSurvivalPack).Sum(t => t.stackCount);
+                        scenSpawnedMealsTotal = scenMap.listerThings.ThingsOfDef(ThingDefOf.MealSurvivalPack).Sum(t => t.stackCount) - preExistingMeals24;
                         scenGenerated100And600Ok = scenSpawnedPawnsCount == 100 && scenSpawnedMealsTotal == 600;
                     }
                     else
@@ -3051,7 +3052,10 @@ public static class BenchmarkRunner
                         {
                             if (obj is ColonistBarGrouping.GroupBucket gb && gb.Pawns.Count >= 2)
                             {
-                                ColonistBarGrouping.ExpandOnlyGroup(gb.Key);
+                                if (!gb.IsExpanded)
+                                {
+                                    ColonistBarGrouping.ExpandOnlyGroup(gb.Key);
+                                }
                                 break;
                             }
                         }
@@ -4535,12 +4539,14 @@ public static class BenchmarkRunner
                 _errorCount == errBefore36 && identifierDetectOk && safeModeTicksCleanOk,
                 $"IdentifierDetection={identifierDetectOk}, SafeMode15TicksClean={safeModeTicksCleanOk}, ErrorsDelta={_errorCount - errBefore36}");
 
-            // Test 37 (v1.0.3 Odyssey Gravship Landing): PostSwapMap Stat/Thought Instant Invalidation, SetFoundation & Same-Tick PathFinder Refresh, and 70+ Pawn ColonistBar Auto-Collapse
+            // Test 37 (v1.0.3 Odyssey Gravship Transit & Landing): PostSwapMap/GenerateGravship Stat & Comp-Holder Invalidation, Thoughts ContextKey, SetFoundation, Same-Tick Wall + Forbidden Door PathFinder Refresh, and 70+ Pawn ColonistBar Auto-Collapse
             int errBefore37 = _errorCount;
             bool statInstantSwapOk = false;
+            bool compHolderStatSwapOk = false;
             bool thoughtsContextInstantOk = false;
             bool foundationSpatialInvalidatedOk = false;
             bool sameTickPathFinderWallDetourOk = false;
+            bool sameTickPathFinderDoorDetourOk = false;
             bool epochsAndReindexOk = false;
             bool colonistBarAutoCollapseOk = false;
             bool postLandingTicksCleanOk = false;
@@ -4559,8 +4565,13 @@ public static class BenchmarkRunner
                 var customLandingPart37 = new TestGravshipLandingStatPart { parentStat = testStat37 };
 
                 IntVec3 cLeft37 = IntVec3.Invalid, cMid37 = IntVec3.Invalid, cRight37 = IntVec3.Invalid;
+                IntVec3 dLeft37 = IntVec3.Invalid, dMid37 = IntVec3.Invalid, dRight37 = IntVec3.Invalid;
                 bool placedFoundation37 = false;
                 Thing landedWall37 = null;
+                Building_Door landedDoor37 = null;
+                Thing landedPod37 = null;
+                CompTransporter landedPodComp37 = null;
+                Pawn podOccupant37 = null;
                 List<(Pawn pawn, IntVec3 pos, Rot4 rot, bool drafted)> savedCols37 = new();
 
                 try
@@ -4580,15 +4591,16 @@ public static class BenchmarkRunner
                     testStat37.parts.Add(customLandingPart37);
                     FastStatCache.ResetAll();
 
-                    // 1. Locate an empty walkable 3-cell corridor (cLeft -> cMid -> cRight) with clear 1-tile detour above or below cMid
+                    // 1. Locate two disjoint empty walkable 3-cell corridors (cMid37 for landed Wall, dMid37 for landed forbidden Building_Door)
                     CellRect searchRect37 = CellRect.CenteredOn(map.Center, 45).ClipInsideMap(map);
-                    for (int z = searchRect37.minZ + 2; z <= searchRect37.maxZ - 2 && !cMid37.IsValid; z++)
+                    for (int z = searchRect37.minZ + 2; z <= searchRect37.maxZ - 2 && (!cMid37.IsValid || !dMid37.IsValid); z++)
                     {
                         for (int x = searchRect37.minX + 2; x <= searchRect37.maxX - 2; x++)
                         {
                             IntVec3 l = new(x - 1, 0, z);
                             IntVec3 m = new(x, 0, z);
                             IntVec3 r = new(x + 1, 0, z);
+                            if (cMid37.IsValid && m.InHorDistOf(cMid37, 6f)) continue;
                             int mIdx = map.cellIndices.CellToIndex(m);
                             if (!l.Standable(map) || !m.Standable(map) || !r.Standable(map)) continue;
                             if (map.thingGrid.ThingsListAtFast(mIdx).Count != 0) continue;
@@ -4605,10 +4617,19 @@ public static class BenchmarkRunner
                                               new IntVec3(x + 1, 0, z - 1).Standable(map);
                             if (northClear || southClear)
                             {
-                                cLeft37 = l;
-                                cMid37 = m;
-                                cRight37 = r;
-                                break;
+                                if (!cMid37.IsValid)
+                                {
+                                    cLeft37 = l;
+                                    cMid37 = m;
+                                    cRight37 = r;
+                                }
+                                else
+                                {
+                                    dLeft37 = l;
+                                    dMid37 = m;
+                                    dRight37 = r;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -4623,11 +4644,12 @@ public static class BenchmarkRunner
                     }
 
                     Pawn testPawn37 = savedCols37.FirstOrDefault(e => !e.pawn.Downed && e.pawn.needs?.mood?.thoughts?.situational != null).pawn;
+                    podOccupant37 = savedCols37.FirstOrDefault(e => e.pawn != testPawn37 && !e.pawn.Downed).pawn;
                     TerrainDef foundationDef37 = DefDatabase<TerrainDef>.AllDefsListForReading.FirstOrDefault(td => td.isFoundation);
                     MethodInfo miGravPostSwap37 = AccessTools.Method(typeof(GravshipPlacementUtility), "PostSwapMap");
                     int ticksNow37 = Find.TickManager.TicksGame;
 
-                    if (testPawn37 != null && cMid37.IsValid && foundationDef37 != null && miGravPostSwap37 != null && savedCols37.Count > 24)
+                    if (testPawn37 != null && podOccupant37 != null && cMid37.IsValid && dMid37.IsValid && foundationDef37 != null && miGravPostSwap37 != null && savedCols37.Count > 24)
                     {
                         // 2. Verify TerrainGrid.SetFoundation invalidates MapSpatialCache per-cell beauty & bumps StyleEpoch
                         _ = BeautyUtility.AverageBeautyPerceptible(cMid37, map);
@@ -4644,24 +4666,60 @@ public static class BenchmarkRunner
                                                          spatialBefore37.CellBeautyPacked[cMidIdx37] == ulong.MaxValue &&
                                                          spatialBefore37.StyleEpoch != styleEpochBefore37;
 
-                        // 3. Prime PathFinder on ticksNow37 BEFORE landing so lastGatherTick == ticksNow37 and GridMetas has cached grids
+                        // 3. Prime PathFinder on ticksNow37 BEFORE landing so BOTH PathFinderMapData.lastGatherTick == ticksNow37 AND PathFinder.cachedTick == ticksNow37!
                         PawnPath prePath37 = map.pathFinder.FindPathNow(cLeft37, cRight37, testPawn37, null, PathEndMode.OnCell);
                         bool prePathThroughMid37 = prePath37 != null && prePath37.Found && prePath37.NodesReversed.Contains(cMid37);
                         if (prePath37 != null && prePath37 != PawnPath.NotFound) prePath37.ReleaseToPool();
 
+                        PawnPath preDoorPath37 = map.pathFinder.FindPathNow(dLeft37, dRight37, testPawn37, null, PathEndMode.OnCell);
+                        bool prePathThroughDoorCell37 = preDoorPath37 != null && preDoorPath37.Found && preDoorPath37.NodesReversed.Contains(dMid37);
+                        if (preDoorPath37 != null && preDoorPath37 != PawnPath.NotFound) preDoorPath37.ReleaseToPool();
+
                         PathFinderMapData pfMapData37 = FieldAccess.PathFinderMapDataField(map.pathFinder);
                         bool gatherPrimedSameTick37 = pfMapData37 != null && FieldAccess.PathMapDataLastGatherTick(pfMapData37) == ticksNow37;
+                        bool doorsCachedPrimedSameTick37 = FieldAccess.PathFinderCachedTick(map.pathFinder) == ticksNow37;
 
-                        // 4. Simulate Gravship Takeoff (PreSwapMap + DeSpawn all 70+ colonists into flight)
+                        // 4. Test ThingComp-based IThingHolder (TransportPod -> CompTransporter holding podOccupant37) + all 70+ colonists across Takeoff (PreSwapMap + DeSpawn)
                         int verInitial37 = FastStatCache.GetThingVersion(testPawn37);
                         Apparel wornSample37 = testPawn37.apparel?.WornApparel?.FirstOrDefault();
                         int wornVerInitial37 = wornSample37 != null ? FastStatCache.GetThingVersion(wornSample37) : 0;
 
+                        if (ThingDefOf.TransportPod != null)
+                        {
+                            landedPod37 = ThingMaker.MakeThing(ThingDefOf.TransportPod);
+                            landedPod37.SetFactionDirect(Faction.OfPlayer);
+                            landedPodComp37 = landedPod37.TryGetComp<CompTransporter>();
+                        }
+
                         for (int i = 0; i < savedCols37.Count; i++)
                         {
                             Pawn p = savedCols37[i].pawn;
-                            p.PreSwapMap();
-                            if (p.Spawned) p.DeSpawn(DestroyMode.WillReplace);
+                            if (p == podOccupant37 && landedPodComp37 != null)
+                            {
+                                if (p.Spawned) p.DeSpawn(DestroyMode.WillReplace);
+                                GenSpawn.Spawn(landedPod37, savedCols37[i].pos, map);
+                                landedPodComp37.GetDirectlyHeldThings().TryAdd(p);
+                            }
+                            else
+                            {
+                                p.PreSwapMap();
+                                if (p.Spawned) p.DeSpawn(DestroyMode.WillReplace);
+                            }
+                        }
+
+                        float podStatSpawnedOnDeck37 = 0f;
+                        float podStatInFlight37 = 0f;
+                        int podVerOnDeck37 = 0;
+                        int podVerInFlight37 = 0;
+                        if (landedPodComp37 != null && landedPod37.Spawned && podOccupant37.ParentHolder == landedPodComp37)
+                        {
+                            podStatSpawnedOnDeck37 = podOccupant37.GetStatValue(testStat37);
+                            podVerOnDeck37 = FastStatCache.GetThingVersion(podOccupant37);
+                            // Takeoff of pod on gravship deck: pod itself PreSwapMap + DeSpawn (podOccupant37.DeSpawn does NOT run!)
+                            landedPod37.PreSwapMap();
+                            landedPod37.DeSpawn(DestroyMode.WillReplace);
+                            podVerInFlight37 = FastStatCache.GetThingVersion(podOccupant37);
+                            podStatInFlight37 = podOccupant37.GetStatValue(testStat37);
                         }
 
                         int verDespawned37 = FastStatCache.GetThingVersion(testPawn37);
@@ -4690,7 +4748,7 @@ public static class BenchmarkRunner
                                                          ColonistBarGrouping.NeedsInitialAutoFocus &&
                                                          !ColonistBarGrouping.IsExpandAllOverrideActive;
 
-                        // 6. Place Gravship wall + spawn all 70+ colonists on the SAME ticksNow37, then run GravshipPlacementUtility.PostSwapMap
+                        // 6. Place Gravship wall + forbidden airlock Building_Door + TransportPod + all 70+ colonists on the SAME ticksNow37, then run GravshipPlacementUtility.PostSwapMap
                         int reachEpBefore37 = FastWorkAndSearchPatches.CurrentReachEpoch;
                         int workEpBefore37 = FastWorkAndSearchPatches.CurrentWorkEpoch;
                         int filthEpBefore37 = FastWorkAndSearchPatches.CurrentCleanFilthEpoch;
@@ -4703,11 +4761,24 @@ public static class BenchmarkRunner
                         landedWall37.PreSwapMap();
                         GenSpawn.Spawn(landedWall37, cMid37, map);
 
+                        landedDoor37 = (Building_Door)ThingMaker.MakeThing(ThingDefOf.Door, ThingDefOf.WoodLog);
+                        landedDoor37.SetFactionDirect(Faction.OfPlayer);
+                        landedDoor37.PreSwapMap();
+                        GenSpawn.Spawn(landedDoor37, dMid37, map);
+                        ForbidUtility.SetForbidden(landedDoor37, true, warnOnFail: false);
+
                         for (int i = 0; i < savedCols37.Count; i++)
                         {
                             var entry = savedCols37[i];
-                            GenSpawn.Spawn(entry.pawn, entry.pos, map, entry.rot);
-                            if (entry.pawn.drafter != null) entry.pawn.drafter.Drafted = entry.drafted;
+                            if (entry.pawn == podOccupant37 && landedPodComp37 != null && podOccupant37.ParentHolder == landedPodComp37)
+                            {
+                                GenSpawn.Spawn(landedPod37, entry.pos, map);
+                            }
+                            else
+                            {
+                                GenSpawn.Spawn(entry.pawn, entry.pos, map, entry.rot);
+                                if (entry.pawn.drafter != null) entry.pawn.drafter.Drafted = entry.drafted;
+                            }
                         }
 
                         int verSpawnedBeforePostSwap37 = FastStatCache.GetThingVersion(testPawn37);
@@ -4715,8 +4786,15 @@ public static class BenchmarkRunner
                         float statBeforePostSwap37 = testPawn37.GetStatValue(testStat37);
 
                         var gravshipObj37 = (Gravship)Activator.CreateInstance(typeof(Gravship), nonPublic: true);
-                        var allPostSwapThings37 = new List<Thing>(savedCols37.Count + 1) { landedWall37 };
-                        for (int i = 0; i < savedCols37.Count; i++) allPostSwapThings37.Add(savedCols37[i].pawn);
+                        var allPostSwapThings37 = new List<Thing>(savedCols37.Count + 3) { landedWall37, landedDoor37 };
+                        if (landedPod37 != null) allPostSwapThings37.Add(landedPod37);
+                        for (int i = 0; i < savedCols37.Count; i++)
+                        {
+                            if (savedCols37[i].pawn != podOccupant37 || landedPodComp37 == null)
+                            {
+                                allPostSwapThings37.Add(savedCols37[i].pawn);
+                            }
+                        }
                         miGravPostSwap37.Invoke(null, new object[] { gravshipObj37, allPostSwapThings37 });
 
                         // 7. Verify instant same-tick invalidation across ALL subsystems (Find.TickManager.TicksGame == ticksNow37!)
@@ -4726,6 +4804,7 @@ public static class BenchmarkRunner
 
                         statInstantSwapOk = !testPawn37.BeingTransportedOnGravship &&
                                             !landedWall37.BeingTransportedOnGravship &&
+                                            !landedDoor37.BeingTransportedOnGravship &&
                                             verDespawned37 != verInitial37 &&
                                             verSpawnedBeforePostSwap37 != verDespawned37 &&
                                             verAfterPostSwap37 != verSpawnedBeforePostSwap37 &&
@@ -4733,6 +4812,29 @@ public static class BenchmarkRunner
                                             FastStatCache.EnvEpoch != envEpBefore37 &&
                                             Mathf.Abs(statBeforePostSwap37 - statInFlight37) < 0.01f &&
                                             Mathf.Abs((statAfterPostSwap37 - statBeforePostSwap37) - 2.5f) < 0.01f;
+
+                        if (landedPodComp37 != null && podOccupant37.ParentHolder == landedPodComp37)
+                        {
+                            int podVerLanded37 = FastStatCache.GetThingVersion(podOccupant37);
+                            float podStatLanded37 = podOccupant37.GetStatValue(testStat37);
+                            compHolderStatSwapOk = podVerInFlight37 != podVerOnDeck37 &&
+                                                   podVerLanded37 != podVerInFlight37 &&
+                                                   Mathf.Abs((podStatSpawnedOnDeck37 - podStatInFlight37) - 2.5f) < 0.01f &&
+                                                   Mathf.Abs(podStatLanded37 - podStatSpawnedOnDeck37) < 0.01f;
+
+                            // Eject podOccupant37 back onto map for subsequent ColonistBar 100-pawn checks
+                            landedPodComp37.GetDirectlyHeldThings().Remove(podOccupant37);
+                            landedPod37.Destroy();
+                            landedPod37 = null;
+                            var occEntry = savedCols37.First(e => e.pawn == podOccupant37);
+                            GenSpawn.Spawn(podOccupant37, occEntry.pos, map, occEntry.rot);
+                            if (podOccupant37.drafter != null) podOccupant37.drafter.Drafted = occEntry.drafted;
+                            cBar37?.MarkColonistsDirty();
+                        }
+                        else
+                        {
+                            compHolderStatSwapOk = ThingDefOf.TransportPod == null;
+                        }
 
                         int ctxLanded37 = FastPawnTickPatches.ComputeApplicableThoughtsContextKey(testPawn37);
                         ThoughtDef[] defsLanded37 = FastPawnTickPatches.GetApplicableNonSocialThoughtDefs(
@@ -4761,21 +4863,32 @@ public static class BenchmarkRunner
                                              spatialAfter37.PreparedTick == ticksNow37 &&
                                              FastPathFinderPatches.GetGridMetaCountFor(map.pathFinder) == 0 &&
                                              pfMapData37 != null &&
-                                             FieldAccess.PathMapDataLastGatherTick(pfMapData37) < 0;
+                                             FieldAccess.PathMapDataLastGatherTick(pfMapData37) < 0 &&
+                                             FieldAccess.PathFinderCachedTick(map.pathFinder) < 0;
 
                         PawnPath postPath37 = map.pathFinder.FindPathNow(cLeft37, cRight37, testPawn37, null, PathEndMode.OnCell);
                         bool postPathDetoured37 = postPath37 != null && postPath37.Found && !postPath37.NodesReversed.Contains(cMid37);
                         if (postPath37 != null && postPath37 != PawnPath.NotFound) postPath37.ReleaseToPool();
+
+                        PawnPath postDoorPath37 = map.pathFinder.FindPathNow(dLeft37, dRight37, testPawn37, null, PathEndMode.OnCell);
+                        bool postDoorPathDetoured37 = postDoorPath37 != null && postDoorPath37.Found && !postDoorPath37.NodesReversed.Contains(dMid37);
+                        if (postDoorPath37 != null && postDoorPath37 != PawnPath.NotFound) postDoorPath37.ReleaseToPool();
 
                         sameTickPathFinderWallDetourOk = Find.TickManager.TicksGame == ticksNow37 &&
                                                          prePathThroughMid37 &&
                                                          gatherPrimedSameTick37 &&
                                                          postPathDetoured37;
 
+                        sameTickPathFinderDoorDetourOk = Find.TickManager.TicksGame == ticksNow37 &&
+                                                         prePathThroughDoorCell37 &&
+                                                         doorsCachedPrimedSameTick37 &&
+                                                         postDoorPathDetoured37;
+
                         // 8. Verify ColonistBarGrouping auto-collapsed > 24 landed pawns:
-                        // (a) ByRole from 0-pawn landing marker -> auto-focuses first role group (0 < landedBarCount37 < savedCols37.Count)
-                        // (b) ByRole from 3-pawn GravAnchor base -> releases auto _expandAllOverride and auto-focuses first role group
+                        // (a) ByRole from 0-pawn landing marker -> auto-focuses compact role group (0 < landedBarCount37 <= 24 or < savedCols37.Count)
+                        // (b) ByRole from 3-pawn GravAnchor base -> releases auto _expandAllOverride and auto-focuses compact role group
                         // (c) ByStatus homogeneous 100-pawn single bucket right after landing -> keeps single >24 mega-bucket collapsed (< savedCols37.Count)
+                        // (d) ByRole when 98 pawns are Drafted (Combat=98) and 2 pawns are Undrafted -> keeps Combat(98) collapsed and expands ONLY the <=24 group!
                         int landedBarCount37 = cBar37?.Entries.Count ?? -1;
                         bool emptyTo70Collapsed37 = !ColonistBarGrouping.NeedsInitialAutoFocus &&
                                                     !ColonistBarGrouping.IsExpandAllOverrideActive &&
@@ -4810,16 +4923,63 @@ public static class BenchmarkRunner
                         bool statusHomogeneousCollapsed37 = !ColonistBarGrouping.IsExpandAllOverrideActive &&
                                                             ColonistBarGrouping.TotalTrackedColonists == savedCols37.Count &&
                                                             statusLandedCount37 >= 0 &&
-                                                            statusLandedCount37 < savedCols37.Count;
+                                                            statusLandedCount37 <= 24;
+
+                        int draftedApplied37 = 0;
+                        int undraftedHealthy37 = 0;
+                        for (int i = 0; i < savedCols37.Count; i++)
+                        {
+                            Pawn p = savedCols37[i].pawn;
+                            if (p.drafter == null) continue;
+                            if (undraftedHealthy37 < 2 && !p.Downed && !p.InMentalState && !p.WorkTagIsDisabled(WorkTags.Violent))
+                            {
+                                p.drafter.Drafted = false;
+                                undraftedHealthy37++;
+                            }
+                            else if (!p.Downed && !p.InMentalState && ColonistBarGrouping.CanDraftColonistNow(p))
+                            {
+                                p.drafter.Drafted = true;
+                                draftedApplied37++;
+                            }
+                        }
+                        ColonistBarGrouping.ResetAll();
+                        ColonistBarGrouping.SetMode(ColonistGroupMode.ByRole);
+                        cBar37?.MarkColonistsDirty();
+                        int skewedDraftedBarCount37 = cBar37?.Entries.Count ?? -1;
+                        bool skewedDraftedMegaBucketCollapsed37 = draftedApplied37 > 24 &&
+                                                                  undraftedHealthy37 == 2 &&
+                                                                  skewedDraftedBarCount37 > 0 &&
+                                                                  skewedDraftedBarCount37 <= 24;
+
+                        for (int i = 0; i < savedCols37.Count; i++)
+                        {
+                            if (savedCols37[i].pawn.drafter != null)
+                            {
+                                savedCols37[i].pawn.drafter.Drafted = savedCols37[i].drafted;
+                            }
+                        }
 
                         colonistBarAutoCollapseOk = emptyPreservedAutoFocus37 &&
                                                     emptyTo70Collapsed37 &&
                                                     anchorTo70Collapsed37 &&
-                                                    statusHomogeneousCollapsed37;
+                                                    statusHomogeneousCollapsed37 &&
+                                                    skewedDraftedMegaBucketCollapsed37;
                     }
                 }
                 finally
                 {
+                    if (landedPodComp37 != null && podOccupant37 != null && podOccupant37.ParentHolder == landedPodComp37)
+                    {
+                        landedPodComp37.GetDirectlyHeldThings().Remove(podOccupant37);
+                    }
+                    if (landedPod37 != null && !landedPod37.Destroyed)
+                    {
+                        landedPod37.Destroy();
+                    }
+                    if (landedDoor37 != null && !landedDoor37.Destroyed)
+                    {
+                        landedDoor37.Destroy();
+                    }
                     if (landedWall37 != null && !landedWall37.Destroyed)
                     {
                         landedWall37.Destroy();
@@ -4878,13 +5038,15 @@ public static class BenchmarkRunner
             RecordTest("37_OdysseyGravshipPostSwapMapAndColonistBarAutoCollapse",
                 _errorCount == errBefore37 &&
                 statInstantSwapOk &&
+                compHolderStatSwapOk &&
                 thoughtsContextInstantOk &&
                 foundationSpatialInvalidatedOk &&
                 epochsAndReindexOk &&
                 sameTickPathFinderWallDetourOk &&
+                sameTickPathFinderDoorDetourOk &&
                 colonistBarAutoCollapseOk &&
                 postLandingTicksCleanOk,
-                $"StatInstant={statInstantSwapOk}, ThoughtsContext={thoughtsContextInstantOk}, SetFoundationSpatial={foundationSpatialInvalidatedOk}, EpochsAndReindex={epochsAndReindexOk}, SameTickPathWallDetour={sameTickPathFinderWallDetourOk}, ColonistBar70AutoCollapse={colonistBarAutoCollapseOk}, PostTicksClean={postLandingTicksCleanOk}, ErrorsDelta={_errorCount - errBefore37}");
+                $"StatInstant={statInstantSwapOk}, CompHolderStat={compHolderStatSwapOk}, ThoughtsContext={thoughtsContextInstantOk}, SetFoundationSpatial={foundationSpatialInvalidatedOk}, EpochsAndReindex={epochsAndReindexOk}, SameTickPathWallDetour={sameTickPathFinderWallDetourOk}, SameTickPathDoorDetour={sameTickPathFinderDoorDetourOk}, ColonistBar70AutoCollapse={colonistBarAutoCollapseOk}, PostTicksClean={postLandingTicksCleanOk}, ErrorsDelta={_errorCount - errBefore37}");
 
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;

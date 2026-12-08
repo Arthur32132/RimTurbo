@@ -48,6 +48,7 @@ public static class MapSpatialCache
         public bool HasAnyHaulSource;
         public int FireCount;
         public int CachedDayTick;
+        public int CachedExpectationIndex;
         public bool HasAnyPlayerTargets;
         public int ColonistMinX, ColonistMaxX, ColonistMinZ, ColonistMaxZ;
         public bool PlayerHasZeroHostiles;
@@ -210,16 +211,40 @@ public static class MapSpatialCache
         data.TendablePawnCount = tend;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool TryGetPreparedExpectationIndex(Map map, out int expIdx)
+    {
+        if (map != null)
+        {
+            int idx = map.Index;
+            MapData[] arr = _byMapIndex;
+            if ((uint)idx < (uint)arr.Length)
+            {
+                MapData d = arr[idx];
+                if (d != null && d.Map == map && d.PreparedTick >= 0)
+                {
+                    expIdx = d.CachedExpectationIndex;
+                    return true;
+                }
+            }
+        }
+        expIdx = 0;
+        return false;
+    }
+
     public static void PrepareMapForTick(Map map, int ticksGame)
     {
         MapData data = GetOrCreate(map);
         if (data == null || data.PreparedTick == ticksGame) return;
         data.PreparedTick = ticksGame;
 
-        // 1. Ensure RegionGrid, Reservation sets & WealthWatcher are up to date on main thread before any worker thread reads them
+        // 1. Ensure RegionGrid, Reservation sets & WealthWatcher/Expectations are up to date on main thread before any worker thread reads them
         map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
         FastReservationCache.EnsureCleanOnMainThread(map);
         _ = map.wealthWatcher?.WealthTotal;
+        data.CachedExpectationIndex = (Current.ProgramState == ProgramState.Playing && map.wealthWatcher != null)
+            ? (ExpectationsUtility.CurrentExpectationFor(map)?.index ?? 0)
+            : 0;
 
         // 2. Sparse-clear previous tick's pawn cell counts & populate current spawned pawns
         byte[] counts = data.PawnCountPerCell;
@@ -433,6 +458,15 @@ public static class MapSpatialCache
         if (gravPostSwap != null)
         {
             harmony.Patch(gravPostSwap, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnGravshipPostSwapMap)));
+        }
+
+        var gravUtilType = AccessTools.TypeByName("RimWorld.GravshipUtility");
+        var gravGenerate = gravUtilType != null ? AccessTools.Method(gravUtilType, "GenerateGravship") : null;
+        if (gravGenerate != null)
+        {
+            harmony.Patch(gravGenerate,
+                prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnGenerateGravshipPrefix)),
+                postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnGenerateGravshipPostfix)));
         }
 
         var stackChanged = AccessTools.Method(typeof(ListerMergeables), nameof(ListerMergeables.Notify_ThingStackChanged));
@@ -795,6 +829,14 @@ public static class MapSpatialCache
                 if (od.ObstacleEpoch <= 0) od.ObstacleEpoch = 1;
             }
         }
+        if (map != null && (t is Building_Door || t is IPathFindCostProvider))
+        {
+            PathFinder pf = map.pathFinder;
+            if (pf != null && !FieldAccess.PathFinderDisposed(pf))
+            {
+                FieldAccess.PathFinderCachedTick(pf) = -1;
+            }
+        }
         if (BeautyUtility.BeautyRelevant(t.def.category))
         {
             InvalidateCell(map, c);
@@ -847,6 +889,29 @@ public static class MapSpatialCache
         }
     }
 
+    public static void InvalidateMapForGravshipTransit(Map targetMap)
+    {
+        FastWorkAndSearchPatches.OnGravshipLanded();
+        if (targetMap != null)
+        {
+            FastColonyThoughtCache.RemoveMap(targetMap);
+            FastPathFinderPatches.InvalidateMapForGravshipLanding(targetMap);
+            ReindexMap(targetMap);
+        }
+        Find.ColonistBar?.MarkColonistsDirty();
+    }
+
+    public static void OnGenerateGravshipPrefix(object __0, out Map __state)
+    {
+        Thing eng = __0 as Thing;
+        __state = eng?.Map ?? eng?.MapHeld;
+    }
+
+    public static void OnGenerateGravshipPostfix(Map __state)
+    {
+        InvalidateMapForGravshipTransit(__state);
+    }
+
     public static void OnGravshipPostSwapMap(object __0, List<Thing> __1)
     {
         Map landingMap = null;
@@ -873,14 +938,7 @@ public static class MapSpatialCache
         }
         landingMap ??= Find.CurrentMap;
 
-        FastWorkAndSearchPatches.OnGravshipLanded();
-        if (landingMap != null)
-        {
-            FastColonyThoughtCache.RemoveMap(landingMap);
-            FastPathFinderPatches.InvalidateMapForGravshipLanding(landingMap);
-            ReindexMap(landingMap);
-        }
-        Find.ColonistBar?.MarkColonistsDirty();
+        InvalidateMapForGravshipTransit(landingMap);
     }
 
     public static bool AverageBeautyPerceptiblePrefix(IntVec3 root, Map map, ref float __result)

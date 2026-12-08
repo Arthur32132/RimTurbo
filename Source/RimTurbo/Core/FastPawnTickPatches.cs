@@ -3187,9 +3187,19 @@ public static class FastPawnTickPatches
         {
             return -1;
         }
-        int expIdx = (Current.ProgramState == ProgramState.Playing && map.wealthWatcher != null)
-            ? (ExpectationsUtility.CurrentExpectationFor(map)?.index ?? 0)
-            : 0;
+        int expIdx;
+        if (ParallelPreTickEngine.InParallelPhase && MapSpatialCache.TryGetPreparedExpectationIndex(map, out int preparedExp))
+        {
+            expIdx = preparedExp;
+        }
+        else if (Current.ProgramState == ProgramState.Playing && map.wealthWatcher != null)
+        {
+            expIdx = ExpectationsUtility.CurrentExpectationFor(map)?.index ?? 0;
+        }
+        else
+        {
+            expIdx = 0;
+        }
         int mapPart = (map.uniqueID ^ (map.Index << 16)) & 0x7FFFFF;
         return (mapPart << 8) | (expIdx & 0xFF);
     }

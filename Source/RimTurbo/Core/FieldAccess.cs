@@ -268,6 +268,9 @@ internal static class FieldAccess
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedPawns")]
     public static extern ref List<Pawn> PathFinderCachedPawns(PathFinder instance);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedTick")]
+    public static extern ref int PathFinderCachedTick(PathFinder instance);
+
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "EnsureDoorsPawnsCached")]
     public static extern void CallPathFinderEnsureDoorsPawnsCached(PathFinder instance);
 

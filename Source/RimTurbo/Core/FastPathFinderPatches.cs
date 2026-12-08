@@ -661,6 +661,8 @@ public static class FastPathFinderPatches
             dict.Clear();
         }
 
+        FieldAccess.PathFinderCachedTick(pf) = -1;
+
         PathFinderMapData mapData = FieldAccess.PathFinderMapDataField(pf);
         if (mapData != null)
         {
