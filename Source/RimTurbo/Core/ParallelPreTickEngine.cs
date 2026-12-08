@@ -132,9 +132,26 @@ public static class ParallelPreTickEngine
     private static readonly Action<Mote> CallMoteTick = MiMoteTick.CreateDelegate<Action<Mote>>();
     private static volatile bool _hasExtMoteTick;
 
+    private static readonly MethodInfo MiWorldPawnsTick = AccessTools.Method(typeof(WorldPawns), nameof(WorldPawns.WorldPawnsTick));
+    private static readonly MethodInfo MiWorldPawnsShouldMothball = AccessTools.Method(typeof(WorldPawns), "ShouldMothball");
+    private static readonly MethodInfo MiWorldPawnsDefPreventingMothball = AccessTools.Method(typeof(WorldPawns), "DefPreventingMothball");
+    private static readonly MethodInfo MiWorldPawnsShouldAutoTendTo = AccessTools.Method(typeof(WorldPawns), "ShouldAutoTendTo");
+    private static readonly MethodInfo MiWorldPawnsDoMothball = AccessTools.Method(typeof(WorldPawns), "DoMothballProcessing");
+    private static readonly MethodInfo MiWorldPawnsGetSituation = AccessTools.Method(typeof(WorldPawns), nameof(WorldPawns.GetSituation));
+    private static volatile bool _hasExtWorldPawnsTick;
+    private static volatile bool _hasExtWorldPawnsMothball;
+
     public static void RefreshExternalPatchFlags()
     {
         _hasExtMoteTick = ModCompatibility.HasExternalHarmonyPatch(MiMoteTick);
+        _hasExtWorldPawnsTick =
+            ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsShouldAutoTendTo) ||
+            ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsDoMothball);
+        _hasExtWorldPawnsMothball =
+            ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsShouldMothball) ||
+            ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsDefPreventingMothball) ||
+            ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsGetSituation);
         Array.Clear(ToilSafeCache, 0, ToilSafeCache.Length);
     }
 
@@ -213,10 +230,48 @@ public static class ParallelPreTickEngine
             prefix: new HarmonyMethod(typeof(ParallelPreTickEngine), nameof(WorldPawnsTickPrefix)) { priority = Priority.Last });
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool FastShouldMothball(WorldPawns wp, Pawn p)
+    {
+        if (_hasExtWorldPawnsMothball)
+        {
+            return CallShouldMothball(wp, p);
+        }
+        if (p.IsCaravanMember() || PawnUtility.IsTravelingInTransportPodWorldObject(p))
+        {
+            return false;
+        }
+        List<Hediff> hediffs = p.health?.hediffSet?.hediffs;
+        if (hediffs == null || hediffs.Count == 0)
+        {
+            return true;
+        }
+        bool situationFetched = false;
+        bool isLowPriority = false;
+        for (int i = 0; i < hediffs.Count; i++)
+        {
+            Hediff h = hediffs[i];
+            if (h.def.AlwaysAllowMothball || h.IsPermanent()) continue;
+            if (h is Hediff_MissingPart mp && !mp.Bleeding) continue;
+            if (!h.def.allowMothballIfLowPriorityWorldPawn) return false;
+            if (!situationFetched)
+            {
+                WorldPawnSituation sit = wp.GetSituation(p);
+                isLowPriority = sit == WorldPawnSituation.Free ||
+                                sit == WorldPawnSituation.ForSaleBySettlement ||
+                                sit == WorldPawnSituation.FactionLeader ||
+                                sit == WorldPawnSituation.Kidnapped;
+                situationFetched = true;
+            }
+            if (!isLowPriority) return false;
+        }
+        return true;
+    }
+
     // --- WorldPawns Fast Mothball ---
     public static bool WorldPawnsTickPrefix(WorldPawns __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _hasExtWorldPawnsTick) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         HashSet<Pawn> pawnsAlive = GetWorldPawnsAlive(__instance);
@@ -230,7 +285,7 @@ public static class ParallelPreTickEngine
             for (int i = 0; i < TmpWorldPawns.Count; i++)
             {
                 Pawn p = TmpWorldPawns[i];
-                if (p != null && CallShouldMothball(__instance, p))
+                if (p != null && FastShouldMothball(__instance, p))
                 {
                     pawnsAlive.Remove(p);
                     pawnsMothballed.Add(p);
@@ -621,10 +676,14 @@ public static class ParallelPreTickEngine
     private static int GetPawnRateFast(Pawn pawn, MapSpatialCache.MapData mapData)
     {
         if (pawn.RaceProps.Animal) return 15;
-        if (!ModCompatibility.MultiFloorSingleMapActive && mapData != null)
+        if (!ModCompatibility.MultiFloorSingleMapActive)
         {
-            if (!mapData.IsCurrentDrawnMap) return 15;
-            return mapData.PaddedCameraRect.Contains(pawn.Position) ? mapData.CameraUpdateRate : 15;
+            if (mapData != null)
+            {
+                if (!mapData.IsCurrentDrawnMap) return 15;
+                return mapData.PaddedCameraRect.Contains(pawn.Position) ? mapData.CameraUpdateRate : 15;
+            }
+            if (!pawn.Spawned && pawn.MapHeld == null) return 15;
         }
         int rate = pawn.UpdateRateTicks;
         return rate < 1 ? 1 : (rate > 15 ? 15 : rate);

@@ -16,7 +16,7 @@ namespace RimTurbo.Benchmarks;
 
 public static class DeepTickProfiler
 {
-    private const int MaxProbes = 128;
+    private const int MaxProbes = 256;
     private static readonly string[] ProbeNames = new string[MaxProbes];
     private static readonly long[] TotalStopwatchTicks = new long[MaxProbes];
     private static readonly long[] TotalCalls = new long[MaxProbes];
@@ -25,6 +25,9 @@ public static class DeepTickProfiler
 
     private static readonly ConcurrentDictionary<string, (long ticks, long calls)> StatTimings = new();
     private static readonly ConcurrentDictionary<string, (long ticks, long calls)> WorkGiverTimings = new();
+    private static readonly ConcurrentDictionary<string, (long ticks, long calls)> MapCompTimings = new();
+    private static readonly ConcurrentDictionary<string, (long ticks, long calls)> WorldCompTimings = new();
+    private static readonly ConcurrentDictionary<string, (long ticks, long calls)> QuestPartTimings = new();
 
     private static MethodInfo _prefixTemplate;
     private static MethodInfo _postfixTemplate;
@@ -35,6 +38,9 @@ public static class DeepTickProfiler
         Array.Clear(TotalCalls, 0, MaxProbes);
         StatTimings.Clear();
         WorkGiverTimings.Clear();
+        MapCompTimings.Clear();
+        WorldCompTimings.Clear();
+        QuestPartTimings.Clear();
         RimTurbo.Core.TurboSpinPool.ProfileStopwatchTicks = 0;
         RimTurbo.Core.TurboSpinPool.ProfileCalls = 0;
         RimTurbo.Core.TurboSpinPool.RecordProfileTimings = true;
@@ -79,19 +85,49 @@ public static class DeepTickProfiler
         // MapPreTick / MapPostTick / World / MapUpdate subsystems
         AddProbe(harmony, typeof(ItemAvailability), "Tick");
         AddProbe(harmony, typeof(ListerHaulables), "ListerHaulablesTick");
+        AddProbe(harmony, typeof(AutoBuildRoofAreaSetter), "AutoBuildRoofAreaSetterTick_First");
+        AddProbe(harmony, typeof(RoofCollapseBufferResolver), "CollapseRoofsMarkedToCollapse");
+        AddProbe(harmony, typeof(WindManager), "WindManagerTick");
+        AddProbe(harmony, typeof(TemporaryThingDrawer), "Tick");
         AddProbe(harmony, typeof(PathFinder), "PathFinderTick");
         AddProbe(harmony, typeof(MapTemperature), "MapTemperatureTick");
         AddProbe(harmony, typeof(WildAnimalSpawner), "WildAnimalSpawnerTick");
         AddProbe(harmony, typeof(WildPlantSpawner), "WildPlantSpawnerTick");
         AddProbe(harmony, typeof(PowerNetManager), "PowerNetsTick");
         AddProbe(harmony, typeof(SteadyEnvironmentEffects), "SteadyEnvironmentEffectsTick");
+        AddProbe(harmony, typeof(SteadyEnvironmentEffects), "TryDoDeteriorate");
+        AddProbe(harmony, typeof(TempTerrainManager), "Tick");
+        AddProbe(harmony, typeof(GasGrid), "Tick");
+        AddProbe(harmony, typeof(PollutionGrid), "PollutionTick");
+        AddProbe(harmony, typeof(DeferredSpawner), "DeferredSpawnerTick");
         AddProbe(harmony, typeof(Verse.AI.Group.LordManager), "LordManagerTick");
+        AddProbe(harmony, typeof(PassingShipManager), "PassingShipManagerTick");
+        AddProbe(harmony, typeof(DebugCellDrawer), "DebugDrawerTick");
+        AddProbe(harmony, typeof(VoluntarilyJoinableLordsStarter), "VoluntarilyJoinableLordsStarterTick");
+        AddProbe(harmony, typeof(GameConditionManager), "GameConditionManagerTick");
+        AddProbe(harmony, typeof(WeatherManager), "WeatherManagerTick");
+        AddProbe(harmony, typeof(ResourceCounter), "ResourceCounterTick");
+        AddProbe(harmony, typeof(WeatherDecider), "WeatherDeciderTick");
+        AddProbe(harmony, typeof(FireWatcher), "FireWatcherTick");
+        AddProbe(harmony, typeof(WaterBodyTracker), "Tick");
+        AddProbe(harmony, typeof(FleckManager), "FleckManagerTick");
+        AddProbe(harmony, typeof(EffecterMaintainer), "EffecterMaintainerTick");
+        AddProbe(harmony, typeof(MapComponentUtility), "MapComponentTick");
         AddProbe(harmony, typeof(RimWorld.Planet.World), "WorldTick");
         AddProbe(harmony, typeof(RimWorld.Planet.World), "WorldPostTick");
+        AddProbe(harmony, typeof(RimWorld.Planet.WorldPawns), "WorldPawnsTick");
+        AddProbe(harmony, typeof(RimWorld.Planet.WorldPawnGC), "WorldPawnGCTick");
+        AddProbe(harmony, typeof(FactionManager), "FactionManagerTick");
+        AddProbe(harmony, typeof(RimWorld.Planet.WorldObjectsHolder), "WorldObjectsHolderTick");
+        AddProbe(harmony, typeof(RimWorld.Planet.WorldPathGrid), "WorldPathGridTick");
+        AddProbe(harmony, typeof(RimWorld.Planet.WorldComponentUtility), "WorldComponentTick");
+        AddProbe(harmony, typeof(IdeoManager), "IdeoManagerTick");
         AddProbe(harmony, typeof(Storyteller), "StorytellerTick");
         AddProbe(harmony, typeof(QuestManager), "QuestManagerTick");
+        AddProbe(harmony, typeof(Quest), "QuestTick");
         AddProbe(harmony, typeof(History), "HistoryTick");
         AddProbe(harmony, typeof(Autosaver), "AutosaverTick");
+        AddProbe(harmony, typeof(GameComponentUtility), "GameComponentTick");
         AddProbe(harmony, typeof(GlowGrid), "GlowGridUpdate_First");
         AddProbe(harmony, typeof(RegionAndRoomUpdater), "TryRebuildDirtyRegionsAndRooms");
         AddProbe(harmony, typeof(DynamicDrawManager), "DrawDynamicThings");
@@ -102,6 +138,9 @@ public static class DeepTickProfiler
         AddProbe(harmony, typeof(ColonistBar), "ColonistBarOnGUI");
         AddProbe(harmony, typeof(ThingOverlays), "ThingOverlaysOnGUI");
         AddProbe(harmony, typeof(ResourceReadout), "ResourceReadoutOnGUI");
+
+        // Per-component / QuestPart breakdown (only in profile mode!)
+        PatchComponentSubclasses(harmony);
 
         // Pawn core lifecycle
         AddProbe(harmony, typeof(Pawn), "Tick");
@@ -226,6 +265,68 @@ public static class DeepTickProfiler
         {
             Log.Warning($"[RimTurbo Profiler] Could not patch {label}: {ex.Message}");
         }
+    }
+
+    private static void PatchComponentSubclasses(Harmony harmony)
+    {
+        MethodInfo mcPre = AccessTools.Method(typeof(DeepTickProfiler), nameof(CompTickPrefix));
+        MethodInfo mcPost = AccessTools.Method(typeof(DeepTickProfiler), nameof(MapCompTickPostfix));
+        MethodInfo wcPost = AccessTools.Method(typeof(DeepTickProfiler), nameof(WorldCompTickPostfix));
+        MethodInfo qpPost = AccessTools.Method(typeof(DeepTickProfiler), nameof(QuestPartTickPostfix));
+
+        foreach (Type t in GenTypes.AllSubclassesNonAbstract(typeof(MapComponent)))
+        {
+            MethodInfo m = t.GetMethod("MapComponentTick", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+            if (m != null)
+            {
+                try { harmony.Patch(m, prefix: new HarmonyMethod(mcPre), postfix: new HarmonyMethod(mcPost)); } catch { }
+            }
+        }
+        foreach (Type t in GenTypes.AllSubclassesNonAbstract(typeof(RimWorld.Planet.WorldComponent)))
+        {
+            MethodInfo m = t.GetMethod("WorldComponentTick", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+            if (m != null)
+            {
+                try { harmony.Patch(m, prefix: new HarmonyMethod(mcPre), postfix: new HarmonyMethod(wcPost)); } catch { }
+            }
+        }
+        foreach (Type t in GenTypes.AllSubclassesNonAbstract(typeof(QuestPartActivable)))
+        {
+            MethodInfo m = t.GetMethod("QuestPartTick", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+            if (m != null)
+            {
+                try { harmony.Patch(m, prefix: new HarmonyMethod(mcPre), postfix: new HarmonyMethod(qpPost)); } catch { }
+            }
+        }
+    }
+
+    public static void CompTickPrefix(out long __state)
+    {
+        __state = _recording ? Stopwatch.GetTimestamp() : 0L;
+    }
+
+    public static void MapCompTickPostfix(object __instance, long __state)
+    {
+        if (__state == 0L || !_recording || __instance == null) return;
+        long elapsed = Stopwatch.GetTimestamp() - __state;
+        string key = __instance.GetType().Name;
+        MapCompTimings.AddOrUpdate(key, (elapsed, 1L), (_, prev) => (prev.ticks + elapsed, prev.calls + 1L));
+    }
+
+    public static void WorldCompTickPostfix(object __instance, long __state)
+    {
+        if (__state == 0L || !_recording || __instance == null) return;
+        long elapsed = Stopwatch.GetTimestamp() - __state;
+        string key = __instance.GetType().Name;
+        WorldCompTimings.AddOrUpdate(key, (elapsed, 1L), (_, prev) => (prev.ticks + elapsed, prev.calls + 1L));
+    }
+
+    public static void QuestPartTickPostfix(object __instance, long __state)
+    {
+        if (__state == 0L || !_recording || __instance == null) return;
+        long elapsed = Stopwatch.GetTimestamp() - __state;
+        string key = __instance.GetType().Name;
+        QuestPartTimings.AddOrUpdate(key, (elapsed, 1L), (_, prev) => (prev.ticks + elapsed, prev.calls + 1L));
     }
 
     private static void PatchWorkGiverScanners(Harmony harmony)
@@ -400,8 +501,36 @@ public static class DeepTickProfiler
             sb.AppendLine($"| `{kv.Key}` | {totalMs:F2} | {msPerTick:F4} | {pct:F1}% | {kv.Value.calls} | {callsPerTick:F1} | {usPerCall:F2} |");
         }
 
+        AppendTimingTable(sb, "MapComponentTick Breakdown", MapCompTimings, ticksToMs, measuredGameTicks, doSingleTickMs);
+        AppendTimingTable(sb, "WorldComponentTick Breakdown", WorldCompTimings, ticksToMs, measuredGameTicks, doSingleTickMs);
+        AppendTimingTable(sb, "QuestPartActivable.QuestPartTick Breakdown", QuestPartTimings, ticksToMs, measuredGameTicks, doSingleTickMs);
+
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath));
         File.WriteAllText(outputPath, sb.ToString(), Encoding.UTF8);
         Log.Message($"[RimTurbo Profiler] Wrote profile report to {outputPath}");
+    }
+
+    private static void AppendTimingTable(
+        StringBuilder sb,
+        string title,
+        ConcurrentDictionary<string, (long ticks, long calls)> map,
+        double ticksToMs,
+        int measuredGameTicks,
+        double doSingleTickMs)
+    {
+        if (map.IsEmpty) return;
+        sb.AppendLine();
+        sb.AppendLine($"## {title}");
+        sb.AppendLine("| Component | Total ms | ms / tick | % of DoSingleTick | Calls | Calls / tick | us / call |");
+        sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|");
+        foreach (var kv in map.OrderByDescending(k => k.Value.ticks).Take(25))
+        {
+            double totalMs = kv.Value.ticks * ticksToMs;
+            double msPerTick = totalMs / Math.Max(1, measuredGameTicks);
+            double pct = (totalMs / doSingleTickMs) * 100.0;
+            double callsPerTick = (double)kv.Value.calls / Math.Max(1, measuredGameTicks);
+            double usPerCall = (totalMs * 1000.0) / Math.Max(1, kv.Value.calls);
+            sb.AppendLine($"| `{kv.Key}` | {totalMs:F2} | {msPerTick:F4} | {pct:F1}% | {kv.Value.calls} | {callsPerTick:F1} | {usPerCall:F2} |");
+        }
     }
 }

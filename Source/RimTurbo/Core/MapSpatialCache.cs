@@ -89,6 +89,28 @@ public static class MapSpatialCache
         public readonly List<Building_PlantGrower> PlantGrowers = new(16);
         public int PlantGrowersSyncTick = -999;
 
+        // Per-map terrain steady/freeze metadata (monotone-safe: updated immediately on any terrain write, coalesced rescan after removals)
+        public bool TerrainFlagsDirty = true;
+        public bool HasAnyThinIce;
+        public bool HasAnyTempTerrain;
+        public bool HasAnyFreezeableTerrain;
+        public bool HasSpecialSteadyTerrain;
+        public int ThinIceRescanTick = -1;
+        public int TerrainChangeEpoch = 1;
+        public readonly Dictionary<int, (int epoch, bool hasFreezeable)> RoomFreezeableCache = new(16);
+
+        // Per-map per-tick precomputed Plant.TickLong metadata
+        public int PlantTickPreparedTick = -1;
+        public bool PlantTickResting;
+        public float PlantTickSkyGlow;
+        public float PlantTickOutdoorTemp;
+        public float PlantTickMinOutdoorRoomTemp;
+        public bool PlantTickHasPollution;
+        public bool PlantTickHasVacuum;
+        public bool PlantTickHasNoxiousHaze;
+        public bool PlantTickHasDrought;
+        public bool PlantTickHasAnyBlight;
+
         // Room StyleDominance cache: key = ((long)roomId << 32) | (uint)ideoId
         public readonly System.Collections.Concurrent.ConcurrentDictionary<long, (float score, int expireTick)> RoomStyleCache = new();
     }
@@ -105,7 +127,19 @@ public static class MapSpatialCache
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<TerrainDef, bool> TerrainHasStyleDomCache = new();
     private static System.Reflection.MethodInfo _miGetStyleDomCells;
     private static System.Reflection.MethodInfo _miGetStyleDomThing;
+    private static System.Reflection.MethodInfo _miSteadyTick;
+    private static System.Reflection.MethodInfo _miDoCellSteady;
+    private static System.Reflection.MethodInfo _miTryDoDeteriorate;
+    private static System.Reflection.MethodInfo _miFinalDeteriorationRate4;
+    private static System.Reflection.MethodInfo _miFinalDeteriorationRate5;
+    private static System.Reflection.MethodInfo _miEnvTransformValue;
+    private static System.Reflection.MethodInfo _miStatGetValueReq;
+    private static System.Reflection.MethodInfo _miStatGetValueThing;
     private static volatile bool _extStyleDominance;
+    private static volatile bool _extSteadyEnv;
+    private static volatile bool _canSkipZeroEnvDeterioration;
+    private static volatile bool _canSkipZeroBaseDeterioration;
+    private static byte[] _defZeroBaseDeterCache; // 0 = unknown, 1 = guaranteed zero base deterioration (when Stuff == null), 2 = non-zero / dynamic
 
     internal static bool HasExternalStyleDominancePatch => _extStyleDominance;
 
@@ -114,6 +148,175 @@ public static class MapSpatialCache
         _extStyleDominance =
             ModCompatibility.HasExternalHarmonyPatch(_miGetStyleDomCells) ||
             ModCompatibility.HasExternalHarmonyPatch(_miGetStyleDomThing);
+        _extSteadyEnv =
+            ModCompatibility.HasExternalHarmonyPatch(_miSteadyTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miDoCellSteady) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miTryDoDeteriorate);
+
+        bool extDeterStat =
+            _extSteadyEnv ||
+            ModCompatibility.HasExternalHarmonyPatch(_miFinalDeteriorationRate4) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miFinalDeteriorationRate5) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miEnvTransformValue) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miStatGetValueReq) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miStatGetValueThing);
+        bool allPartsMult = false;
+        _canSkipZeroEnvDeterioration = !extDeterStat && VerifyVanillaMultiplicativeDeteriorationStat(out allPartsMult);
+        _canSkipZeroBaseDeterioration = _canSkipZeroEnvDeterioration && allPartsMult;
+        _defZeroBaseDeterCache = null;
+    }
+
+    private static bool VerifyVanillaMultiplicativeDeteriorationStat(out bool allPartsMultiplicative)
+    {
+        allPartsMultiplicative = false;
+        try
+        {
+            StatDef det = StatDefOf.DeteriorationRate;
+            if (det == null || det.workerClass != typeof(StatWorker) || det.minValue > 0f || det.postProcessCurve != null) return false;
+            List<StatPart> parts = det.parts;
+            if (parts == null || parts.Count == 0) return false;
+            bool sawEnv = false;
+            bool allMult = true;
+            for (int i = 0; i < parts.Count; i++)
+            {
+                StatPart part = parts[i];
+                if (part == null) continue;
+                if (part is StatPart_EnvironmentalEffects envPart)
+                {
+                    if (FieldAccess.EnvEffectsProtectedByEdificeFactor(envPart) != 0f) return false;
+                    sawEnv = true;
+                    continue;
+                }
+                Type pt = part.GetType();
+                bool isKnownMult =
+                    pt == typeof(StatPart_Pollution) ||
+                    pt == typeof(StatPart_NoxiousHaze) ||
+                    pt == typeof(StatPart_ToxicFallout) ||
+                    pt == typeof(StatPart_NearHarbingerTree) ||
+                    pt == typeof(StatPart_ShamblerCorpse) ||
+                    pt == typeof(StatPart_Quality);
+                if (!isKnownMult)
+                {
+                    allMult = false;
+                    if (sawEnv) return false;
+                }
+            }
+            allPartsMultiplicative = sawEnv && allMult;
+            return sawEnv;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsGuaranteedZeroBaseDeterioration(Thing thing)
+    {
+        if (thing.Stuff != null) return false;
+        ThingDef def = thing.def;
+        int idx = def.index;
+        byte[] arr = _defZeroBaseDeterCache;
+        if (arr == null || idx >= arr.Length)
+        {
+            int newLen = Math.Max(idx + 64, Math.Max(DefDatabase<ThingDef>.DefCount + 16, arr?.Length * 2 ?? 512));
+            byte[] next = new byte[newLen];
+            if (arr != null) Array.Copy(arr, next, arr.Length);
+            arr = _defZeroBaseDeterCache = next;
+        }
+        byte state = arr[idx];
+        if (state != 0) return state == 1;
+
+        bool isZero = false;
+        if (def.GetStatValueAbstract(StatDefOf.DeteriorationRate) <= 0f)
+        {
+            isZero = true;
+            List<CompProperties> comps = def.comps;
+            if (comps != null)
+            {
+                for (int i = 0; i < comps.Count; i++)
+                {
+                    Type cc = comps[i]?.compClass;
+                    if (cc == null) continue;
+                    var m = cc.GetMethod(nameof(ThingComp.GetStatOffset), System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic, null, new[] { typeof(StatDef) }, null);
+                    if (m != null && m.DeclaringType != typeof(ThingComp))
+                    {
+                        isZero = false;
+                        break;
+                    }
+                }
+            }
+        }
+        arr[idx] = isZero ? (byte)1 : (byte)2;
+        return isZero;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsSpecialSteadyTerrainDef(TerrainDef td)
+    {
+        return td != null && (td.meltSnowRadius > 0f || td.heatPerTick > 0f || td.throwFleckChance > 0f || td.igniteRadius > 0f);
+    }
+
+    internal static void EnsureTerrainFlags(MapData data, Map map, int ticksGame)
+    {
+        if (data == null || map == null) return;
+        bool needRescan = data.TerrainFlagsDirty ||
+                          (data.ThinIceRescanTick >= 0 && (ticksGame >= data.ThinIceRescanTick || ticksGame < data.ThinIceRescanTick - 240));
+        if (!needRescan) return;
+
+        data.TerrainFlagsDirty = false;
+        data.ThinIceRescanTick = -1;
+
+        TerrainGrid tg = map.terrainGrid;
+        if (tg == null)
+        {
+            data.HasAnyThinIce = false;
+            data.HasAnyTempTerrain = false;
+            data.HasAnyFreezeableTerrain = false;
+            data.HasSpecialSteadyTerrain = false;
+            return;
+        }
+
+        TerrainDef[] tempGrid = FieldAccess.TerrainGridTempGrid(tg);
+        TerrainDef[] topGrid = tg.topGrid;
+        TerrainDef[] underGrid = FieldAccess.TerrainGridUnderGrid(tg);
+        TerrainDef[] foundationGrid = tg.foundationGrid;
+        TerrainDef thinIce = ModsConfig.OdysseyActive ? TerrainDefOf.ThinIce : null;
+        int len = topGrid?.Length ?? 0;
+
+        bool anyThinIce = false;
+        bool anyTemp = false;
+        bool anyFreeze = false;
+        bool anySpecial = false;
+
+        for (int i = 0; i < len; i++)
+        {
+            TerrainDef t = tempGrid != null ? tempGrid[i] : null;
+            if (t != null)
+            {
+                anyTemp = true;
+                if (t == thinIce) anyThinIce = true;
+            }
+            else if (underGrid != null && underGrid[i] == null && foundationGrid != null && foundationGrid[i] != null)
+            {
+                t = foundationGrid[i];
+            }
+            else
+            {
+                t = topGrid[i];
+            }
+
+            if (t != null)
+            {
+                if (!anyFreeze && t.canFreeze) anyFreeze = true;
+                if (!anySpecial && IsSpecialSteadyTerrainDef(t)) anySpecial = true;
+            }
+        }
+
+        data.HasAnyThinIce = anyThinIce;
+        data.HasAnyTempTerrain = anyTemp;
+        data.HasAnyFreezeableTerrain = anyFreeze;
+        data.HasSpecialSteadyTerrain = anySpecial;
     }
 
     private static int NextMapEpochBase()
@@ -616,8 +819,15 @@ public static class MapSpatialCache
         if (doorClosed != null) harmony.Patch(doorClosed, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnDoorStateChanged)));
 
         // Fast SteadyEnvironmentEffectsTick (eliminates ~38x/tick redundant TryRebuildDirtyRegionsAndRooms, TerrainAt, empty sandGrid/snowGrid/gasGrid ops!)
-        var steadyTick = AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.SteadyEnvironmentEffectsTick));
-        if (steadyTick != null) harmony.Patch(steadyTick, prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(SteadyEnvironmentEffectsTickPrefix)) { priority = Priority.Last });
+        _miSteadyTick = AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.SteadyEnvironmentEffectsTick));
+        _miDoCellSteady = AccessTools.Method(typeof(SteadyEnvironmentEffects), "DoCellSteadyEffects", new[] { typeof(IntVec3) });
+        _miTryDoDeteriorate = AccessTools.Method(typeof(SteadyEnvironmentEffects), "TryDoDeteriorate");
+        _miFinalDeteriorationRate4 = AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.FinalDeteriorationRate), new[] { typeof(Thing), typeof(List<string>) });
+        _miFinalDeteriorationRate5 = AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.FinalDeteriorationRate), new[] { typeof(Thing), typeof(bool), typeof(bool), typeof(TerrainDef), typeof(List<string>) });
+        _miEnvTransformValue = AccessTools.Method(typeof(StatPart_EnvironmentalEffects), nameof(StatPart_EnvironmentalEffects.TransformValue));
+        _miStatGetValueReq = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetValue), new[] { typeof(StatRequest), typeof(bool) });
+        _miStatGetValueThing = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetValue), new[] { typeof(Thing), typeof(bool), typeof(int) });
+        if (_miSteadyTick != null) harmony.Patch(_miSteadyTick, prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(SteadyEnvironmentEffectsTickPrefix)) { priority = Priority.Last });
 
         RefreshExternalPatchFlags();
     }
@@ -644,7 +854,7 @@ public static class MapSpatialCache
 
     public static bool SteadyEnvironmentEffectsTickPrefix(SteadyEnvironmentEffects __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extSteadyEnv || __instance == null) return true;
         Map map = FieldAccess.SteadyEnvMap(__instance);
         if (map == null) return true;
 
@@ -663,8 +873,8 @@ public static class MapSpatialCache
         FieldAccess.SteadyEnvRainRate(__instance) = rainRate;
         FieldAccess.SteadyEnvSandRate(__instance) = sandRate;
 
-        // Rebuild dirty regions ONCE before the 38-cell sweep instead of inside every c.GetRoom(map) call!
-        map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+        MapData mapData = GetOrCreate(map);
+        EnsureTerrainFlags(mapData, map, ticksGame);
 
         int num = UnityEngine.Mathf.CeilToInt(map.Area * 0.0006f);
         int area = map.Area;
@@ -673,13 +883,48 @@ public static class MapSpatialCache
         RoofGrid roofGrid = map.roofGrid;
         TerrainGrid terrainGrid = map.terrainGrid;
         ThingGrid thingGrid = map.thingGrid;
+        EdificeGrid edificeGrid = map.edificeGrid;
         SnowGrid snowGrid = map.snowGrid;
         SandGrid sandGrid = ModsConfig.OdysseyActive ? map.sandGrid : null;
+
+        bool hasAnySnow = snowGrid != null && snowGrid.TotalDepth > 0f;
+        bool needSnow = snowRate > 0.001f || hasAnySnow;
+        bool hasAnySand = sandGrid != null && sandGrid.TotalDepth > 0f;
+        bool needSand = sandGrid != null && (sandRate > 0.001f || hasAnySand);
+        bool hasSpecialTerrain = mapData == null || mapData.HasSpecialSteadyTerrain;
         bool hasGas = map.gasGrid?.CalculateGasEffects == true;
         GameConditionManager gcm = map.gameConditionManager;
         bool hasGameCond = gcm != null && (gcm.ActiveConditions.Count > 0 || (Find.World?.gameConditionManager?.ActiveConditions.Count > 0));
+
+        bool regionsRebuilt = false;
+        if (map.regionAndRoomUpdater.AnythingToRebuild)
+        {
+            map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+            regionsRebuilt = true;
+        }
+        else
+        {
+            regionsRebuilt = true;
+        }
+
+        bool anySuperheatedRoom = false;
+        IReadOnlyList<Room> allRooms = regionGrid.AllRooms;
+        for (int r = 0; r < allRooms.Count; r++)
+        {
+            Room rm = allRooms[r];
+            if (rm != null && !rm.UsesOutdoorTemperature && rm.Temperature > 240f)
+            {
+                anySuperheatedRoom = true;
+                break;
+            }
+        }
+
+        bool canSkipCellWithoutThings = !needSnow && !needSand && !anySuperheatedRoom && !hasGameCond && !hasGas;
+        bool skipZeroEnvDeter = _canSkipZeroEnvDeterioration;
+        bool skipZeroBaseDeter = _canSkipZeroBaseDeterioration;
+
         CellIndices cellIndices = map.cellIndices;
-        MapCellsInRandomOrder randomCells = map.cellsInRandomOrder;
+        List<IntVec3> allRandomCells = map.cellsInRandomOrder.GetAll();
         bool destroyedAny = false;
 
         for (int i = 0; i < num; i++)
@@ -688,23 +933,161 @@ public static class MapSpatialCache
             {
                 cycleIndex = 0;
             }
-            IntVec3 c = randomCells.Get(cycleIndex);
+            IntVec3 c = allRandomCells[cycleIndex];
             cycleIndex++;
 
             int cIdx = cellIndices.CellToIndex(c);
-            if (destroyedAny)
+            List<Thing> thingList = thingGrid.ThingsListAtFast(cIdx);
+            int thingCount = thingList.Count;
+
+            if (canSkipCellWithoutThings)
             {
-                map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
-                destroyedAny = false;
+                bool anyRelevantThing = false;
+                for (int tIdx = 0; tIdx < thingCount; tIdx++)
+                {
+                    Thing t = thingList[tIdx];
+                    if (t is Filth || t is Corpse)
+                    {
+                        anyRelevantThing = true;
+                        break;
+                    }
+                    if (t.def.CanEverDeteriorate)
+                    {
+                        if (skipZeroBaseDeter && IsGuaranteedZeroBaseDeterioration(t)) continue;
+                        anyRelevantThing = true;
+                        break;
+                    }
+                }
+
+                TerrainDef terrainFast = hasSpecialTerrain ? terrainGrid.TerrainAt(cIdx) : null;
+                bool cellSpecial = terrainFast != null && IsSpecialSteadyTerrainDef(terrainFast);
+                if (!anyRelevantThing && !cellSpecial) continue;
+
+                if (anyRelevantThing || (cellSpecial && terrainFast.heatPerTick > 0f))
+                {
+                    if (destroyedAny || !regionsRebuilt)
+                    {
+                        if (map.regionAndRoomUpdater.AnythingToRebuild)
+                        {
+                            map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                        }
+                        destroyedAny = false;
+                        regionsRebuilt = true;
+                    }
+
+                    Room roomFast = regionGrid.GetValidRegionAt_NoRebuild(c)?.Room;
+                    if (roomFast != null)
+                    {
+                        bool usesOutdoorFast = roomFast.UsesOutdoorTemperature;
+                        if (anyRelevantThing)
+                        {
+                            bool roofedFast = roofGrid.Roofed(cIdx);
+                            Building edificeFast = null;
+                            bool edificeFetched = false;
+
+                            for (int tIdx = thingList.Count - 1; tIdx >= 0; tIdx--)
+                            {
+                                Thing thing = thingList[tIdx];
+                                if (thing is Filth filth)
+                                {
+                                    if (!roofedFast && thing.def.filth.rainWashes && Rand.Chance(rainRate))
+                                    {
+                                        filth.ThinFilth();
+                                    }
+                                    if (filth.DisappearAfterTicks != 0 && filth.TicksSinceThickened > filth.DisappearAfterTicks && !filth.Destroyed)
+                                    {
+                                        filth.Destroy();
+                                    }
+                                }
+                                else if (thing is Corpse)
+                                {
+                                    terrainFast ??= terrainGrid.TerrainAt(cIdx);
+                                    FieldAccess.CallSteadyTryDoDeteriorate(__instance, thing, roofedFast, usesOutdoorFast, terrainFast);
+                                    if (thing.Destroyed) destroyedAny = true;
+                                }
+                                else if (thing.def.CanEverDeteriorate)
+                                {
+                                    if (skipZeroBaseDeter && IsGuaranteedZeroBaseDeterioration(thing))
+                                    {
+                                        continue;
+                                    }
+                                    terrainFast ??= terrainGrid.TerrainAt(cIdx);
+                                    if (skipZeroEnvDeter && thing.Spawned && thing.def.deteriorateFromEnvironmentalEffects)
+                                    {
+                                        if (roofedFast && !usesOutdoorFast && terrainFast.extraDeteriorationFactor == 0f)
+                                        {
+                                            continue;
+                                        }
+                                        if (!edificeFetched)
+                                        {
+                                            edificeFast = edificeGrid[cIdx];
+                                            edificeFetched = true;
+                                        }
+                                        if (edificeFast != null && edificeFast.def.building != null && edificeFast.def.building.preventDeteriorationOnTop)
+                                        {
+                                            continue;
+                                        }
+                                    }
+                                    FieldAccess.CallSteadyTryDoDeteriorate(__instance, thing, roofedFast, usesOutdoorFast, terrainFast);
+                                    if (thing.Destroyed) destroyedAny = true;
+                                }
+                            }
+                        }
+
+                        if (!usesOutdoorFast && cellSpecial && terrainFast.heatPerTick > 0f)
+                        {
+                            GenTemperature.PushHeat(c, map, terrainFast.heatPerTick * 1666.6666f);
+                        }
+                    }
+                }
+
+                if (cellSpecial)
+                {
+                    if (terrainFast.throwFleckChance > 0f && Rand.Chance(terrainFast.throwFleckChance))
+                    {
+                        FleckCreationData dataStatic = FleckMaker.GetDataStatic(c.ToVector3Shifted(), map, terrainFast.fleckData.fleck, terrainFast.fleckData.scaleRange.RandomInRange);
+                        dataStatic.velocitySpeed = terrainFast.fleckData.velocitySpeedRange.RandomInRange;
+                        dataStatic.velocityAngle = terrainFast.fleckData.velocityAngleRange.RandomInRange;
+                        dataStatic.rotationRate = terrainFast.fleckData.rotationSpeedRange.RandomInRange;
+                        if (!terrainFast.fleckData.solidTicksRange.IsZeros)
+                        {
+                            dataStatic.solidTimeOverride = terrainFast.fleckData.solidTicksRange.RandomInRange;
+                        }
+                        map.flecks.CreateFleck(dataStatic);
+                    }
+                    if (terrainFast.igniteRadius > 0f)
+                    {
+                        foreach (IntVec3 item in GenRadial.RadialCellsAround(c, terrainFast.igniteRadius, useCenter: true))
+                        {
+                            if (item.InBounds(map) && Rand.Chance(0.03f) && Rand.Chance(FireUtility.ChanceToStartFireIn(item, map)))
+                            {
+                                FireUtility.TryStartFireIn(item, map, 0.1f, null);
+                            }
+                        }
+                    }
+                }
+                continue;
             }
+
+            if (destroyedAny || !regionsRebuilt)
+            {
+                if (map.regionAndRoomUpdater.AnythingToRebuild)
+                {
+                    map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                }
+                destroyedAny = false;
+                regionsRebuilt = true;
+            }
+
             Room room = regionGrid.GetValidRegionAt_NoRebuild(c)?.Room;
+            bool usesOutdoorTemp = room?.UsesOutdoorTemperature ?? false;
+
             bool roofed = roofGrid.Roofed(cIdx);
             TerrainDef terrain = terrainGrid.TerrainAt(cIdx);
-            bool usesOutdoorTemp = room?.UsesOutdoorTemperature ?? false;
 
             if (room == null || usesOutdoorTemp)
             {
-                if (outdoorMelt > 0f && snowGrid.GetDepth(c) > 0f)
+                if (hasAnySnow && outdoorMelt > 0f && snowGrid.GetDepth(c) > 0f)
                 {
                     snowGrid.AddDepth(c, 0f - outdoorMelt);
                 }
@@ -713,20 +1096,22 @@ public static class MapSpatialCache
                     if (snowRate > 0.001f)
                     {
                         __instance.AddFallenSnowAt(c, 0.046f * snowRate);
+                        hasAnySnow = true;
                     }
                     if (sandGrid != null)
                     {
                         if (sandRate > 0.001f)
                         {
                             __instance.AddFallenSandAt(c, 0.046f * sandRate);
+                            hasAnySand = true;
                         }
-                        else if (sandGrid.GetDepth(c) > 0f)
+                        else if (hasAnySand && sandGrid.GetDepth(c) > 0f)
                         {
                             sandGrid.AddDepth(c, -1f / 180f);
                         }
                     }
                 }
-                if (terrain.meltSnowRadius > 0f)
+                if (hasSpecialTerrain && terrain.meltSnowRadius > 0f && hasAnySnow)
                 {
                     WeatherBuildupUtility.AddSnowRadial(c, map, terrain.meltSnowRadius, -0.06f);
                 }
@@ -734,7 +1119,8 @@ public static class MapSpatialCache
 
             if (room != null)
             {
-                List<Thing> thingList = thingGrid.ThingsListAtFast(cIdx);
+                Building edifice = null;
+                bool edificeFetched = false;
                 for (int tIdx = thingList.Count - 1; tIdx >= 0; tIdx--)
                 {
                     Thing thing = thingList[tIdx];
@@ -749,8 +1135,33 @@ public static class MapSpatialCache
                             filth.Destroy();
                         }
                     }
-                    else if (thing.def.CanEverDeteriorate || thing is Corpse)
+                    else if (thing is Corpse)
                     {
+                        FieldAccess.CallSteadyTryDoDeteriorate(__instance, thing, roofed, usesOutdoorTemp, terrain);
+                        if (thing.Destroyed) destroyedAny = true;
+                    }
+                    else if (thing.def.CanEverDeteriorate)
+                    {
+                        if (skipZeroBaseDeter && IsGuaranteedZeroBaseDeterioration(thing))
+                        {
+                            continue;
+                        }
+                        if (skipZeroEnvDeter && thing.Spawned && thing.def.deteriorateFromEnvironmentalEffects)
+                        {
+                            if (roofed && !usesOutdoorTemp && terrain.extraDeteriorationFactor == 0f)
+                            {
+                                continue;
+                            }
+                            if (!edificeFetched)
+                            {
+                                edifice = edificeGrid[cIdx];
+                                edificeFetched = true;
+                            }
+                            if (edifice != null && edifice.def.building != null && edifice.def.building.preventDeteriorationOnTop)
+                            {
+                                continue;
+                            }
+                        }
                         FieldAccess.CallSteadyTryDoDeteriorate(__instance, thing, roofed, usesOutdoorTemp, terrain);
                         if (thing.Destroyed) destroyedAny = true;
                     }
@@ -761,10 +1172,13 @@ public static class MapSpatialCache
                     float temperature = room.Temperature;
                     if (temperature > 0f)
                     {
-                        float melt = CalcMeltAmount(temperature);
-                        if (melt > 0f && snowGrid.GetDepth(c) > 0f)
+                        if (hasAnySnow)
                         {
-                            snowGrid.AddDepth(c, 0f - melt);
+                            float melt = CalcMeltAmount(temperature);
+                            if (melt > 0f && snowGrid.GetDepth(c) > 0f)
+                            {
+                                snowGrid.AddDepth(c, 0f - melt);
+                            }
                         }
                         if (temperature > 240f)
                         {
@@ -779,37 +1193,40 @@ public static class MapSpatialCache
                             }
                         }
                     }
-                    if (terrain.heatPerTick > 0f)
+                    if (hasSpecialTerrain && terrain.heatPerTick > 0f)
                     {
                         GenTemperature.PushHeat(c, map, terrain.heatPerTick * 1666.6666f);
                     }
-                    if (sandGrid != null && sandGrid.GetDepth(c) > 0f)
+                    if (hasAnySand && sandGrid.GetDepth(c) > 0f)
                     {
                         sandGrid.AddDepth(c, -1f / 180f);
                     }
                 }
             }
 
-            if (terrain.throwFleckChance > 0f && Rand.Chance(terrain.throwFleckChance))
+            if (hasSpecialTerrain)
             {
-                FleckCreationData dataStatic = FleckMaker.GetDataStatic(c.ToVector3Shifted(), map, terrain.fleckData.fleck, terrain.fleckData.scaleRange.RandomInRange);
-                dataStatic.velocitySpeed = terrain.fleckData.velocitySpeedRange.RandomInRange;
-                dataStatic.velocityAngle = terrain.fleckData.velocityAngleRange.RandomInRange;
-                dataStatic.rotationRate = terrain.fleckData.rotationSpeedRange.RandomInRange;
-                if (!terrain.fleckData.solidTicksRange.IsZeros)
+                if (terrain.throwFleckChance > 0f && Rand.Chance(terrain.throwFleckChance))
                 {
-                    dataStatic.solidTimeOverride = terrain.fleckData.solidTicksRange.RandomInRange;
-                }
-                map.flecks.CreateFleck(dataStatic);
-            }
-
-            if (terrain.igniteRadius > 0f)
-            {
-                foreach (IntVec3 item in GenRadial.RadialCellsAround(c, terrain.igniteRadius, useCenter: true))
-                {
-                    if (item.InBounds(map) && Rand.Chance(0.03f) && Rand.Chance(FireUtility.ChanceToStartFireIn(item, map)))
+                    FleckCreationData dataStatic = FleckMaker.GetDataStatic(c.ToVector3Shifted(), map, terrain.fleckData.fleck, terrain.fleckData.scaleRange.RandomInRange);
+                    dataStatic.velocitySpeed = terrain.fleckData.velocitySpeedRange.RandomInRange;
+                    dataStatic.velocityAngle = terrain.fleckData.velocityAngleRange.RandomInRange;
+                    dataStatic.rotationRate = terrain.fleckData.rotationSpeedRange.RandomInRange;
+                    if (!terrain.fleckData.solidTicksRange.IsZeros)
                     {
-                        FireUtility.TryStartFireIn(item, map, 0.1f, null);
+                        dataStatic.solidTimeOverride = terrain.fleckData.solidTicksRange.RandomInRange;
+                    }
+                    map.flecks.CreateFleck(dataStatic);
+                }
+
+                if (terrain.igniteRadius > 0f)
+                {
+                    foreach (IntVec3 item in GenRadial.RadialCellsAround(c, terrain.igniteRadius, useCenter: true))
+                    {
+                        if (item.InBounds(map) && Rand.Chance(0.03f) && Rand.Chance(FireUtility.ChanceToStartFireIn(item, map)))
+                        {
+                            FireUtility.TryStartFireIn(item, map, 0.1f, null);
+                        }
                     }
                 }
             }
@@ -1060,6 +1477,34 @@ public static class MapSpatialCache
         MapData data = GetOrCreate(map);
         if (data != null)
         {
+            data.TerrainChangeEpoch++;
+            if (data.TerrainChangeEpoch <= 0) data.TerrainChangeEpoch = 1;
+            TerrainDef td = map != null && c.InBounds(map) ? __instance.TerrainAt(c) : null;
+            if (!data.TerrainFlagsDirty)
+            {
+                TerrainDef tempTd = map != null && c.InBounds(map) ? __instance.TempTerrainAt(c) : null;
+                if (tempTd != null)
+                {
+                    data.HasAnyTempTerrain = true;
+                    if (ModsConfig.OdysseyActive && tempTd == TerrainDefOf.ThinIce)
+                    {
+                        data.HasAnyThinIce = true;
+                    }
+                }
+                else if (data.HasAnyThinIce || data.HasAnyTempTerrain)
+                {
+                    if (data.ThinIceRescanTick < 0 && FieldAccess.TryGetPlayingTicks(out int tNow))
+                    {
+                        data.ThinIceRescanTick = tNow + 120;
+                    }
+                }
+
+                if (td != null)
+                {
+                    if (td.canFreeze) data.HasAnyFreezeableTerrain = true;
+                    if (IsSpecialSteadyTerrainDef(td)) data.HasSpecialSteadyTerrain = true;
+                }
+            }
             if (ModsConfig.IdeologyActive)
             {
                 if (data.StyleIndexBuilt && !data.StyleIndexDirty)
@@ -1068,7 +1513,6 @@ public static class MapSpatialCache
                 }
                 else
                 {
-                    TerrainDef td = c.InBounds(map) ? __instance.TerrainAt(c) : null;
                     if (data.StyledCellCount > 0 || !data.StyleIndexBuilt || TerrainHasStyleDominance(td))
                     {
                         data.StyleIndexDirty = true;
@@ -1105,6 +1549,7 @@ public static class MapSpatialCache
         {
             FastColonyThoughtCache.RemoveMap(targetMap);
             FastPathFinderPatches.InvalidateMapForGravshipLanding(targetMap);
+            FastMapAndWorldPatches.RemoveMap(targetMap);
             ReindexMap(targetMap);
         }
         Find.ColonistBar?.MarkColonistsDirty();

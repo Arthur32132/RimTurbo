@@ -611,4 +611,183 @@ internal static class FieldAccess
     // JobDriver_AttackStatic
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "startedIncapacitated")]
     public static extern ref bool AttackStaticStartedIncap(JobDriver_AttackStatic instance);
+
+    // TerrainGrid & TempTerrainManager & FreezeManager
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "tempGrid")]
+    public static extern ref TerrainDef[] TerrainGridTempGrid(TerrainGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "underGrid")]
+    public static extern ref TerrainDef[] TerrainGridUnderGrid(TerrainGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
+    public static extern ref Map TempTerrainMgrMap(TempTerrainManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "freezeManager")]
+    public static extern ref FreezeManager TempTerrainMgrFreezeMgr(TempTerrainManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cycleIndex")]
+    public static extern ref int TempTerrainMgrCycleIndex(TempTerrainManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "tmpCellsToAffect")]
+    public static extern ref List<IntVec3> FreezeMgrTmpCells(FreezeManager instance);
+
+    // WindManager
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
+    public static extern ref Map WindMgrMap(WindManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "plantMaterials")]
+    public static extern ref List<UnityEngine.Material> WindMgrPlantMaterials(WindManager dummy);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedWindSpeed")]
+    public static extern ref float WindMgrCachedWindSpeed(WindManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "plantSwayHead")]
+    public static extern ref float WindMgrPlantSwayHead(WindManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "tempAllGameConditionsAffectingMap")]
+    public static extern ref List<GameCondition> WindMgrTempConditions(WindManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "BaseWindSpeedAt")]
+    public static extern float CallWindMgrBaseWindSpeedAt(WindManager instance, int ticksAbs);
+
+    // Plant & ThingWithComps
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "comps")]
+    public static extern ref List<ThingComp> ThingWithCompsList(ThingWithComps instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "growthInt")]
+    public static extern ref float PlantGrowthInt(Plant instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ageInt")]
+    public static extern ref int PlantAgeInt(Plant instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "unlitTicks")]
+    public static extern ref int PlantUnlitTicks(Plant instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "madeLeaflessTick")]
+    public static extern ref int PlantMadeLeaflessTick(Plant instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedLabelMouseover")]
+    public static extern ref string PlantCachedLabelMouseover(Plant instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "LeafSpawnRadius")]
+    public static extern ref float PlantLeafSpawnRadius(Plant dummy);
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "LeafSpawnYMin")]
+    public static extern ref float PlantLeafSpawnYMin(Plant dummy);
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "LeafSpawnYMax")]
+    public static extern ref float PlantLeafSpawnYMax(Plant dummy);
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "DyingDamagePerTickBecauseExposedToLight")]
+    public static extern ref FloatRange PlantDyingDmgLightRange(Plant dummy);
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "PollutionDamagePerTickRange")]
+    public static extern ref FloatRange PlantPollutionDmgRange(Plant dummy);
+
+    // StatPart_EnvironmentalEffects
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "protectedByEdificeFactor")]
+    public static extern ref float EnvEffectsProtectedByEdificeFactor(StatPart_EnvironmentalEffects instance);
+
+    // FleckManager
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "systems")]
+    public static extern ref Dictionary<Type, FleckSystem> FleckMgrSystems(FleckManager instance);
+
+    // WildPlantSpawner & WildAnimalSpawner
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
+    public static extern ref Map WildPlantSpawnerMap(WildPlantSpawner instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cycleIndex")]
+    public static extern ref int WildPlantSpawnerCycleIndex(WildPlantSpawner instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "calculatedWholeMapNumDesiredPlants")]
+    public static extern ref float WildPlantDesiredPlants(WildPlantSpawner instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "calculatedWholeMapNumDesiredPlantsTmp")]
+    public static extern ref float WildPlantDesiredPlantsTmp(WildPlantSpawner instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "calculatedWholeMapNumNonZeroFertilityCells")]
+    public static extern ref int WildPlantNonZeroFert(WildPlantSpawner instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "calculatedWholeMapNumNonZeroFertilityCellsTmp")]
+    public static extern ref int WildPlantNonZeroFertTmp(WildPlantSpawner instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CacheWholeMapNumDesiredPlants")]
+    public static extern void CallWildPlantCacheDesired(WildPlantSpawner instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_HaveAnyPlantsWhichIgnoreFertility")]
+    public static extern bool CallWildPlantHaveIgnoreFert(WildPlantSpawner instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
+    public static extern ref Map WildAnimalSpawnerMap(WildAnimalSpawner instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_DesiredAnimalDensity")]
+    public static extern float CallWildAnimalDesiredDensity(WildAnimalSpawner instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_CurrentTotalAnimalWeight")]
+    public static extern float CallWildAnimalCurrentWeight(WildAnimalSpawner instance);
+
+    // Ideo & Precept_Role
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "precepts")]
+    public static extern ref List<Precept> IdeoPrecepts(Ideo instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "colonistBelieverCountCached")]
+    public static extern ref int IdeoColonistBelieverCountCached(Ideo instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "active")]
+    public static extern ref bool PreceptRoleActive(Precept_Role instance);
+
+    // WorldObjectsHolder, WorldObject, FormCaravanComp, Settlement_TraderTracker
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "worldObjects")]
+    public static extern ref List<RimWorld.Planet.WorldObject> WorldObjectsList(RimWorld.Planet.WorldObjectsHolder instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "tmpWorldObjects")]
+    public static extern ref List<RimWorld.Planet.WorldObject> WorldObjectsTmpList(RimWorld.Planet.WorldObjectsHolder dummy);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "comps")]
+    public static extern ref List<RimWorld.Planet.WorldObjectComp> WorldObjectComps(RimWorld.Planet.WorldObject instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "anyActiveThreatLastTick")]
+    public static extern ref bool FormCaravanAnyThreatLast(RimWorld.Planet.FormCaravanComp instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "stock")]
+    public static extern ref ThingOwner<Thing> SettlementTraderStock(RimWorld.Planet.Settlement_TraderTracker instance);
+
+    // WorldPawnGC, Battle, Tale_SinglePawn, Tale_DoublePawn
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "logDotgraph")]
+    public static extern ref System.Text.StringBuilder WorldPawnGCLogDotgraph(RimWorld.Planet.WorldPawnGC instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "concerns")]
+    public static extern ref HashSet<Pawn> BattleConcerns(Battle instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawnData")]
+    public static extern ref TaleData_Pawn TaleSinglePawnData(Tale_SinglePawn instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "firstPawnData")]
+    public static extern ref TaleData_Pawn TaleDoubleFirstPawnData(Tale_DoublePawn instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "secondPawnData")]
+    public static extern ref TaleData_Pawn TaleDoubleSecondPawnData(Tale_DoublePawn instance);
+
+    // QuestManager & Quest
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "historicalQuests")]
+    public static extern ref List<Quest> QuestMgrHistorical(QuestManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "activeQuests")]
+    public static extern ref List<Quest> QuestMgrActive(QuestManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cleanedUp")]
+    public static extern ref bool QuestCleanedUp(Quest instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "parts")]
+    public static extern ref List<QuestPart> QuestParts(Quest instance);
+
+    // PowerNet
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "partsWantingPowerOn")]
+    public static extern ref List<CompPowerTrader> PowerNetWantingOn(PowerNet dummy);
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "potentialShutdownParts")]
+    public static extern ref List<CompPowerTrader> PowerNetPotentialShutdown(PowerNet dummy);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ChangeStoredEnergy")]
+    public static extern void CallPowerNetChangeStoredEnergy(PowerNet instance, float extra);
 }

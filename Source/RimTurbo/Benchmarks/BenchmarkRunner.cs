@@ -5748,6 +5748,692 @@ public static class BenchmarkRunner
                 extHooks40Ok,
                 $"StunnedCooldownPaused={stunnedCooldownPausedOk}, InteractionsClear={interactionsClearOk}, LargeBuildingDistSq={largeBuildingDistSqOk}, MultiFactionRaiderTarget={multiFactionRaiderTargetOk}, ExtHooks40={extHooks40Ok} (skill={_extSkillIntervalHits40}, undraft={_extAutoUndraftHits40}, food={_extFoodFallHits40}, enemies={_extEnemiesNearbyHits40}, growth={_extGrowthSeasonHits40}, stance={_extStanceBusyHits40}), ErrorsDelta={_errorCount - errBefore40}");
 
+            // Test 41: Stage 2 — Plant.TickLong parity, SteadyEnvironmentEffects & MapPreTick/MapPostTick parity,
+            //          WorldTick/WorldPawns/WorldPawnGC/QuestManager stress (220+ world pawns) & External Harmony compatibility
+            int errBefore41 = _errorCount;
+            bool plantDayParityOk = false;
+            bool plantMatureParityOk = false;
+            bool plantNightPauseOk = false;
+            bool plantColdDeathOk = false;
+            bool plantPollutionDeathOk = !ModsConfig.BiotechActive;
+            bool plantRoofSunLampOk = false;
+            bool steadyRainDeteriorateOk = false;
+            bool steadyIndoorCorpseOk = false;
+            bool steadySnowBuildMeltOk = false;
+            bool mapPrePostWindTempOk = false;
+            bool worldPawnsGcParityOk = false;
+            bool worldPawnsStressTickOk = false;
+            bool extHooks41Ok = false;
+            string diag41 = "";
+            {
+                bool prevOpt41 = RimTurboMod.Settings.enableOptimizations;
+                bool prevPar41 = RimTurboMod.Settings.enableParallelTicking;
+                int origTicksGame41 = Find.TickManager.TicksGame;
+                float? origBiomeConstTemp41 = map.Biome.constantOutdoorTemperature;
+                WeatherDef origCurWeather41 = map.weatherManager.curWeather;
+                WeatherDef origLastWeather41 = map.weatherManager.lastWeather;
+                int origCurWeatherAge41 = map.weatherManager.curWeatherAge;
+                int origSteadyCycle41 = FieldAccess.SteadyEnvCycleIndex(map.steadyEnvironmentEffects);
+
+                Plant optPlant41 = null, vanPlant41 = null;
+                Plant optCold41 = null, vanCold41 = null;
+                Plant optPol41 = null, vanPol41 = null;
+                Plant roofPlant41 = null;
+                Thing sunLamp41 = null;
+                Thing outItem41 = null, inItem41 = null;
+                Corpse inCorpse41 = null;
+                Pawn corpsePawn41 = null;
+                IntVec3 cellA41 = IntVec3.Invalid, cellB41 = IntVec3.Invalid;
+                IntVec3 outCell41 = IntVec3.Invalid, inCell41 = IntVec3.Invalid;
+                bool setRoofOnA41 = false;
+                bool pollutedA41 = false, pollutedB41 = false;
+                bool placedThinIce41 = false;
+                List<Pawn> stressWorldPawns41 = new List<Pawn>(240);
+                Pawn forceKeptPawn41 = null;
+                Quest tempActiveQuest41 = null;
+                Quest tempHistQuest41 = null;
+                var extHarm41 = new Harmony("test.ext.stage2.t41");
+
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    RimTurboMod.Settings.enableParallelTicking = false;
+
+                    // Locate two adjacent unroofed, unlit-by-glowers, fertile outdoor cells
+                    foreach (IntVec3 c in map.AllCells)
+                    {
+                        if (c.x < 12 || c.z < 12 || c.x > map.Size.x - 14 || c.z > map.Size.z - 14) continue;
+                        IntVec3 c2 = c + IntVec3.East;
+                        if (map.roofGrid.Roofed(c) || map.roofGrid.Roofed(c2)) continue;
+                        if (map.fertilityGrid.FertilityAt(c) < 1f || map.fertilityGrid.FertilityAt(c2) < 1f) continue;
+                        if (c.GetEdifice(map) != null || c2.GetEdifice(map) != null) continue;
+                        if (c.GetPlant(map) != null || c2.GetPlant(map) != null) continue;
+                        if (!c.Standable(map) || !c2.Standable(map)) continue;
+                        if (ModsConfig.BiotechActive && map.pollutionGrid != null && (map.pollutionGrid.IsPolluted(c) || map.pollutionGrid.IsPolluted(c2))) continue;
+                        Room r1 = c.GetRoom(map);
+                        Room r2 = c2.GetRoom(map);
+                        if (r1 == null || r2 == null || !r1.UsesOutdoorTemperature || !r2.UsesOutdoorTemperature) continue;
+                        // Ensure no artificial glower illuminates c (temporarily check roofed glow)
+                        map.roofGrid.SetRoof(c, RoofDefOf.RoofConstructed);
+                        float darkCheck = map.glowGrid.GroundGlowAt(c);
+                        map.roofGrid.SetRoof(c, null);
+                        if (darkCheck > 0.01f) continue;
+                        cellA41 = c;
+                        cellB41 = c2;
+                        outCell41 = c;
+                        break;
+                    }
+
+                    // Locate a roofed indoor cell inside a non-outdoor room (no edifice/corpse/blocking thing)
+                    foreach (IntVec3 c in map.AllCells)
+                    {
+                        if (!map.roofGrid.Roofed(c) || !c.Standable(map)) continue;
+                        if (c.GetEdifice(map) != null || c.GetFirstItem(map) != null) continue;
+                        Room r = c.GetRoom(map);
+                        if (r != null && !r.UsesOutdoorTemperature && !r.PsychologicallyOutdoors && r.CellCount >= 4)
+                        {
+                            inCell41 = c;
+                            break;
+                        }
+                    }
+
+                    ThingDef riceDef = DefDatabase<ThingDef>.GetNamed("Plant_Rice");
+                    MapSpatialCache.MapData md41 = MapSpatialCache.GetOrCreate(map);
+
+                    // --- 41a. Plant.TickLong parity ---
+                    if (cellA41.IsValid && cellB41.IsValid && riceDef != null)
+                    {
+                        float lon = map.Tile.Valid && Find.WorldGrid != null ? Find.WorldGrid.LongLatOf(map.Tile).x : 0f;
+                        long localOff = GenDate.LocalTicksOffsetFromLongitude(lon);
+                        int curAbs = GenTicks.TicksAbs;
+                        int baseDayStartAbs = curAbs - (int)GenMath.PositiveMod(curAbs + localOff, 60000L);
+                        int noonTicksGame = origTicksGame41 + (baseDayStartAbs + 30000 - curAbs);
+                        if (noonTicksGame < 60000) noonTicksGame += 60000;
+                        int midnightTicksGame = noonTicksGame - 27000; // dayPct = 0.05 (deep night -> Resting = true)
+
+                        // Daytime growth & maturation parity
+                        Find.TickManager.DebugSetTicksGame(noonTicksGame);
+                        map.Biome.constantOutdoorTemperature = 21f;
+                        cellA41.GetRoom(map)?.TempTracker.EqualizeTemperature();
+                        cellB41.GetRoom(map)?.TempTracker.EqualizeTemperature();
+                        map.skyManager.SkyManagerUpdate();
+                        if (md41 != null) md41.PlantTickPreparedTick = -1;
+
+                        optPlant41 = (Plant)GenSpawn.Spawn(ThingMaker.MakeThing(riceDef), cellA41, map);
+                        vanPlant41 = (Plant)GenSpawn.Spawn(ThingMaker.MakeThing(riceDef), cellB41, map);
+                        optPlant41.Growth = 0.25f;
+                        vanPlant41.Growth = 0.25f;
+                        FieldAccess.PlantAgeInt(optPlant41) = 1000;
+                        FieldAccess.PlantAgeInt(vanPlant41) = 1000;
+
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        optPlant41.TickLong();
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        vanPlant41.TickLong();
+                        RimTurboMod.Settings.enableOptimizations = true;
+
+                        plantDayParityOk = optPlant41.Growth > 0.25f &&
+                                           Mathf.Abs(optPlant41.Growth - vanPlant41.Growth) < 1e-5f &&
+                                           optPlant41.Age == vanPlant41.Age &&
+                                           FieldAccess.PlantUnlitTicks(optPlant41) == 0 &&
+                                           FieldAccess.PlantUnlitTicks(vanPlant41) == 0;
+
+                        // Maturation clamping parity
+                        optPlant41.Growth = 0.99f;
+                        vanPlant41.Growth = 0.99f;
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        optPlant41.TickLong();
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        vanPlant41.TickLong();
+                        RimTurboMod.Settings.enableOptimizations = true;
+
+                        plantMatureParityOk = optPlant41.Growth >= 0.9999f &&
+                                              Mathf.Abs(optPlant41.Growth - vanPlant41.Growth) < 1e-5f &&
+                                              optPlant41.HarvestableNow && vanPlant41.HarvestableNow &&
+                                              optPlant41.LifeStage == PlantLifeStage.Mature;
+
+                        // Nighttime pause (Resting) parity
+                        Find.TickManager.DebugSetTicksGame(midnightTicksGame);
+                        map.skyManager.SkyManagerUpdate();
+                        if (md41 != null) md41.PlantTickPreparedTick = -1;
+                        optPlant41.Growth = 0.40f;
+                        vanPlant41.Growth = 0.40f;
+                        FieldAccess.PlantUnlitTicks(optPlant41) = 0;
+                        FieldAccess.PlantUnlitTicks(vanPlant41) = 0;
+
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        optPlant41.TickLong();
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        vanPlant41.TickLong();
+                        RimTurboMod.Settings.enableOptimizations = true;
+
+                        plantNightPauseOk = Mathf.Abs(optPlant41.Growth - 0.40f) < 1e-6f &&
+                                            Mathf.Abs(vanPlant41.Growth - 0.40f) < 1e-6f &&
+                                            FieldAccess.PlantUnlitTicks(optPlant41) == FieldAccess.PlantUnlitTicks(vanPlant41);
+
+                        optPlant41.Destroy(); optPlant41 = null;
+                        vanPlant41.Destroy(); vanPlant41 = null;
+
+                        // Cold pause (-5C: below minGrowthTemperature=0C but above leafless thresh) + cold death (-30C -> MakeLeafless(Cold) & die!)
+                        Find.TickManager.DebugSetTicksGame(noonTicksGame);
+                        map.Biome.constantOutdoorTemperature = 21f;
+                        cellA41.GetRoom(map)?.TempTracker.EqualizeTemperature();
+                        cellB41.GetRoom(map)?.TempTracker.EqualizeTemperature();
+                        map.skyManager.SkyManagerUpdate();
+                        optCold41 = (Plant)GenSpawn.Spawn(ThingMaker.MakeThing(riceDef), cellA41, map);
+                        vanCold41 = (Plant)GenSpawn.Spawn(ThingMaker.MakeThing(riceDef), cellB41, map);
+                        optCold41.Growth = 0.40f;
+                        vanCold41.Growth = 0.40f;
+                        bool coldAliveBefore = !optCold41.Destroyed && !vanCold41.Destroyed;
+
+                        // -5C: paused in cold (growth unchanged, stays alive)
+                        map.Biome.constantOutdoorTemperature = -5f;
+                        cellA41.GetRoom(map)?.TempTracker.EqualizeTemperature();
+                        cellB41.GetRoom(map)?.TempTracker.EqualizeTemperature();
+                        if (md41 != null) md41.PlantTickPreparedTick = -1;
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        optCold41.TickLong();
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        vanCold41.TickLong();
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        bool coldPausedOk = !optCold41.Destroyed && !vanCold41.Destroyed &&
+                                            Mathf.Abs(optCold41.Growth - 0.40f) < 1e-6f &&
+                                            Mathf.Abs(vanCold41.Growth - 0.40f) < 1e-6f;
+
+                        // -30C: freezing death (both MakeLeafless(Cold) & die!)
+                        map.Biome.constantOutdoorTemperature = -30f;
+                        cellA41.GetRoom(map)?.TempTracker.EqualizeTemperature();
+                        cellB41.GetRoom(map)?.TempTracker.EqualizeTemperature();
+                        if (md41 != null) md41.PlantTickPreparedTick = -1;
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        optCold41.TickLong();
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        vanCold41.TickLong();
+                        RimTurboMod.Settings.enableOptimizations = true;
+
+                        plantColdDeathOk = coldAliveBefore && coldPausedOk && optCold41.Destroyed && vanCold41.Destroyed;
+                        if (!optCold41.Destroyed) optCold41.Destroy(); optCold41 = null;
+                        if (!vanCold41.Destroyed) vanCold41.Destroy(); vanCold41 = null;
+
+                        // Pollution/poison death parity (Biotech: spawn on clean soil, then pollute -> both stay alive until TickLong(), then both die/rot identically!)
+                        map.Biome.constantOutdoorTemperature = 21f;
+                        cellA41.GetRoom(map)?.TempTracker.EqualizeTemperature();
+                        cellB41.GetRoom(map)?.TempTracker.EqualizeTemperature();
+                        if (ModsConfig.BiotechActive && map.pollutionGrid != null)
+                        {
+                            optPol41 = (Plant)GenSpawn.Spawn(ThingMaker.MakeThing(riceDef), cellA41, map);
+                            vanPol41 = (Plant)GenSpawn.Spawn(ThingMaker.MakeThing(riceDef), cellB41, map);
+                            optPol41.Growth = 0.40f;
+                            vanPol41.Growth = 0.40f;
+                            bool polAliveBefore = !optPol41.Destroyed && !vanPol41.Destroyed;
+
+                            map.pollutionGrid.SetPolluted(cellA41, true, silent: true); pollutedA41 = true;
+                            map.pollutionGrid.SetPolluted(cellB41, true, silent: true); pollutedB41 = true;
+                            if (md41 != null) md41.PlantTickPreparedTick = -1;
+
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            optPol41.TickLong();
+                            RimTurboMod.Settings.enableOptimizations = false;
+                            vanPol41.TickLong();
+                            RimTurboMod.Settings.enableOptimizations = true;
+
+                            plantPollutionDeathOk = polAliveBefore &&
+                                                    optPol41.Destroyed == vanPol41.Destroyed &&
+                                                    (optPol41.Destroyed || optPol41.HitPoints == vanPol41.HitPoints);
+                            if (!optPol41.Destroyed) optPol41.Destroy(); optPol41 = null;
+                            if (!vanPol41.Destroyed) vanPol41.Destroy(); vanPol41 = null;
+                            map.pollutionGrid.SetPolluted(cellA41, false, silent: true); pollutedA41 = false;
+                            map.pollutionGrid.SetPolluted(cellB41, false, silent: true); pollutedB41 = false;
+                        }
+
+                        // Roof cutoff & SunLamp growth restoration
+                        if (md41 != null) md41.PlantTickPreparedTick = -1;
+                        roofPlant41 = (Plant)GenSpawn.Spawn(ThingMaker.MakeThing(riceDef), cellA41, map);
+                        roofPlant41.Growth = 0.30f;
+                        FieldAccess.PlantUnlitTicks(roofPlant41) = 0;
+
+                        map.roofGrid.SetRoof(cellA41, RoofDefOf.RoofConstructed);
+                        setRoofOnA41 = true;
+                        map.glowGrid.GlowGridUpdate_First();
+                        float darkRate = roofPlant41.GrowthRate;
+                        roofPlant41.TickLong();
+                        bool roofStoppedOk = darkRate < 0.001f &&
+                                             Mathf.Abs(roofPlant41.Growth - 0.30f) < 1e-6f &&
+                                             FieldAccess.PlantUnlitTicks(roofPlant41) == 2000;
+
+                        ThingDef lampDef = DefDatabase<ThingDef>.GetNamedSilentFail("SunLamp");
+                        bool lampResumedOk = false;
+                        if (lampDef != null)
+                        {
+                            sunLamp41 = GenSpawn.Spawn(ThingMaker.MakeThing(lampDef), cellB41, map);
+                            CompGlower glower = sunLamp41.TryGetComp<CompGlower>();
+                            glower?.ForceRegister(map);
+                            map.glowGrid.GlowGridUpdate_First();
+                            if (md41 != null) md41.PlantTickPreparedTick = -1;
+                            float litRate = roofPlant41.GrowthRate;
+                            roofPlant41.TickLong();
+                            lampResumedOk = litRate > 0.5f &&
+                                            roofPlant41.Growth > 0.30f &&
+                                            FieldAccess.PlantUnlitTicks(roofPlant41) == 0;
+                            glower?.UpdateLit(map);
+                            sunLamp41.Destroy(); sunLamp41 = null;
+                            map.glowGrid.GlowGridUpdate_First();
+                        }
+                        map.roofGrid.SetRoof(cellA41, null);
+                        setRoofOnA41 = false;
+                        roofPlant41.Destroy(); roofPlant41 = null;
+                        plantRoofSunLampOk = roofStoppedOk && lampResumedOk;
+                    }
+
+                    // --- 41b. SteadyEnvironmentEffects & MapPreTick/MapPostTick parity ---
+                    if (outCell41.IsValid && inCell41.IsValid)
+                    {
+                        WeatherDef rainDef = DefDatabase<WeatherDef>.GetNamedSilentFail("Rain") ?? WeatherDefOf.Clear;
+                        WeatherDef snowDef = DefDatabase<WeatherDef>.GetNamedSilentFail("SnowHard") ?? DefDatabase<WeatherDef>.GetNamedSilentFail("SnowGentle");
+                        ThingDef shirtDef = DefDatabase<ThingDef>.GetNamedSilentFail("Apparel_BasicShirt");
+                        ThingDef clothDef = ThingDefOf.Cloth;
+
+                        List<IntVec3> randCells = map.cellsInRandomOrder.GetAll();
+                        int outRandIdx = randCells.IndexOf(outCell41);
+                        int inRandIdx = randCells.IndexOf(inCell41);
+
+                        if (shirtDef != null && clothDef != null && outRandIdx >= 0 && inRandIdx >= 0)
+                        {
+                            outItem41 = GenSpawn.Spawn(ThingMaker.MakeThing(shirtDef, clothDef), outCell41, map);
+                            inItem41 = GenSpawn.Spawn(ThingMaker.MakeThing(shirtDef, clothDef), inCell41, map);
+                            int outHpStart = outItem41.HitPoints;
+                            int inHpStart = inItem41.HitPoints;
+
+                            // Indoor Corpse wearing cloth shirt (unspawned apparel MUST STILL deteriorate!)
+                            corpsePawn41 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(
+                                PawnKindDefOf.SpaceRefugee, Faction.OfAncientsHostile, PawnGenerationContext.NonPlayer,
+                                forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false));
+                            Apparel corpseShirt = (Apparel)ThingMaker.MakeThing(shirtDef, clothDef);
+                            corpsePawn41.apparel.Wear(corpseShirt, dropReplacedApparel: false);
+                            int corpseShirtHpStart = corpseShirt.HitPoints;
+                            GenSpawn.Spawn(corpsePawn41, inCell41, map);
+                            corpsePawn41.Kill(null);
+                            inCorpse41 = corpsePawn41.Corpse;
+
+                            map.Biome.constantOutdoorTemperature = 20f;
+                            map.weatherManager.curWeather = rainDef;
+                            map.weatherManager.lastWeather = rainDef;
+                            map.weatherManager.curWeatherAge = 2000;
+
+                            // Repeatedly aim SteadyEnvironmentEffects cycleIndex directly at outCell41 and inCell41!
+                            for (int s = 0; s < 180; s++)
+                            {
+                                FieldAccess.SteadyEnvCycleIndex(map.steadyEnvironmentEffects) = outRandIdx;
+                                map.steadyEnvironmentEffects.SteadyEnvironmentEffectsTick();
+                                FieldAccess.SteadyEnvCycleIndex(map.steadyEnvironmentEffects) = inRandIdx;
+                                map.steadyEnvironmentEffects.SteadyEnvironmentEffectsTick();
+                            }
+
+                            steadyRainDeteriorateOk = (outItem41.Destroyed || outItem41.HitPoints < outHpStart) &&
+                                                      !inItem41.Destroyed && inItem41.HitPoints == inHpStart;
+                            steadyIndoorCorpseOk = corpseShirt.Destroyed || corpseShirt.HitPoints < corpseShirtHpStart;
+
+                            if (!outItem41.Destroyed) outItem41.Destroy(); outItem41 = null;
+                            if (!inItem41.Destroyed) inItem41.Destroy(); inItem41 = null;
+                            if (inCorpse41 != null && !inCorpse41.Destroyed) inCorpse41.Destroy(); inCorpse41 = null;
+
+                            // Snow buildup (-10C + snow weather) and melt (+25C + clear weather)
+                            map.snowGrid.SetDepth(outCell41, 0f);
+                            if (snowDef != null)
+                            {
+                                map.Biome.constantOutdoorTemperature = -10f;
+                                map.weatherManager.curWeather = snowDef;
+                                map.weatherManager.lastWeather = snowDef;
+                                map.weatherManager.curWeatherAge = 2000;
+                                for (int s = 0; s < 15; s++)
+                                {
+                                    FieldAccess.SteadyEnvCycleIndex(map.steadyEnvironmentEffects) = outRandIdx;
+                                    map.steadyEnvironmentEffects.SteadyEnvironmentEffectsTick();
+                                }
+                                float snowAfterBuild = map.snowGrid.GetDepth(outCell41);
+
+                                map.Biome.constantOutdoorTemperature = 25f;
+                                map.weatherManager.curWeather = WeatherDefOf.Clear;
+                                map.weatherManager.lastWeather = WeatherDefOf.Clear;
+                                map.weatherManager.curWeatherAge = 2000;
+                                for (int s = 0; s < 15; s++)
+                                {
+                                    FieldAccess.SteadyEnvCycleIndex(map.steadyEnvironmentEffects) = outRandIdx;
+                                    map.steadyEnvironmentEffects.SteadyEnvironmentEffectsTick();
+                                }
+                                float snowAfterMelt = map.snowGrid.GetDepth(outCell41);
+                                steadySnowBuildMeltOk = snowAfterBuild > 0.05f && snowAfterMelt < snowAfterBuild;
+                            }
+                            else
+                            {
+                                steadySnowBuildMeltOk = true;
+                            }
+                            map.snowGrid.SetDepth(outCell41, 0f);
+                        }
+
+                        // MapPreTick (WindManager + shader flush in MapUpdate + TempTerrainManager QueueRemoveTerrain/ThinIce) & MapPostTick
+                        float swayBefore = FieldAccess.WindMgrPlantSwayHead(map.windManager);
+                        int flushBefore = FastMapAndWorldPatches.DiagWindShaderFlushCount;
+                        bool tempDrainOk = true;
+                        if (ModsConfig.OdysseyActive && TerrainDefOf.ThinIce != null && map.tempTerrain != null)
+                        {
+                            map.Biome.constantOutdoorTemperature = 25f;
+                            map.terrainGrid.SetTempTerrain(outCell41, TerrainDefOf.ThinIce);
+                            placedThinIce41 = true;
+                            map.tempTerrain.QueueRemoveTerrain(outCell41, Find.TickManager.TicksGame);
+                        }
+                        map.MapPreTick();
+                        map.MapPostTick();
+                        if (placedThinIce41)
+                        {
+                            tempDrainOk = map.terrainGrid.TempTerrainAt(outCell41) == null;
+                            placedThinIce41 = false;
+                        }
+                        map.MapUpdate();
+                        float swayAfter = FieldAccess.WindMgrPlantSwayHead(map.windManager);
+                        bool swayUpdated = !Prefs.PlantWindSway || swayAfter != swayBefore;
+                        bool flushOk = !WorldRendererUtility.DrawingMap || Find.CurrentMap != map || FastMapAndWorldPatches.DiagWindShaderFlushCount > flushBefore;
+                        mapPrePostWindTempOk = swayUpdated && flushOk && tempDrainOk;
+                    }
+
+                    // --- 41c. WorldTick / WorldPawns / WorldPawnGC / QuestManager stress test (220 world pawns) ---
+                    WorldPawns wp41 = Find.WorldPawns;
+                    Faction nonPlayerFac = Find.FactionManager.AllFactionsListForReading.FirstOrDefault(f => f != null && !f.IsPlayer && f.def.humanlikeFaction);
+                    PawnKindDef wpKind = PawnKindDefOf.SpaceRefugee;
+
+                    // Spawn 216 additional alive & dead world pawns FIRST (saturates RandomlyKept=10 well before kinParent & stresses WorldPawnsTick/GC)
+                    for (int i = 0; i < 216; i++)
+                    {
+                        Pawn sp = PawnGenerator.GeneratePawn(new PawnGenerationRequest(
+                            wpKind, nonPlayerFac, PawnGenerationContext.NonPlayer,
+                            forceGenerateNewPawn: true, allowDead: (i % 3 == 0), allowDowned: false, canGeneratePawnRelations: false));
+                        wp41.PassToWorld(sp, PawnDiscardDecideMode.Decide);
+                        stressWorldPawns41.Add(sp);
+                    }
+
+                    // Ex-colonist in WorldPawns + blood relative (Parent) in WorldPawns (after 216 pawns -> never RandomlyKept; MUST be kept via "Relationship"!)
+                    Pawn exColonist = PawnGenerator.GeneratePawn(new PawnGenerationRequest(wpKind, Faction.OfPlayer, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false));
+                    exColonist.records.RecordsTickMothballed(5000);
+                    Pawn kinParent = PawnGenerator.GeneratePawn(new PawnGenerationRequest(wpKind, nonPlayerFac, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false));
+                    exColonist.relations.AddDirectRelation(PawnRelationDefOf.Parent, kinParent);
+                    wp41.PassToWorld(exColonist, PawnDiscardDecideMode.Decide);
+                    exColonist.SetFactionDirect(Faction.OfPlayer); // Notify_PassedToWorld reassigns Free player pawns; restore player faction like kidnapped/caravan/pod colonists
+                    wp41.PassToWorld(kinParent, PawnDiscardDecideMode.Decide);
+                    stressWorldPawns41.Add(exColonist);
+                    stressWorldPawns41.Add(kinParent);
+
+                    // Force-kept pawn
+                    forceKeptPawn41 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(wpKind, nonPlayerFac, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false));
+                    wp41.PassToWorld(forceKeptPawn41, PawnDiscardDecideMode.KeepForever);
+                    stressWorldPawns41.Add(forceKeptPawn41);
+
+                    // Quest-reserved pawn + empty cleaned-up historical quest
+                    Pawn questPawn41 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(wpKind, nonPlayerFac, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false));
+                    wp41.PassToWorld(questPawn41, PawnDiscardDecideMode.Decide);
+                    stressWorldPawns41.Add(questPawn41);
+
+                    tempActiveQuest41 = Quest.MakeRaw();
+                    tempActiveQuest41.SetInitiallyAccepted();
+                    var reservePart41 = new QuestPart_ReservePawns();
+                    reservePart41.pawns.Add(questPawn41);
+                    tempActiveQuest41.AddPart(reservePart41);
+                    FieldAccess.QuestMgrActive(Find.QuestManager).Add(tempActiveQuest41);
+
+                    tempHistQuest41 = Quest.MakeRaw();
+                    FieldAccess.QuestCleanedUp(tempHistQuest41) = true;
+                    FieldAccess.QuestMgrHistorical(Find.QuestManager).Add(tempHistQuest41);
+
+                    int gcFastBefore = FastMapAndWorldPatches.DiagWorldPawnGCFastPassCount;
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    Dictionary<Pawn, string> keptOpt = wp41.gc.AccumulatePawnGCDataImmediate();
+                    int gcFastAfter = FastMapAndWorldPatches.DiagWorldPawnGCFastPassCount;
+
+                    RimTurboMod.Settings.enableOptimizations = false;
+                    Dictionary<Pawn, string> keptVan = wp41.gc.AccumulatePawnGCDataImmediate();
+                    RimTurboMod.Settings.enableOptimizations = true;
+
+                    bool dictExactMatch = keptOpt.Count == keptVan.Count;
+                    if (dictExactMatch)
+                    {
+                        foreach (var kv in keptVan)
+                        {
+                            if (!keptOpt.TryGetValue(kv.Key, out string optReason) || optReason != kv.Value)
+                            {
+                                dictExactMatch = false;
+                                diag41 = $"GCMismatch pawn={kv.Key.thingIDNumber} van={kv.Value} opt={optReason ?? "<missing>"}";
+                                break;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        diag41 = $"GCCountMismatch opt={keptOpt.Count} van={keptVan.Count}";
+                    }
+
+                    bool factionLeadersKept = true;
+                    foreach (Faction f in Find.FactionManager.AllFactionsListForReading)
+                    {
+                        if (f?.leader != null && wp41.Contains(f.leader) && !keptOpt.ContainsKey(f.leader))
+                        {
+                            factionLeadersKept = false;
+                            break;
+                        }
+                    }
+
+                    bool exColKept = keptOpt.TryGetValue(exColonist, out string exColReason) && exColReason == "Colonist";
+                    bool kinKept = keptOpt.TryGetValue(kinParent, out string kinReason) && kinReason == "Relationship";
+                    bool forceKeptOk = keptOpt.TryGetValue(forceKeptPawn41, out string fkReason) && fkReason == "ForceKept";
+                    bool questKeptOk = keptOpt.TryGetValue(questPawn41, out string qReason) && qReason == "ReservedByQuest";
+
+                    worldPawnsGcParityOk = gcFastAfter > gcFastBefore &&
+                                           dictExactMatch &&
+                                           exColKept &&
+                                           kinKept &&
+                                           forceKeptOk &&
+                                           questKeptOk &&
+                                           factionLeadersKept;
+                    if (!worldPawnsGcParityOk && string.IsNullOrEmpty(diag41))
+                    {
+                        diag41 = $"gcFast={gcFastAfter - gcFastBefore},exCol={exColReason ?? "<none>"},kin={kinReason ?? "<none>"},fk={fkReason ?? "<none>"},quest={qReason ?? "<none>"},leaders={factionLeadersKept}";
+                    }
+
+                    // Tick WorldTick, WorldPawnsTick, QuestManagerTick 10 times under 220+ world pawn stress
+                    int errStressStart = _errorCount;
+                    for (int t = 0; t < 10; t++)
+                    {
+                        Find.World.WorldTick();
+                        Find.QuestManager.QuestManagerTick();
+                    }
+                    worldPawnsStressTickOk = _errorCount == errStressStart;
+
+                    // --- 41d. External Harmony compatibility for Stage 2 patches ---
+                    _extPlantTickLongHits41 = 0;
+                    _extSteadyEnvHits41 = 0;
+                    _extTempTerrainHits41 = 0;
+                    _extWindTickHits41 = 0;
+                    _extWorldPawnsHits41 = 0;
+                    _extWorldPawnGCHits41 = 0;
+                    _extQuestMgrHits41 = 0;
+                    _extIdeoTickHits41 = 0;
+                    _extRitualDateHits41 = 0;
+                    _extWorldObjectsHits41 = 0;
+                    _extWorldPathGridHits41 = 0;
+                    _extFleckTickHits41 = 0;
+                    _extWildPlantHits41 = 0;
+                    _extWildAnimalHits41 = 0;
+                    _extPowerNetHits41 = 0;
+                    _extMapCompHits41 = 0;
+                    _extWorldCompHits41 = 0;
+
+                    extHarm41.Patch(AccessTools.Method(typeof(Plant), nameof(Plant.TickLong)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtPlantTickLongPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.SteadyEnvironmentEffectsTick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtSteadyEnvPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(TempTerrainManager), nameof(TempTerrainManager.Tick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtTempTerrainPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(WindManager), nameof(WindManager.WindManagerTick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtWindTickPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(WorldPawns), nameof(WorldPawns.WorldPawnsTick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtWorldPawnsPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(WorldPawnGC), "AccumulatePawnGCData", new[] { typeof(Dictionary<Pawn, string>) }),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtWorldPawnGCPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(QuestManager), nameof(QuestManager.QuestManagerTick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtQuestMgrPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(Ideo), nameof(Ideo.IdeoTick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtIdeoTickPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(RitualObligationTrigger_Date), nameof(RitualObligationTrigger_Date.Tick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtRitualDatePrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(WorldObjectsHolder), nameof(WorldObjectsHolder.WorldObjectsHolderTick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtWorldObjectsPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(WorldPathGrid), nameof(WorldPathGrid.WorldPathGridTick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtWorldPathGridPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(FleckManager), nameof(FleckManager.FleckManagerTick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtFleckTickPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(WildPlantSpawner), "WildPlantSpawnerTickInternal"),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtWildPlantPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(WildAnimalSpawner), nameof(WildAnimalSpawner.WildAnimalSpawnerTick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtWildAnimalPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(PowerNet), nameof(PowerNet.PowerNetTick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtPowerNetPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(MapComponentUtility), nameof(MapComponentUtility.MapComponentTick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtMapCompPrefix41)));
+                    extHarm41.Patch(AccessTools.Method(typeof(WorldComponentUtility), nameof(WorldComponentUtility.WorldComponentTick)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtWorldCompPrefix41)));
+
+                    ModCompatibility.RefreshAllExternalPatchFlags();
+
+                    Plant samplePlant41 = map.listerThings.ThingsInGroup(ThingRequestGroup.Plant).OfType<Plant>().FirstOrDefault();
+                    samplePlant41?.TickLong();
+                    map.steadyEnvironmentEffects.SteadyEnvironmentEffectsTick();
+                    map.tempTerrain?.Tick();
+                    map.windManager.WindManagerTick();
+                    wp41.WorldPawnsTick();
+                    _ = wp41.gc.AccumulatePawnGCDataImmediate();
+                    Find.QuestManager.QuestManagerTick();
+                    Find.WorldObjects.WorldObjectsHolderTick();
+                    Find.WorldPathGrid.WorldPathGridTick();
+                    map.flecks.FleckManagerTick();
+                    map.wildPlantSpawner.WildPlantSpawnerTick();
+                    map.wildAnimalSpawner.WildAnimalSpawnerTick();
+                    MapComponentUtility.MapComponentTick(map);
+                    WorldComponentUtility.WorldComponentTick(Find.World);
+
+                    bool hasNet41 = map.powerNetManager.AllNetsListForReading.Count > 0;
+                    if (hasNet41) map.powerNetManager.AllNetsListForReading[0].PowerNetTick();
+
+                    bool hasIdeo41 = ModsConfig.IdeologyActive && Find.IdeoManager?.IdeosListForReading?.Count > 0;
+                    bool hasDateTrig41 = false;
+                    if (hasIdeo41)
+                    {
+                        foreach (Ideo id in Find.IdeoManager.IdeosListForReading)
+                        {
+                            id.IdeoTick();
+                            foreach (Precept pr in id.PreceptsListForReading)
+                            {
+                                if (pr is Precept_Ritual rit && rit.obligationTriggers != null)
+                                {
+                                    foreach (RitualObligationTrigger trig in rit.obligationTriggers)
+                                    {
+                                        if (trig is RitualObligationTrigger_Date dt)
+                                        {
+                                            dt.Tick();
+                                            hasDateTrig41 = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (hasDateTrig41) break;
+                            }
+                            if (hasDateTrig41) break;
+                        }
+                    }
+
+                    extHooks41Ok = (samplePlant41 == null || _extPlantTickLongHits41 > 0) &&
+                                   _extSteadyEnvHits41 > 0 &&
+                                   (map.tempTerrain == null || _extTempTerrainHits41 > 0) &&
+                                   _extWindTickHits41 > 0 &&
+                                   _extWorldPawnsHits41 > 0 &&
+                                   _extWorldPawnGCHits41 > 0 &&
+                                   _extQuestMgrHits41 > 0 &&
+                                   (!hasIdeo41 || _extIdeoTickHits41 > 0) &&
+                                   (!hasDateTrig41 || _extRitualDateHits41 > 0) &&
+                                   _extWorldObjectsHits41 > 0 &&
+                                   _extWorldPathGridHits41 > 0 &&
+                                   _extFleckTickHits41 > 0 &&
+                                   _extWildPlantHits41 > 0 &&
+                                   _extWildAnimalHits41 > 0 &&
+                                   (!hasNet41 || _extPowerNetHits41 > 0) &&
+                                   _extMapCompHits41 > 0 &&
+                                   _extWorldCompHits41 > 0;
+                }
+                finally
+                {
+                    extHarm41.UnpatchAll("test.ext.stage2.t41");
+                    ModCompatibility.RefreshAllExternalPatchFlags();
+
+                    if (sunLamp41 != null && !sunLamp41.Destroyed) sunLamp41.Destroy();
+                    if (optPlant41 != null && !optPlant41.Destroyed) optPlant41.Destroy();
+                    if (vanPlant41 != null && !vanPlant41.Destroyed) vanPlant41.Destroy();
+                    if (optCold41 != null && !optCold41.Destroyed) optCold41.Destroy();
+                    if (vanCold41 != null && !vanCold41.Destroyed) vanCold41.Destroy();
+                    if (optPol41 != null && !optPol41.Destroyed) optPol41.Destroy();
+                    if (vanPol41 != null && !vanPol41.Destroyed) vanPol41.Destroy();
+                    if (roofPlant41 != null && !roofPlant41.Destroyed) roofPlant41.Destroy();
+                    if (outItem41 != null && !outItem41.Destroyed) outItem41.Destroy();
+                    if (inItem41 != null && !inItem41.Destroyed) inItem41.Destroy();
+                    if (inCorpse41 != null && !inCorpse41.Destroyed) inCorpse41.Destroy();
+                    if (setRoofOnA41 && cellA41.IsValid) map.roofGrid.SetRoof(cellA41, null);
+                    if (pollutedA41 && cellA41.IsValid && map.pollutionGrid != null) map.pollutionGrid.SetPolluted(cellA41, false);
+                    if (pollutedB41 && cellB41.IsValid && map.pollutionGrid != null) map.pollutionGrid.SetPolluted(cellB41, false);
+                    if (placedThinIce41 && outCell41.IsValid && map.terrainGrid.TempTerrainAt(outCell41) != null) map.terrainGrid.RemoveTempTerrain(outCell41);
+                    if (outCell41.IsValid) map.snowGrid.SetDepth(outCell41, 0f);
+                    map.glowGrid.GlowGridUpdate_First();
+
+                    if (tempActiveQuest41 != null) FieldAccess.QuestMgrActive(Find.QuestManager).Remove(tempActiveQuest41);
+                    if (tempHistQuest41 != null) FieldAccess.QuestMgrHistorical(Find.QuestManager).Remove(tempHistQuest41);
+                    if (forceKeptPawn41 != null) Find.WorldPawns?.ForcefullyKeptPawns?.Remove(forceKeptPawn41);
+                    for (int i = 0; i < stressWorldPawns41.Count; i++)
+                    {
+                        Pawn sp = stressWorldPawns41[i];
+                        if (sp != null)
+                        {
+                            if (Find.WorldPawns.Contains(sp)) Find.WorldPawns.RemovePawn(sp);
+                            if (!sp.Destroyed) sp.Destroy();
+                        }
+                    }
+
+                    map.Biome.constantOutdoorTemperature = origBiomeConstTemp41;
+                    if (cellA41.IsValid) cellA41.GetRoom(map)?.TempTracker.EqualizeTemperature();
+                    if (cellB41.IsValid) cellB41.GetRoom(map)?.TempTracker.EqualizeTemperature();
+                    map.weatherManager.curWeather = origCurWeather41;
+                    map.weatherManager.lastWeather = origLastWeather41;
+                    map.weatherManager.curWeatherAge = origCurWeatherAge41;
+                    FieldAccess.SteadyEnvCycleIndex(map.steadyEnvironmentEffects) = origSteadyCycle41;
+                    Find.TickManager.DebugSetTicksGame(origTicksGame41);
+                    map.skyManager.SkyManagerUpdate();
+                    MapSpatialCache.MapData mdClean41 = MapSpatialCache.GetOrCreate(map);
+                    if (mdClean41 != null) mdClean41.PlantTickPreparedTick = -1;
+                    RimTurboMod.Settings.enableOptimizations = prevOpt41;
+                    RimTurboMod.Settings.enableParallelTicking = prevPar41;
+                }
+            }
+            RecordTest("41_MapWorldPlantTickLongParityAndWorldPawnsStress",
+                _errorCount == errBefore41 &&
+                plantDayParityOk &&
+                plantMatureParityOk &&
+                plantNightPauseOk &&
+                plantColdDeathOk &&
+                plantPollutionDeathOk &&
+                plantRoofSunLampOk &&
+                steadyRainDeteriorateOk &&
+                steadyIndoorCorpseOk &&
+                steadySnowBuildMeltOk &&
+                mapPrePostWindTempOk &&
+                worldPawnsGcParityOk &&
+                worldPawnsStressTickOk &&
+                extHooks41Ok,
+                $"Plant(Day={plantDayParityOk},Mat={plantMatureParityOk},Night={plantNightPauseOk},Cold={plantColdDeathOk},Pol={plantPollutionDeathOk},RoofLamp={plantRoofSunLampOk}), Steady(Rain={steadyRainDeteriorateOk},InCorpse={steadyIndoorCorpseOk},Snow={steadySnowBuildMeltOk}), MapPrePostWindTemp={mapPrePostWindTempOk}, WorldPawns(GCParity={worldPawnsGcParityOk},StressTick={worldPawnsStressTickOk}), ExtHooks41={extHooks41Ok}, Diag={diag41}, ErrorsDelta={_errorCount - errBefore41}");
+
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
             List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();
@@ -6549,6 +7235,23 @@ public static class BenchmarkRunner
     private static int _extEnemiesNearbyHits40;
     private static int _extGrowthSeasonHits40;
     private static int _extStanceBusyHits40;
+    private static int _extPlantTickLongHits41;
+    private static int _extSteadyEnvHits41;
+    private static int _extTempTerrainHits41;
+    private static int _extWindTickHits41;
+    private static int _extWorldPawnsHits41;
+    private static int _extWorldPawnGCHits41;
+    private static int _extQuestMgrHits41;
+    private static int _extIdeoTickHits41;
+    private static int _extRitualDateHits41;
+    private static int _extWorldObjectsHits41;
+    private static int _extWorldPathGridHits41;
+    private static int _extFleckTickHits41;
+    private static int _extWildPlantHits41;
+    private static int _extWildAnimalHits41;
+    private static int _extPowerNetHits41;
+    private static int _extMapCompHits41;
+    private static int _extWorldCompHits41;
 
     private static void ExtStyleDomPrefix38() => _extStyleDomHits38++;
     private static void ExtBestTargetPrefix38() => _extBestTargetHits38++;
@@ -6560,6 +7263,23 @@ public static class BenchmarkRunner
     private static void ExtEnemiesNearbyPrefix40() => _extEnemiesNearbyHits40++;
     private static void ExtGrowthSeasonPrefix40() => _extGrowthSeasonHits40++;
     private static void ExtStanceBusyPrefix40() => _extStanceBusyHits40++;
+    private static void ExtPlantTickLongPrefix41() => _extPlantTickLongHits41++;
+    private static void ExtSteadyEnvPrefix41() => _extSteadyEnvHits41++;
+    private static void ExtTempTerrainPrefix41() => _extTempTerrainHits41++;
+    private static void ExtWindTickPrefix41() => _extWindTickHits41++;
+    private static void ExtWorldPawnsPrefix41() => _extWorldPawnsHits41++;
+    private static void ExtWorldPawnGCPrefix41() => _extWorldPawnGCHits41++;
+    private static void ExtQuestMgrPrefix41() => _extQuestMgrHits41++;
+    private static void ExtIdeoTickPrefix41() => _extIdeoTickHits41++;
+    private static void ExtRitualDatePrefix41() => _extRitualDateHits41++;
+    private static void ExtWorldObjectsPrefix41() => _extWorldObjectsHits41++;
+    private static void ExtWorldPathGridPrefix41() => _extWorldPathGridHits41++;
+    private static void ExtFleckTickPrefix41() => _extFleckTickHits41++;
+    private static void ExtWildPlantPrefix41() => _extWildPlantHits41++;
+    private static void ExtWildAnimalPrefix41() => _extWildAnimalHits41++;
+    private static void ExtPowerNetPrefix41() => _extPowerNetHits41++;
+    private static void ExtMapCompPrefix41() => _extMapCompHits41++;
+    private static void ExtWorldCompPrefix41() => _extWorldCompHits41++;
 
     private static void ReadLanguageDataElementNames(string path, HashSet<string> target)
     {

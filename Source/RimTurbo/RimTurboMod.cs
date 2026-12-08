@@ -52,6 +52,7 @@ public class RimTurboMod : Mod
         SafeInstall("FastThingCompPatches", () => FastThingCompPatches.Install(harmony));
         SafeInstall("FastColonyThoughtCache", () => FastColonyThoughtCache.Install(harmony));
         SafeInstall("MapSpatialCache", () => MapSpatialCache.Install(harmony));
+        SafeInstall("FastMapAndWorldPatches", () => FastMapAndWorldPatches.Install(harmony));
         SafeInstall("FastPawnTickPatches", () => FastPawnTickPatches.Install(harmony));
         SafeInstall("FastPathFinderPatches", () => FastPathFinderPatches.Install(harmony));
         SafeInstall("FastWorkAndSearchPatches", () => FastWorkAndSearchPatches.Install(harmony));

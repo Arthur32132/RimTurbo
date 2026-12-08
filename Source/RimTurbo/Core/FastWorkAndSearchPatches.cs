@@ -3248,6 +3248,7 @@ public static class FastWorkAndSearchPatches
     public static void OnMapDeinited(Map map)
     {
         MapSpatialCache.RemoveMap(map);
+        FastMapAndWorldPatches.RemoveMap(map);
         FastColonyThoughtCache.RemoveMap(map);
         FastPawnTickPatches.OnMapDeinited();
         OverlayAndSpeedPatches.OnMapDeinited();

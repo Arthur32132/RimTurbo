@@ -268,6 +268,7 @@ public static class FastStatCache
         FastPathFinderPatches.ResetAll();
         FastWorkAndSearchPatches.ResetAll();
         MapSpatialCache.ResetAll();
+        FastMapAndWorldPatches.ResetAll();
         ParallelPreTickEngine.ResetAll();
         UI.ColonistBarGrouping.ResetAll();
         ModCompatibility.RefreshAllExternalPatchFlags();
