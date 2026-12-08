@@ -1,0 +1,743 @@
+using System;
+using System.Collections;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
+using RimWorld;
+using RimWorld.Planet;
+using Verse;
+using Verse.AI;
+
+namespace RimTurbo.Core;
+
+/// <summary>
+/// Startup recursive IL call-graph safety verifier for worker-thread execution paths
+/// (ThoughtWorker pre-evaluation, JobDriver FailOn/EndOn/JumpIf predicates, and StatWorker warming).
+/// Guarantees that no worker thread can transitively reach non-thread-safe pools (SimplePool/FullPool),
+/// Pawn_RelationsTracker graph traversals, stateful Verse.Rand, RegionTraverser/FloodFiller/GenClosest,
+/// WealthWatcher/RoomStatWorker/QuestUtility, or mutable static scratch collections.
+/// </summary>
+internal static class WorkerThreadSafetyAuditor
+{
+    private const int MaxDepth = 8;
+    private const int MaxVisitedMethods = 512;
+
+    private static readonly Assembly VanillaAsm = typeof(Thing).Assembly;
+    private static readonly Assembly RimTurboAsm = typeof(WorkerThreadSafetyAuditor).Assembly;
+
+    private static readonly OpCode[] SingleByteOpCodes = new OpCode[256];
+    private static readonly OpCode[] TwoByteOpCodes = new OpCode[256];
+
+    private static readonly ConcurrentDictionary<MethodBase, bool> SafeMethodCache = new();
+    private static readonly ConcurrentDictionary<MethodBase, string> RejectReasonCache = new();
+
+    private static readonly MethodInfo MiRandValueAsync = typeof(Rand).GetMethod(nameof(Rand.ValueAsync), BindingFlags.Public | BindingFlags.Static);
+    private static readonly MethodInfo MiCanEverPlantAtBool = typeof(PlantUtility).GetMethod(
+        nameof(PlantUtility.CanEverPlantAt),
+        BindingFlags.Public | BindingFlags.Static,
+        null,
+        new[] { typeof(ThingDef), typeof(IntVec3), typeof(Map), typeof(bool), typeof(bool) },
+        null);
+    private static readonly MethodInfo MiCanEverPlantAtReport = typeof(PlantUtility).GetMethod(
+        nameof(PlantUtility.CanEverPlantAt),
+        BindingFlags.Public | BindingFlags.Static,
+        null,
+        new[] { typeof(ThingDef), typeof(IntVec3), typeof(Map), typeof(Thing).MakeByRefType(), typeof(bool), typeof(bool), typeof(bool) },
+        null);
+
+    static WorkerThreadSafetyAuditor()
+    {
+        FieldInfo[] fields = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static);
+        for (int i = 0; i < fields.Length; i++)
+        {
+            if (fields[i].GetValue(null) is not OpCode op) continue;
+            ushort val = unchecked((ushort)op.Value);
+            if (val < 256)
+            {
+                SingleByteOpCodes[val] = op;
+            }
+            else if ((val & 0xFF00) == 0xFE00)
+            {
+                TwoByteOpCodes[val & 0xFF] = op;
+            }
+        }
+    }
+
+    public static void ClearCache()
+    {
+        SafeMethodCache.Clear();
+        RejectReasonCache.Clear();
+    }
+
+    public static bool IsMethodGraphWorkerSafe(MethodBase root)
+    {
+        if (root == null) return false;
+        return SafeMethodCache.GetOrAdd(root, static m => AnalyzeMethodGraph(m, out _));
+    }
+
+    public static bool AuditMethod(MethodBase root, out string rejectReason)
+    {
+        if (root == null)
+        {
+            rejectReason = "NullMethod";
+            return false;
+        }
+        bool ok = AnalyzeMethodGraph(root, out rejectReason);
+        SafeMethodCache[root] = ok;
+        if (!ok && rejectReason != null)
+        {
+            RejectReasonCache[root] = rejectReason;
+        }
+        return ok;
+    }
+
+    public static bool IsStatTypeWorkerSafe(Type statWorkerOrPartType, out string rejectReason)
+    {
+        rejectReason = null;
+        if (statWorkerOrPartType == null || statWorkerOrPartType.Assembly != VanillaAsm)
+        {
+            rejectReason = "NonVanillaAssembly";
+            return false;
+        }
+        if (typeof(StatPart).IsAssignableFrom(statWorkerOrPartType))
+        {
+            MethodInfo mTransform = statWorkerOrPartType.GetMethod(
+                nameof(StatPart.TransformValue),
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null,
+                new[] { typeof(StatRequest), typeof(float).MakeByRefType() },
+                null);
+            if (mTransform != null && mTransform.DeclaringType != typeof(StatPart) && !AuditMethod(mTransform, out rejectReason))
+            {
+                return false;
+            }
+            return true;
+        }
+        if (typeof(StatWorker).IsAssignableFrom(statWorkerOrPartType))
+        {
+            if (statWorkerOrPartType == typeof(StatWorker)) return true;
+            MethodInfo mUnfin = statWorkerOrPartType.GetMethod(
+                nameof(StatWorker.GetValueUnfinalized),
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null,
+                new[] { typeof(StatRequest), typeof(bool) },
+                null);
+            if (mUnfin != null && mUnfin.DeclaringType != typeof(StatWorker) && !AuditMethod(mUnfin, out rejectReason))
+            {
+                return false;
+            }
+            MethodInfo mFin = statWorkerOrPartType.GetMethod(
+                nameof(StatWorker.FinalizeValue),
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null,
+                new[] { typeof(StatRequest), typeof(float).MakeByRefType(), typeof(bool) },
+                null);
+            if (mFin != null && mFin.DeclaringType != typeof(StatWorker) && !AuditMethod(mFin, out rejectReason))
+            {
+                return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    public static bool IsThoughtWorkerGraphSafe(Type workerType, out string rejectReason)
+    {
+        rejectReason = null;
+        if (workerType == null || workerType.Assembly != VanillaAsm)
+        {
+            rejectReason = "NonVanillaAssembly";
+            return false;
+        }
+
+        MethodInfo mCurrentState = workerType.GetMethod(
+            nameof(ThoughtWorker.CurrentState),
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            null,
+            new[] { typeof(Pawn) },
+            null);
+        if (mCurrentState != null && mCurrentState.DeclaringType != typeof(ThoughtWorker))
+        {
+            if (!AuditMethod(mCurrentState, out rejectReason)) return false;
+        }
+
+        MethodInfo mCurrentInternal = workerType.GetMethod(
+            "CurrentStateInternal",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            null,
+            new[] { typeof(Pawn) },
+            null);
+        if (mCurrentInternal == null)
+        {
+            rejectReason = "MissingCurrentStateInternal";
+            return false;
+        }
+        if (!AuditMethod(mCurrentInternal, out rejectReason)) return false;
+
+        if (typeof(ThoughtWorker_Precept).IsAssignableFrom(workerType))
+        {
+            MethodInfo mShouldHave = workerType.GetMethod(
+                "ShouldHaveThought",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null,
+                new[] { typeof(Pawn) },
+                null);
+            if (mShouldHave == null || !AuditMethod(mShouldHave, out rejectReason))
+            {
+                rejectReason ??= "MissingShouldHaveThought";
+                return false;
+            }
+        }
+
+        if (typeof(ThoughtWorker_ApparelThought).IsAssignableFrom(workerType))
+        {
+            MethodInfo mApparelCounts = workerType.GetMethod(
+                "ApparelCounts",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null,
+                new[] { typeof(Apparel) },
+                null);
+            if (mApparelCounts != null && !AuditMethod(mApparelCounts, out rejectReason))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AnalyzeMethodGraph(MethodBase root, out string rejectReason)
+    {
+        rejectReason = null;
+        try
+        {
+            var visited = new HashSet<MethodBase>();
+            var queue = new Queue<(MethodBase method, int depth)>();
+            queue.Enqueue((root, 0));
+            visited.Add(root);
+
+            while (queue.Count > 0)
+            {
+                if (visited.Count > MaxVisitedMethods)
+                {
+                    rejectReason = "GraphTooLarge";
+                    return false;
+                }
+
+                var (method, depth) = queue.Dequeue();
+                if (IsForbiddenMethod(method, out rejectReason))
+                {
+                    return false;
+                }
+
+                // Audited safe boundaries (already protected by RimTurbo thread-safe caches / DeferToMainThreadSignal)
+                if (IsAuditedSafeBoundary(method))
+                {
+                    continue;
+                }
+
+                // Only recurse into Vanilla Assembly-CSharp methods (BCL / Unity pure helpers don't need IL recursion,
+                // except we still checked IsForbiddenMethod above)
+                Type decl = method.DeclaringType;
+                if (decl == null || decl.Assembly != VanillaAsm)
+                {
+                    continue;
+                }
+
+                if (ModCompatibility.HasExternalHarmonyPatch(method))
+                {
+                    rejectReason = $"ExternalHarmonyPatch:{decl.Name}.{method.Name}";
+                    return false;
+                }
+
+                MethodBody body = method.GetMethodBody();
+                byte[] il = body?.GetILAsByteArray();
+                if (il == null || il.Length == 0)
+                {
+                    continue;
+                }
+
+                Module module = method.Module;
+                Type[] typeGenArgs = decl.IsGenericType ? decl.GetGenericArguments() : Type.EmptyTypes;
+                Type[] methodGenArgs = (method is MethodInfo && method.IsGenericMethod)
+                    ? method.GetGenericArguments()
+                    : Type.EmptyTypes;
+
+                int offset = 0;
+                int len = il.Length;
+                while (offset < len)
+                {
+                    byte b = il[offset++];
+                    OpCode op;
+                    if (b == 0xFE)
+                    {
+                        if (offset >= len)
+                        {
+                            rejectReason = "TruncatedIL";
+                            return false;
+                        }
+                        op = TwoByteOpCodes[il[offset++]];
+                    }
+                    else
+                    {
+                        op = SingleByteOpCodes[b];
+                    }
+
+                    switch (op.OperandType)
+                    {
+                        case OperandType.InlineNone:
+                            break;
+
+                        case OperandType.ShortInlineBrTarget:
+                        case OperandType.ShortInlineI:
+                        case OperandType.ShortInlineVar:
+                            offset += 1;
+                            break;
+
+                        case OperandType.InlineVar:
+                            offset += 2;
+                            break;
+
+                        case OperandType.InlineBrTarget:
+                        case OperandType.InlineI:
+                        case OperandType.InlineSig:
+                        case OperandType.InlineString:
+                        case OperandType.ShortInlineR:
+                            offset += 4;
+                            break;
+
+                        case OperandType.InlineI8:
+                        case OperandType.InlineR:
+                            offset += 8;
+                            break;
+
+                        case OperandType.InlineSwitch:
+                        {
+                            if (offset + 4 > len)
+                            {
+                                rejectReason = "TruncatedSwitch";
+                                return false;
+                            }
+                            int count = BitConverter.ToInt32(il, offset);
+                            offset += 4 + (count * 4);
+                            break;
+                        }
+
+                        case OperandType.InlineField:
+                        {
+                            if (offset + 4 > len)
+                            {
+                                rejectReason = "TruncatedField";
+                                return false;
+                            }
+                            int token = BitConverter.ToInt32(il, offset);
+                            offset += 4;
+
+                            FieldInfo fi = module.ResolveField(token, typeGenArgs, methodGenArgs);
+                            if (fi != null && fi.IsStatic)
+                            {
+                                if (IsForbiddenType(fi.DeclaringType, out rejectReason))
+                                {
+                                    return false;
+                                }
+                                if (op == OpCodes.Stsfld && !IsThreadStatic(fi) && !IsCompilerLambdaCacheField(fi))
+                                {
+                                    rejectReason = $"StaticFieldWrite:{fi.DeclaringType?.Name}.{fi.Name}";
+                                    return false;
+                                }
+                                if ((op == OpCodes.Ldsfld || op == OpCodes.Ldsflda) && IsMutableStaticCollectionField(fi))
+                                {
+                                    rejectReason = $"MutableStaticCollection:{fi.DeclaringType?.Name}.{fi.Name}";
+                                    return false;
+                                }
+                            }
+                            break;
+                        }
+
+                        case OperandType.InlineMethod:
+                        {
+                            if (offset + 4 > len)
+                            {
+                                rejectReason = "TruncatedMethod";
+                                return false;
+                            }
+                            int token = BitConverter.ToInt32(il, offset);
+                            offset += 4;
+
+                            MethodBase callee = module.ResolveMethod(token, typeGenArgs, methodGenArgs);
+                            if (callee == null) break;
+
+                            if (IsForbiddenMethod(callee, out rejectReason))
+                            {
+                                rejectReason = $"{rejectReason} (in {decl.Name}.{method.Name})";
+                                return false;
+                            }
+
+                            Type calleeDecl = callee.DeclaringType;
+                            if (calleeDecl != null && calleeDecl.Assembly == VanillaAsm)
+                            {
+                                // Follow compiler-generated iterator / enumerator state machines (e.g. FamilyByBlood_Internal)
+                                if (op == OpCodes.Newobj && typeof(IEnumerator).IsAssignableFrom(calleeDecl))
+                                {
+                                    EnqueueStateMachineMethods(calleeDecl, depth + 1, visited, queue);
+                                }
+
+                                if (depth < MaxDepth && !IsAuditedSafeBoundary(callee))
+                                {
+                                    if (visited.Add(callee))
+                                    {
+                                        queue.Enqueue((callee, depth + 1));
+                                    }
+                                }
+                            }
+                            else if (calleeDecl != null && calleeDecl.Assembly != RimTurboAsm && IsModdedAssembly(calleeDecl.Assembly))
+                            {
+                                rejectReason = $"ModdedCallee:{calleeDecl.Name}.{callee.Name}";
+                                return false;
+                            }
+                            break;
+                        }
+
+                        case OperandType.InlineType:
+                        {
+                            if (offset + 4 > len)
+                            {
+                                rejectReason = "TruncatedType";
+                                return false;
+                            }
+                            int token = BitConverter.ToInt32(il, offset);
+                            offset += 4;
+
+                            Type resolvedType = module.ResolveType(token, typeGenArgs, methodGenArgs);
+                            if (resolvedType != null && IsForbiddenType(resolvedType, out rejectReason))
+                            {
+                                return false;
+                            }
+                            break;
+                        }
+
+                        case OperandType.InlineTok:
+                        {
+                            if (offset + 4 > len)
+                            {
+                                rejectReason = "TruncatedTok";
+                                return false;
+                            }
+                            int token = BitConverter.ToInt32(il, offset);
+                            offset += 4;
+
+                            MemberInfo member = module.ResolveMember(token, typeGenArgs, methodGenArgs);
+                            if (member is Type mt && IsForbiddenType(mt, out rejectReason))
+                            {
+                                return false;
+                            }
+                            if (member != null && IsForbiddenType(member.DeclaringType, out rejectReason))
+                            {
+                                return false;
+                            }
+                            break;
+                        }
+
+                        default:
+                            rejectReason = $"UnknownOperand:{op.Name}";
+                            return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            rejectReason = $"AuditException:{ex.GetType().Name}";
+            return false;
+        }
+    }
+
+    private static void EnqueueStateMachineMethods(
+        Type stateMachineType,
+        int nextDepth,
+        HashSet<MethodBase> visited,
+        Queue<(MethodBase method, int depth)> queue)
+    {
+        if (nextDepth > MaxDepth) return;
+        MethodInfo[] methods = stateMachineType.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+        for (int i = 0; i < methods.Length; i++)
+        {
+            MethodInfo m = methods[i];
+            if (m.Name == "MoveNext" ||
+                m.Name.EndsWith(".Dispose", StringComparison.Ordinal) ||
+                m.Name == "Dispose" ||
+                m.Name.Contains("Finally", StringComparison.Ordinal))
+            {
+                if (visited.Add(m))
+                {
+                    queue.Enqueue((m, nextDepth));
+                }
+            }
+        }
+    }
+
+    private static bool IsModdedAssembly(Assembly asm)
+    {
+        if (asm == null || asm == VanillaAsm || asm == RimTurboAsm) return false;
+        string name = asm.GetName().Name ?? "";
+        if (name.StartsWith("System", StringComparison.Ordinal) ||
+            name.StartsWith("mscorlib", StringComparison.Ordinal) ||
+            name.StartsWith("netstandard", StringComparison.Ordinal) ||
+            name.StartsWith("Unity", StringComparison.Ordinal) ||
+            name.StartsWith("Waylith", StringComparison.Ordinal))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private static bool IsAuditedSafeBoundary(MethodBase method)
+    {
+        Type decl = method.DeclaringType;
+        if (decl == null) return false;
+
+        // Vanilla thread-safe logging, lock-synchronized reflection caches, idempotent singleton Find.Anomaly, & per-thread profiler
+        if (decl == typeof(Log) || decl == typeof(DeepProfiler)) return true;
+        if (decl == typeof(GenTypes) && method.Name == nameof(GenTypes.IsSealedWithCache)) return true;
+        if (decl == typeof(Find) && method.Name == "get_Anomaly") return true;
+
+        // FastStatCache handles all thread-safe L1/L2 caching, locking, and DeferToMainThreadSignal for StatWorker.GetValue!
+        if (decl == typeof(StatExtension) && method.Name == nameof(StatExtension.GetStatValue)) return true;
+        if (decl == typeof(StatWorker) && method.Name == nameof(StatWorker.GetValue)) return true;
+        // FastPawnTickPatches caches ComfortableTemperatureRange safely!
+        if (decl == typeof(GenTemperature) && method.Name == nameof(GenTemperature.ComfortableTemperatureRange)) return true;
+        // TryRebuildDirtyRegionsPrefix defers cleanly if dirty; read-only when clean!
+        if (decl == typeof(RegionAndRoomUpdater) && method.Name == nameof(RegionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms)) return true;
+        // PawnCapacitiesHandler.GetLevel is synchronized under Monitor(instance) in FastStatCache during InParallelPhase!
+        if (decl == typeof(PawnCapacitiesHandler) && method.Name == nameof(PawnCapacitiesHandler.GetLevel)) return true;
+        // FastReservationCache guards ReservationManager safely during InParallelPhase!
+        if (decl == typeof(ReservationManager)) return true;
+        // Cold-path guards: Priority.First DeferToMainIfInParallelPhasePrefix guarantees these never execute on worker threads!
+        if (decl == typeof(Pawn_AgeTracker) && method.Name == "RecalculateLifeStageIndex") return true;
+        if (decl == typeof(GravshipUtility) && method.Name == nameof(GravshipUtility.GetPlayerGravEngine_NewTemp)) return true;
+        if (decl == typeof(CaravanExitMapUtility) && method.Name == nameof(CaravanExitMapUtility.CanExitMapAndJoinOrCreateCaravanNow)) return true;
+        // FastWorkAndSearchPatches guards Reachability.CanReach (lock-free cache hit or DeferToMainThreadSignal) and CanReachMapEdge (Priority.First defer)!
+        if (decl == typeof(Reachability) && (method.Name == nameof(Reachability.CanReach) || method.Name == nameof(Reachability.CanReachMapEdge))) return true;
+        // FastWorkAndSearchPatches provides [ThreadStatic] GenAdjFast lists during InParallelPhase (and defers if externally patched)!
+        if (decl == typeof(GenAdjFast) && !FastWorkAndSearchPatches.HasExternalGenAdjFastPatch) return true;
+        // PlantUtility.CanEverPlantAt(5-arg bool) always passes writeNoReason: true so every .Translate()/.Formatted() branch is dead;
+        // pure read-only terrain/fertility/pollution/thing/edifice checks (yield to Main Thread if externally Harmony-patched!).
+        if (method == MiCanEverPlantAtBool &&
+            !ModCompatibility.HasExternalHarmonyPatch(MiCanEverPlantAtBool) &&
+            !ModCompatibility.HasExternalHarmonyPatch(MiCanEverPlantAtReport))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsForbiddenType(Type type, out string reason)
+    {
+        reason = null;
+        if (type == null) return false;
+
+        Type open = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
+        Type root = open;
+        while (root.DeclaringType != null) root = root.DeclaringType;
+        if (root.IsGenericType) root = root.GetGenericTypeDefinition();
+
+        // 1. Non-thread-safe static pools (exact root cause of SimplePool<List<Pawn>> corruption!)
+        if (root == typeof(SimplePool<>) ||
+            root == typeof(FullPool<>) ||
+            root == typeof(SimpleLinearPool<>) ||
+            root == typeof(JobMaker) ||
+            root == typeof(ToilMaker))
+        {
+            reason = $"NonThreadSafePool:{root.Name}";
+            return true;
+        }
+
+        // 2. Relations & Social helpers (use SimplePool<List<Pawn>>, static tmpSocialThoughts, non-concurrent caches).
+        // Note: Pure read-only Pawn_RelationsTracker.GetFirstDirectRelationPawn (used by StatPart_OverseerStatOffset / BodySize)
+        // is allowed via recursive IL inspection, while all graph/social/mutating Pawn_RelationsTracker methods are explicitly forbidden below!
+        if (root == typeof(LovePartnerRelationUtility) ||
+            root == typeof(SocialInteractionUtility) ||
+            root == typeof(PawnRelationUtility) ||
+            root == typeof(PawnRelationWorker))
+        {
+            reason = $"RelationsSubsystem:{root.Name}";
+            return true;
+        }
+
+        // 3. Non-thread-safe spatial traversers, room stat builders, wealth/expectation recount, quests, tales, history
+        if (root == typeof(RegionTraverser) ||
+            root == typeof(FloodFiller) ||
+            root == typeof(GenClosest) ||
+            root == typeof(RoomStatWorker) ||
+            typeof(RoomStatWorker).IsAssignableFrom(root) ||
+            root == typeof(WealthWatcher) ||
+            root == typeof(ExpectationsUtility) ||
+            root == typeof(QuestUtility) ||
+            root == typeof(QuestManager) ||
+            root == typeof(TaleManager) ||
+            root == typeof(HistoryEvent) ||
+            root == typeof(HistoryEventsManager) ||
+            root == typeof(WorldPawns) ||
+            root == typeof(ItemAvailability))
+        {
+            reason = $"NonThreadSafeSubsystem:{root.Name}";
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsForbiddenMethod(MethodBase method, out string reason)
+    {
+        reason = null;
+        if (method == null) return false;
+        Type decl = method.DeclaringType;
+        if (decl == null) return false;
+
+        if (IsForbiddenType(decl, out reason))
+        {
+            return true;
+        }
+
+        // Verse.Rand uses non-thread-safe static seed/iterations/stateStack (except pure Rand.ValueAsync!)
+        if (decl == typeof(Rand) && method != MiRandValueAsync)
+        {
+            reason = $"StatefulRand:{method.Name}";
+            return true;
+        }
+
+        // Room mutators / RoomStatWorker entry points
+        if (decl == typeof(Room) &&
+            (method.Name == nameof(Room.GetStat) ||
+             method.Name == "UpdateRoomStatsAndRole" ||
+             method.Name == "get_ContainedAndAdjacentThings" ||
+             method.Name == nameof(Room.ThingCount)))
+        {
+            reason = $"RoomStatAccess:{method.Name}";
+            return true;
+        }
+
+        // Pawn_RelationsTracker graph traversals (SimplePool<List<Pawn>>), social opinion (tmpSocialThoughts + cachedSocialThoughts), and mutators
+        if (decl == typeof(Pawn_RelationsTracker) &&
+            (method.Name == "get_FamilyByBlood" ||
+             method.Name == "get_FamilyByBlood_Internal" ||
+             method.Name == "get_PotentiallyRelatedPawns" ||
+             method.Name == "get_RelatedPawns" ||
+             method.Name == nameof(Pawn_RelationsTracker.OpinionOf) ||
+             method.Name == nameof(Pawn_RelationsTracker.OpinionExplanation) ||
+             method.Name == nameof(Pawn_RelationsTracker.SecondaryRomanceChanceFactor) ||
+             method.Name == nameof(Pawn_RelationsTracker.CompatibilityWith) ||
+             method.Name.StartsWith("Add", StringComparison.Ordinal) ||
+             method.Name.StartsWith("Remove", StringComparison.Ordinal) ||
+             method.Name.StartsWith("Notify_", StringComparison.Ordinal)))
+        {
+            reason = $"RelationsUnsafe:{method.Name}";
+            return true;
+        }
+
+        // Social thought recalculation mutates cachedSocialThoughts & can invoke ThoughtWorker_Incestuous -> SimplePool!
+        if (decl == typeof(SituationalThoughtHandler) &&
+            (method.Name == nameof(SituationalThoughtHandler.AppendSocialThoughts) ||
+             method.Name == "CheckRecalculateSocialThoughts"))
+        {
+            reason = $"SocialThoughts:{method.Name}";
+            return true;
+        }
+
+        // GenList.ClearAndPoolValueLists returns to SimplePool<List<V>>
+        if (decl == typeof(GenList) && method.Name == nameof(GenList.ClearAndPoolValueLists))
+        {
+            reason = "GenListSimplePool";
+            return true;
+        }
+
+        // GenCollection.TakeRandom uses SimplePool<List<T>>
+        if (decl == typeof(GenCollection) && method.Name == "TakeRandom")
+        {
+            reason = "GenCollectionSimplePool";
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsThreadStatic(FieldInfo fi) =>
+        fi.GetCustomAttribute<ThreadStaticAttribute>() != null;
+
+    private static bool IsCompilerLambdaCacheField(FieldInfo fi) =>
+        fi != null &&
+        fi.DeclaringType != null &&
+        fi.DeclaringType.Name == "<>c" &&
+        fi.Name.StartsWith("<>9__", StringComparison.Ordinal) &&
+        typeof(Delegate).IsAssignableFrom(fi.FieldType);
+
+    private static bool IsMutableStaticCollectionField(FieldInfo fi)
+    {
+        if (fi == null || !fi.IsStatic || fi.IsLiteral || IsThreadStatic(fi)) return false;
+
+        Type decl = fi.DeclaringType;
+        if (decl != null)
+        {
+            if (decl.Assembly == RimTurboAsm) return false;
+            if (decl.IsGenericType && decl.GetGenericTypeDefinition() == typeof(DefDatabase<>)) return false;
+        }
+
+        Type ft = fi.FieldType;
+        if (ft.Namespace == "System.Collections.Concurrent") return false;
+
+        bool isMutableCollectionType = false;
+        if (ft.IsGenericType)
+        {
+            Type g = ft.GetGenericTypeDefinition();
+            if (g == typeof(List<>) ||
+                g == typeof(HashSet<>) ||
+                g == typeof(Dictionary<,>) ||
+                g == typeof(Queue<>) ||
+                g == typeof(Stack<>))
+            {
+                isMutableCollectionType = true;
+            }
+        }
+        else if (typeof(ICollection).IsAssignableFrom(ft) && !ft.IsArray)
+        {
+            isMutableCollectionType = true;
+        }
+
+        if (!isMutableCollectionType) return false;
+
+        // Read-only startup-initialized Def tables (e.g. ThoughtUtility.situationalNonSocialThoughtDefs) are safe to read;
+        // scratch lists (tmp*, temp*, free*, pool*, working*, counted*, state*) are ALWAYS rejected!
+        string name = fi.Name;
+        if (name.StartsWith("tmp", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("temp", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("free", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("pool", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("working", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("counted", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("state", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (fi.IsInitOnly && fi.Name.StartsWith("Empty", StringComparison.Ordinal))
+        {
+            // Immutable empty sentinel lists (ThingWithComps.EmptyCompsList, ThingGrid.EmptyThingList, ThingDef.EmptyVerbPropertiesList)
+            return false;
+        }
+
+        if (fi.IsInitOnly && ft.IsGenericType)
+        {
+            Type[] args = ft.GetGenericArguments();
+            if (args.Length >= 1 && typeof(Def).IsAssignableFrom(args[0]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}

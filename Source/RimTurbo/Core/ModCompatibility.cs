@@ -126,6 +126,7 @@ public static class ModCompatibility
         FastStatCache.RefreshExternalPatchFlags();
         FastPawnTickPatches.RefreshExternalPatchFlags();
         FastThingCompPatches.RefreshExternalPatchFlags();
+        FastModdedLookupsPatches.RefreshExternalPatchFlags();
         FastWorkAndSearchPatches.RefreshExternalPatchFlags();
         MapSpatialCache.RefreshExternalPatchFlags();
         FastMapAndWorldPatches.RefreshExternalPatchFlags();

@@ -813,4 +813,14 @@ internal static class FieldAccess
     // WorldPathGrid
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "layerAllPathCostsRecalculatedDayOfYear")]
     public static extern ref Dictionary<RimWorld.Planet.PlanetLayer, int> WorldPathGridDayMap(RimWorld.Planet.WorldPathGrid instance);
+
+    // Pawn_NeedsTracker & Pawn_SkillTracker
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "needs")]
+    public static extern ref List<Need> NeedsTrackerList(Pawn_NeedsTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
+    public static extern ref Pawn NeedsTrackerPawn(Pawn_NeedsTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
+    public static extern ref Pawn SkillTrackerPawn(Pawn_SkillTracker instance);
 }

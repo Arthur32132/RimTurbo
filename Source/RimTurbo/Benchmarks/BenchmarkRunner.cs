@@ -7058,6 +7058,755 @@ public static class BenchmarkRunner
                 innerExtHarmonyOk,
                 $"LoadedSnowSand={loadedSnowSandMeltOk}, ExpandedFreezer={expandedFreezerFreezeOk}, WorldPathRecalc={worldPathRecalcOk}, IdeoDirectMutAndDate={ideoDirectMutAndDateOk}, MapCompSwap={mapCompSwapOk}, PlantSpecial={plantSpecialBranchesOk}, InnerExtHarmony={innerExtHarmonyOk}, Diag={diag42}, ErrorsDelta={_errorCount - errBefore42}");
 
+            // Test 43: Modded-Loadout O(1) Lookups (HediffSet, Pawn_GeneTracker, Pawn_SkillTracker, Pawn_NeedsTracker) Parity, Direct-Mutation Invalidation, Harmony Compat & Micro-Benchmarks
+            int errBefore43 = _errorCount;
+            bool hediffParityOk = false;
+            bool hediffDirectMutOk = false;
+            bool hediffVisibleFlipOk = false;
+            bool geneParityOk = false;
+            bool geneDupOverrideOk = false;
+            bool geneDirectMutOk = false;
+            bool skillParityOk = false;
+            bool needParityOk = false;
+            bool extLookupCompatOk = false;
+            string bench43Summary = "";
+            {
+                bool prevOpt43 = RimTurboMod.Settings.enableOptimizations;
+                Pawn sampleP43 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault();
+                try
+                {
+                    if (sampleP43 != null)
+                    {
+                        // --- 43a. HediffSet: 50-hediff randomized parity, direct mutation, dynamic Visible flip & BodyPart overload ---
+                        List<HediffDef> allHDefs = DefDatabase<HediffDef>.AllDefsListForReading;
+                        List<BodyPartRecord> bodyParts = sampleP43.RaceProps?.body?.AllParts ?? new List<BodyPartRecord>();
+                        BodyPartRecord partA = bodyParts.Count > 1 ? bodyParts[0] : null;
+                        BodyPartRecord partB = bodyParts.Count > 2 ? bodyParts[1] : null;
+
+                        HediffSet hs = new HediffSet(sampleP43);
+                        var testHDefs = new List<HediffDef>(36);
+                        for (int i = 0; i < Math.Min(30, allHDefs.Count); i++) testHDefs.Add(allHDefs[i]);
+                        // Also add synthetic runtime HediffDefs (shortHash == 0) to verify runtime-def handling!
+                        for (int i = 0; i < 6; i++) testHDefs.Add(new HediffDef { defName = "RimTurbo_SynthHediff_" + i, hediffClass = typeof(TestToggleVisibleHediff) });
+
+                        HediffDef visDef = testHDefs[testHDefs.Count - 1];
+                        HediffDef partDef = testHDefs[testHDefs.Count - 2];
+                        HediffDef directDef = testHDefs[testHDefs.Count - 3];
+                        HediffDef missHDef = new HediffDef { defName = "RimTurbo_MissingHediff_Test" };
+
+                        // Duplicate def where #1 is invisible and #2 is visible (exact order + dynamic flip!)
+                        var hVis1 = new TestToggleVisibleHediff { def = visDef, pawn = sampleP43, VisibleOverride = false, ageTicks = 500 };
+                        var hVis2 = new TestToggleVisibleHediff { def = visDef, pawn = sampleP43, VisibleOverride = true, ageTicks = 100 };
+                        var hPartA = new TestToggleVisibleHediff { def = partDef, pawn = sampleP43, Part = partA, VisibleOverride = true, ageTicks = 250 };
+                        var hPartB = new TestToggleVisibleHediff { def = partDef, pawn = sampleP43, Part = partB, VisibleOverride = false, ageTicks = 50 };
+
+                        hs.hediffs.Add(hVis1);
+                        hs.hediffs.Add(hVis2);
+                        hs.hediffs.Add(hPartA);
+                        hs.hediffs.Add(hPartB);
+
+                        // Fill to 50 total hediffs across ~30 defs (including multiple duplicates with varied ageTicks & parts)
+                        var rng43 = new System.Random(133743);
+                        for (int i = 0; i < 46; i++)
+                        {
+                            HediffDef d = testHDefs[i % (testHDefs.Count - 3)];
+                            BodyPartRecord bp = (i % 3 == 0) ? null : ((i % 3 == 1) ? partA : partB);
+                            hs.hediffs.Add(new TestToggleVisibleHediff
+                            {
+                                def = d,
+                                pawn = sampleP43,
+                                Part = bp,
+                                VisibleOverride = (i % 4 != 0),
+                                ageTicks = rng43.Next(1, 10000)
+                            });
+                        }
+
+                        // Test dynamic visibility flip WITHOUT mutating hs.hediffs!
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        bool vFirstAny = ReferenceEquals(hs.GetFirstHediffOfDef(visDef, mustBeVisible: false), hVis1);
+                        bool vFirstVis = ReferenceEquals(hs.GetFirstHediffOfDef(visDef, mustBeVisible: true), hVis2);
+                        bool vHasVisBefore = hs.HasHediff(visDef, mustBeVisible: true);
+                        hVis2.VisibleOverride = false;
+                        bool vHasVisAfterHide = hs.HasHediff(visDef, mustBeVisible: true);
+                        bool vGetVisAfterHide = hs.GetFirstHediffOfDef(visDef, mustBeVisible: true) == null;
+                        hVis1.VisibleOverride = true;
+                        bool vGetVisAfterFlip1 = ReferenceEquals(hs.GetFirstHediffOfDef(visDef, mustBeVisible: true), hVis1);
+                        hVis1.VisibleOverride = false;
+                        hVis2.VisibleOverride = true;
+                        hediffVisibleFlipOk = vFirstAny && vFirstVis && vHasVisBefore && !vHasVisAfterHide && vGetVisAfterHide && vGetVisAfterFlip1;
+
+                        // Test direct list mutation bypassing AddDirect / DirtyCache -> List._version must auto-invalidate!
+                        bool beforeDirectAdd = hs.HasHediff(directDef, mustBeVisible: false);
+                        var hDirect = new TestToggleVisibleHediff { def = directDef, pawn = sampleP43, Part = partA, VisibleOverride = true, ageTicks = 12 };
+                        hs.hediffs.Add(hDirect);
+                        bool afterDirectAdd = hs.HasHediff(directDef, mustBeVisible: false) &&
+                                              ReferenceEquals(hs.GetFirstHediffOfDef(directDef, mustBeVisible: true), hDirect) &&
+                                              hs.TryGetHediff(directDef, out Hediff hTryDirect) && ReferenceEquals(hTryDirect, hDirect) &&
+                                              hs.GetHediffCount(directDef) == 1 &&
+                                              hs.HasHediff(directDef, partA, mustBeVisible: true);
+                        var hDirectReplaced = new TestToggleVisibleHediff { def = directDef, pawn = sampleP43, Part = partB, VisibleOverride = true, ageTicks = 5 };
+                        hs.hediffs[hs.hediffs.Count - 1] = hDirectReplaced;
+                        bool afterDirectIdxSet = ReferenceEquals(hs.GetFirstHediffOfDef(directDef, mustBeVisible: false), hDirectReplaced) &&
+                                                 hs.HasHediff(directDef, partB, mustBeVisible: true) &&
+                                                 !hs.HasHediff(directDef, partA, mustBeVisible: true);
+                        hs.hediffs.Remove(hDirectReplaced);
+                        bool afterDirectRem = !hs.HasHediff(directDef, mustBeVisible: false) &&
+                                              hs.GetFirstHediffOfDef(directDef, mustBeVisible: false) == null &&
+                                              !hs.TryGetHediff(directDef, out _) &&
+                                              hs.GetHediffCount(directDef) == 0;
+                        hediffDirectMutOk = !beforeDirectAdd && afterDirectAdd && afterDirectIdxSet && afterDirectRem;
+
+                        // Full 50-hediff + small-list (4 hediffs) + empty (0 hediffs) randomized parity comparison vs Vanilla
+                        hediffParityOk = true;
+                        var queryHDefs = new List<HediffDef>(testHDefs) { missHDef };
+                        for (int q = 0; q < 200 && hediffParityOk; q++)
+                        {
+                            HediffDef qd = queryHDefs[q % queryHDefs.Count];
+                            bool vis = (q & 1) != 0;
+                            BodyPartRecord qp = (q % 3 == 0) ? null : ((q % 3 == 1) ? partA : partB);
+
+                            RimTurboMod.Settings.enableOptimizations = false;
+                            bool vHas = hs.HasHediff(qd, vis);
+                            bool vHasP = hs.HasHediff(qd, qp, vis);
+                            Hediff vFirst = hs.GetFirstHediffOfDef(qd, vis);
+                            bool vTryOk = hs.TryGetHediff(qd, out Hediff vTryH);
+                            int vCnt = hs.GetHediffCount(qd);
+                            Hediff vRec = hs.GetMostRecentHediff(qd);
+
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            bool oHas = hs.HasHediff(qd, vis);
+                            bool oHasP = hs.HasHediff(qd, qp, vis);
+                            Hediff oFirst = hs.GetFirstHediffOfDef(qd, vis);
+                            bool oTryOk = hs.TryGetHediff(qd, out Hediff oTryH);
+                            int oCnt = hs.GetHediffCount(qd);
+                            Hediff oRec = hs.GetMostRecentHediff(qd);
+
+                            if (vHas != oHas || vHasP != oHasP || !ReferenceEquals(vFirst, oFirst) ||
+                                vTryOk != oTryOk || !ReferenceEquals(vTryH, oTryH) || vCnt != oCnt || !ReferenceEquals(vRec, oRec))
+                            {
+                                hediffParityOk = false;
+                            }
+                        }
+
+                        // Small-list (4 hediffs) and empty-list (0 hediffs) parity check
+                        HediffSet hsSmall = new HediffSet(sampleP43);
+                        for (int i = 0; i < 4; i++) hsSmall.hediffs.Add(hs.hediffs[i]);
+                        foreach (HediffDef qd in new[] { visDef, partDef, missHDef })
+                        {
+                            RimTurboMod.Settings.enableOptimizations = false;
+                            bool v1 = hsSmall.HasHediff(qd, true);
+                            Hediff v2 = hsSmall.GetFirstHediffOfDef(qd, true);
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            bool o1 = hsSmall.HasHediff(qd, true);
+                            Hediff o2 = hsSmall.GetFirstHediffOfDef(qd, true);
+                            if (v1 != o1 || !ReferenceEquals(v2, o2)) hediffParityOk = false;
+                        }
+                        HediffSet hsEmpty = new HediffSet(sampleP43);
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        if (hsEmpty.HasHediff(visDef) || hsEmpty.GetFirstHediffOfDef(visDef) != null || hsEmpty.GetHediffCount(visDef) != 0)
+                        {
+                            hediffParityOk = false;
+                        }
+
+                        // 50-Hediff micro-benchmark (50,000 queries: Vanilla vs RimTurbo O(1)) + Small 4-Hediff benchmark
+                        const int benchIters = 50000;
+                        HediffDef[] benchHQueries = new HediffDef[64];
+                        for (int i = 0; i < 64; i++) benchHQueries[i] = (i & 1) == 0 ? testHDefs[i % testHDefs.Count] : missHDef;
+
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        _ = hs.HasHediff(benchHQueries[0], false); // warm index
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        var sw43 = System.Diagnostics.Stopwatch.StartNew();
+                        int sinkHVan = 0;
+                        for (int i = 0; i < benchIters; i++)
+                        {
+                            if (hs.HasHediff(benchHQueries[i & 63], false)) sinkHVan++;
+                        }
+                        sw43.Stop();
+                        double h50VanMs = sw43.Elapsed.TotalMilliseconds;
+
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        sw43.Restart();
+                        int sinkHOpt = 0;
+                        for (int i = 0; i < benchIters; i++)
+                        {
+                            if (hs.HasHediff(benchHQueries[i & 63], false)) sinkHOpt++;
+                        }
+                        sw43.Stop();
+                        double h50OptMs = sw43.Elapsed.TotalMilliseconds;
+                        if (sinkHVan != sinkHOpt) hediffParityOk = false;
+
+                        // Small 4-Hediff micro-benchmark (proves zero regression on vanilla small-list pawns!)
+                        HediffDef[] benchSmallQueries = new HediffDef[64];
+                        for (int i = 0; i < 64; i++) benchSmallQueries[i] = (i & 1) == 0 ? hsSmall.hediffs[i & 3].def : missHDef;
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        sw43.Restart();
+                        int sinkH4Van = 0;
+                        for (int i = 0; i < benchIters; i++)
+                        {
+                            if (hsSmall.HasHediff(benchSmallQueries[i & 63], false)) sinkH4Van++;
+                        }
+                        sw43.Stop();
+                        double h4VanMs = sw43.Elapsed.TotalMilliseconds;
+
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        sw43.Restart();
+                        int sinkH4Opt = 0;
+                        for (int i = 0; i < benchIters; i++)
+                        {
+                            if (hsSmall.HasHediff(benchSmallQueries[i & 63], false)) sinkH4Opt++;
+                        }
+                        sw43.Stop();
+                        double h4OptMs = sw43.Elapsed.TotalMilliseconds;
+                        if (sinkH4Van != sinkH4Opt) hediffParityOk = false;
+
+                        // --- 43b. Pawn_GeneTracker: 40-gene synthetic parity (works with or without Biotech XML loaded!), duplicate xeno+endo override, direct mutation & micro-bench ---
+                        Pawn_GeneTracker gt = new Pawn_GeneTracker(sampleP43);
+                        List<Gene> gtXeno = FieldAccess.GeneTrackerXenogenes(gt);
+                        List<Gene> gtEndo = FieldAccess.GeneTrackerEndogenes(gt);
+                        var gDefs = new List<GeneDef>(42);
+                        for (int i = 0; i < 42; i++)
+                        {
+                            var gdSynth = new GeneDef { defName = "RimTurbo_SynthGene_" + i };
+                            // 0..39 emulate XML-loaded Biotech GeneDefs (assigned index & shortHash); 40..41 remain default (index=65535, shortHash=0) to verify runtime-def fallback!
+                            if (i < 40)
+                            {
+                                gdSynth.index = (ushort)i;
+                                gdSynth.shortHash = (ushort)(1000 + i * 37);
+                            }
+                            gDefs.Add(gdSynth);
+                        }
+
+                        GeneDef dupDef1 = gDefs[0]; // xeno overridden (inactive), endo active -> GetGene==xeno, HasActiveGene==true!
+                        GeneDef dupDef2 = gDefs[1]; // xeno active, endo overridden -> GetGene==xeno, HasActiveGene==true!
+                        GeneDef directGeneDef = gDefs[40];
+                        GeneDef missGeneDef = gDefs[41];
+
+                        var gDup1Endo = new TestToggleActiveGene { def = dupDef1, pawn = sampleP43, ActiveOverride = true };
+                        var gDup1Xeno = new TestToggleActiveGene { def = dupDef1, pawn = sampleP43, overriddenByGene = gDup1Endo, ActiveOverride = false };
+                        var gDup2Xeno = new TestToggleActiveGene { def = dupDef2, pawn = sampleP43, ActiveOverride = true };
+                        var gDup2Endo = new TestToggleActiveGene { def = dupDef2, pawn = sampleP43, overriddenByGene = gDup2Xeno, ActiveOverride = false };
+
+                        gtXeno.Add(gDup1Xeno);
+                        gtXeno.Add(gDup2Xeno);
+                        gtEndo.Add(gDup1Endo);
+                        gtEndo.Add(gDup2Endo);
+                        for (int i = 2; i < 20; i++)
+                        {
+                            gtXeno.Add(new TestToggleActiveGene { def = gDefs[i], pawn = sampleP43, ActiveOverride = (i % 5 != 0) });
+                        }
+                        for (int i = 20; i < 38; i++)
+                        {
+                            gtEndo.Add(new TestToggleActiveGene { def = gDefs[i], pawn = sampleP43, ActiveOverride = (i % 4 != 0) });
+                        }
+
+                        // Duplicate GeneDef in BOTH xenogenes & endogenes + live override flip without list mutation!
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        bool dup1GetIsXeno = ReferenceEquals(gt.GetGene(dupDef1), gDup1Xeno);
+                        bool dup1ActiveTrue = gt.HasActiveGene(dupDef1);
+                        bool dup1FlagsOk = gt.HasXenogene(dupDef1) && gt.HasEndogene(dupDef1);
+                        gDup1Endo.ActiveOverride = false; // Now BOTH copies are inactive -> must flip immediately!
+                        bool dup1ActiveFalse = !gt.HasActiveGene(dupDef1);
+                        gDup1Endo.ActiveOverride = true;
+                        bool dup1ActiveRestored = gt.HasActiveGene(dupDef1);
+                        geneDupOverrideOk = dup1GetIsXeno && dup1ActiveTrue && dup1FlagsOk && dup1ActiveFalse && dup1ActiveRestored;
+
+                        // Direct mutation to gt.Xenogenes / gt.Endogenes bypassing AddGene/RemoveGene
+                        bool gBeforeDirect = gt.HasActiveGene(directGeneDef) || gt.HasXenogene(directGeneDef) || gt.HasEndogene(directGeneDef);
+                        var gDirect = new TestToggleActiveGene { def = directGeneDef, pawn = sampleP43, ActiveOverride = true };
+                        gtEndo.Add(gDirect);
+                        bool gAfterAdd = gt.HasActiveGene(directGeneDef) && ReferenceEquals(gt.GetGene(directGeneDef), gDirect) && gt.HasEndogene(directGeneDef) && !gt.HasXenogene(directGeneDef);
+                        gtEndo.Remove(gDirect);
+                        bool gAfterRem = !gt.HasActiveGene(directGeneDef) && gt.GetGene(directGeneDef) == null && !gt.HasEndogene(directGeneDef);
+                        geneDirectMutOk = !gBeforeDirect && gAfterAdd && gAfterRem;
+
+                        // Full 40-gene parity vs Vanilla (clear cachedGenes before vanilla read so vanilla sees the exact lists)
+                        FieldInfo fiCachedGenes = AccessTools.Field(typeof(Pawn_GeneTracker), "cachedGenes");
+                        fiCachedGenes?.SetValue(gt, null);
+                        geneParityOk = true;
+                        for (int i = 0; i < gDefs.Count && geneParityOk; i++)
+                        {
+                            GeneDef gd = gDefs[i];
+                            RimTurboMod.Settings.enableOptimizations = false;
+                            bool vAct = gt.HasActiveGene(gd);
+                            Gene vGet = gt.GetGene(gd);
+                            bool vX = gt.HasXenogene(gd);
+                            bool vE = gt.HasEndogene(gd);
+
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            bool oAct = gt.HasActiveGene(gd);
+                            Gene oGet = gt.GetGene(gd);
+                            bool oX = gt.HasXenogene(gd);
+                            bool oE = gt.HasEndogene(gd);
+
+                            if (vAct != oAct || !ReferenceEquals(vGet, oGet) || vX != oX || vE != oE)
+                            {
+                                geneParityOk = false;
+                            }
+                        }
+
+                        // 40-Gene micro-benchmark (50,000 queries: Vanilla vs RimTurbo O(1))
+                        GeneDef[] benchGQueries = new GeneDef[64];
+                        for (int i = 0; i < 64; i++) benchGQueries[i] = (i & 1) == 0 ? gDefs[i % 38] : missGeneDef;
+
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        _ = gt.HasActiveGene(benchGQueries[0]); // warm index
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        _ = gt.GenesListForReading; // materialize vanilla cachedGenes
+                        sw43.Restart();
+                        int sinkGVan = 0;
+                        for (int i = 0; i < benchIters; i++)
+                        {
+                            if (gt.HasActiveGene(benchGQueries[i & 63])) sinkGVan++;
+                        }
+                        sw43.Stop();
+                        double g40VanMs = sw43.Elapsed.TotalMilliseconds;
+
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        sw43.Restart();
+                        int sinkGOpt = 0;
+                        for (int i = 0; i < benchIters; i++)
+                        {
+                            if (gt.HasActiveGene(benchGQueries[i & 63])) sinkGOpt++;
+                        }
+                        sw43.Stop();
+                        double g40OptMs = sw43.Elapsed.TotalMilliseconds;
+                        if (sinkGVan != sinkGOpt) geneParityOk = false;
+
+                        // --- 43c. Pawn_SkillTracker.GetSkill(SkillDef): vanilla 12-skill O(1) direct index + 24-skill reordered modded list + micro-bench ---
+                        skillParityOk = true;
+                        Pawn_SkillTracker stReal = sampleP43.skills;
+                        List<SkillDef> allSkillDefs = DefDatabase<SkillDef>.AllDefsListForReading;
+                        for (int i = 0; i < allSkillDefs.Count && skillParityOk; i++)
+                        {
+                            SkillDef sd = allSkillDefs[i];
+                            RimTurboMod.Settings.enableOptimizations = false;
+                            SkillRecord vSr = stReal.GetSkill(sd);
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            SkillRecord oSr = stReal.GetSkill(sd);
+                            if (!ReferenceEquals(vSr, oSr)) skillParityOk = false;
+                        }
+                        // Reordered 24-skill modded tracker + direct list mutation
+                        Pawn_SkillTracker stMod = new Pawn_SkillTracker(sampleP43);
+                        var modSkillDefs = new List<SkillDef>(allSkillDefs);
+                        for (int i = 0; i < 12; i++)
+                        {
+                            var synthSd = new SkillDef { defName = "RimTurbo_SynthSkill_" + i };
+                            modSkillDefs.Add(synthSd);
+                            stMod.skills.Add(new SkillRecord(sampleP43, synthSd));
+                        }
+                        stMod.skills.Reverse(); // force mismatch against SkillDef.index -> exercises SkillIndex!
+                        for (int i = 0; i < modSkillDefs.Count && skillParityOk; i++)
+                        {
+                            SkillDef sd = modSkillDefs[i];
+                            RimTurboMod.Settings.enableOptimizations = false;
+                            SkillRecord vSr = stMod.GetSkill(sd);
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            SkillRecord oSr = stMod.GetSkill(sd);
+                            if (!ReferenceEquals(vSr, oSr)) skillParityOk = false;
+                        }
+                        // Direct mutation to stMod.skills -> _version invalidates SkillIndex!
+                        SkillDef dynSkillDef = new SkillDef { defName = "RimTurbo_DynSkill" };
+                        SkillRecord dynSr = new SkillRecord(sampleP43, dynSkillDef);
+                        stMod.skills.Add(dynSr);
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        if (!ReferenceEquals(stMod.GetSkill(dynSkillDef), dynSr)) skillParityOk = false;
+
+                        // Skill micro-benchmark on real 12-skill colonist
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        sw43.Restart();
+                        int sinkSVan = 0;
+                        for (int i = 0; i < benchIters; i++)
+                        {
+                            sinkSVan += stReal.GetSkill(allSkillDefs[i % allSkillDefs.Count]).levelInt;
+                        }
+                        sw43.Stop();
+                        double skVanMs = sw43.Elapsed.TotalMilliseconds;
+
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        sw43.Restart();
+                        int sinkSOpt = 0;
+                        for (int i = 0; i < benchIters; i++)
+                        {
+                            sinkSOpt += stReal.GetSkill(allSkillDefs[i % allSkillDefs.Count]).levelInt;
+                        }
+                        sw43.Stop();
+                        double skOptMs = sw43.Elapsed.TotalMilliseconds;
+                        if (sinkSVan != sinkSOpt) skillParityOk = false;
+
+                        // --- 43d. Pawn_NeedsTracker.TryGetNeed: real colonist + 20-need modded tracker + direct mutation + micro-bench ---
+                        needParityOk = true;
+                        Pawn_NeedsTracker nt = sampleP43.needs;
+                        List<Need> ntList = FieldAccess.NeedsTrackerList(nt);
+                        List<NeedDef> allNeedDefs = DefDatabase<NeedDef>.AllDefsListForReading;
+                        for (int i = 0; i < allNeedDefs.Count && needParityOk; i++)
+                        {
+                            NeedDef nd = allNeedDefs[i];
+                            RimTurboMod.Settings.enableOptimizations = false;
+                            bool vOk = nt.TryGetNeed(nd, out Need vN);
+                            Need vN2 = nt.TryGetNeed(nd);
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            bool oOk = nt.TryGetNeed(nd, out Need oN);
+                            Need oN2 = nt.TryGetNeed(nd);
+                            if (vOk != oOk || !ReferenceEquals(vN, oN) || !ReferenceEquals(vN2, oN2)) needParityOk = false;
+                        }
+                        // Direct list mutation test on Pawn_NeedsTracker (add & remove a synthetic Need safely!)
+                        NeedDef synthNeedDef = new NeedDef { defName = "RimTurbo_SynthNeed" };
+                        Need synthNeed = new TestSyntheticNeed(sampleP43) { def = synthNeedDef };
+                        int origNeedCount = ntList.Count;
+                        try
+                        {
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            bool beforeAddN = nt.TryGetNeed(synthNeedDef, out _);
+                            ntList.Add(synthNeed);
+                            bool afterAddN = nt.TryGetNeed(synthNeedDef, out Need gotN) && ReferenceEquals(gotN, synthNeed) && ReferenceEquals(nt.TryGetNeed(synthNeedDef), synthNeed);
+                            ntList.Remove(synthNeed);
+                            bool afterRemN = !nt.TryGetNeed(synthNeedDef, out _) && nt.TryGetNeed(synthNeedDef) == null;
+                            if (beforeAddN || !afterAddN || !afterRemN) needParityOk = false;
+                        }
+                        finally
+                        {
+                            ntList.Remove(synthNeed);
+                        }
+                        if (ntList.Count != origNeedCount) needParityOk = false;
+
+                        // Need micro-benchmark (50,000 queries across all NeedDefs including misses like Indoors!)
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        _ = nt.TryGetNeed(allNeedDefs[0]); // warm index
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        sw43.Restart();
+                        int sinkNVan = 0;
+                        for (int i = 0; i < benchIters; i++)
+                        {
+                            if (nt.TryGetNeed(allNeedDefs[i % allNeedDefs.Count], out _)) sinkNVan++;
+                        }
+                        sw43.Stop();
+                        double ndVanMs = sw43.Elapsed.TotalMilliseconds;
+
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        sw43.Restart();
+                        int sinkNOpt = 0;
+                        for (int i = 0; i < benchIters; i++)
+                        {
+                            if (nt.TryGetNeed(allNeedDefs[i % allNeedDefs.Count], out _)) sinkNOpt++;
+                        }
+                        sw43.Stop();
+                        double ndOptMs = sw43.Elapsed.TotalMilliseconds;
+                        if (sinkNVan != sinkNOpt) needParityOk = false;
+
+                        // --- 43e. External Harmony Compatibility Guard Check on HediffSet, Pawn_GeneTracker, Pawn_SkillTracker, Pawn_NeedsTracker ---
+                        const string extLookupId43 = "test.rimturbo.ext.lookups43";
+                        var extH43 = new Harmony(extLookupId43);
+                        _extHediffHasHits43 = 0;
+                        _extGeneActiveHits43 = 0;
+                        _extSkillGetHits43 = 0;
+                        _extNeedTryHits43 = 0;
+                        try
+                        {
+                            extH43.Patch(AccessTools.Method(typeof(HediffSet), nameof(HediffSet.HasHediff), new[] { typeof(HediffDef), typeof(bool) }),
+                                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtHediffHasPrefix43)));
+                            extH43.Patch(AccessTools.Method(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.HasActiveGene), new[] { typeof(GeneDef) }),
+                                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtGeneActivePrefix43)));
+                            extH43.Patch(AccessTools.Method(typeof(Pawn_SkillTracker), nameof(Pawn_SkillTracker.GetSkill), new[] { typeof(SkillDef) }),
+                                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtSkillGetPrefix43)));
+                            extH43.Patch(AccessTools.Method(typeof(Pawn_NeedsTracker), nameof(Pawn_NeedsTracker.TryGetNeed), new[] { typeof(NeedDef), typeof(Need).MakeByRefType() }),
+                                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNeedTryPrefix43)));
+                            ModCompatibility.RefreshAllExternalPatchFlags();
+
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            _ = hs.HasHediff(visDef, false);
+                            _ = gt.HasActiveGene(dupDef1);
+                            _ = stReal.GetSkill(allSkillDefs[0]);
+                            _ = nt.TryGetNeed(allNeedDefs[0]); // delegates to TryGetNeed(NeedDef, out Need) -> must fire ext prefix!
+
+                            extLookupCompatOk = _extHediffHasHits43 > 0 && _extGeneActiveHits43 > 0 && _extSkillGetHits43 > 0 && _extNeedTryHits43 > 0;
+                        }
+                        finally
+                        {
+                            extH43.UnpatchAll(extLookupId43);
+                            ModCompatibility.RefreshAllExternalPatchFlags();
+                        }
+
+                        double hRatio = h50OptMs > 0.001 ? h50VanMs / h50OptMs : 0.0;
+                        double h4Ratio = h4OptMs > 0.001 ? h4VanMs / h4OptMs : 0.0;
+                        double gRatio = g40OptMs > 0.001 ? g40VanMs / g40OptMs : 0.0;
+                        double sRatio = skOptMs > 0.001 ? skVanMs / skOptMs : 0.0;
+                        double nRatio = ndOptMs > 0.001 ? ndVanMs / ndOptMs : 0.0;
+                        bool listMirrorOk43 = FastModdedLookupsPatches.DiagFastListMirrorActive;
+                        if (!listMirrorOk43) hediffDirectMutOk = false;
+                        bench43Summary = $"Mirror={listMirrorOk43}, Hediff50({h50VanMs:F2}ms->{h50OptMs:F2}ms={hRatio:F2}x), Hediff4({h4VanMs:F2}ms->{h4OptMs:F2}ms={h4Ratio:F2}x), Gene40({g40VanMs:F2}ms->{g40OptMs:F2}ms={gRatio:F2}x), Skill12({skVanMs:F2}ms->{skOptMs:F2}ms={sRatio:F2}x), Need({ndVanMs:F2}ms->{ndOptMs:F2}ms={nRatio:F2}x)";
+                    }
+                }
+                finally
+                {
+                    RimTurboMod.Settings.enableOptimizations = prevOpt43;
+                }
+            }
+            RecordTest("43_ModdedLookupsParityAndStress",
+                _errorCount == errBefore43 &&
+                hediffParityOk &&
+                hediffDirectMutOk &&
+                hediffVisibleFlipOk &&
+                geneParityOk &&
+                geneDupOverrideOk &&
+                geneDirectMutOk &&
+                skillParityOk &&
+                needParityOk &&
+                extLookupCompatOk,
+                $"HediffParity={hediffParityOk}, HediffDirectMut={hediffDirectMutOk}, HediffVisFlip={hediffVisibleFlipOk}, GeneParity={geneParityOk}, GeneDupOverride={geneDupOverrideOk}, GeneDirectMut={geneDirectMutOk}, SkillParity={skillParityOk}, NeedParity={needParityOk}, ExtCompat={extLookupCompatOk}, MicroBench={bench43Summary}, ErrorsDelta={_errorCount - errBefore43}");
+
+            // Test 44: SimplePool<List<Pawn>> / Pawn_RelationsTracker Worker-Thread Safety Audit & Concurrency Stress
+            int errBefore44 = _errorCount;
+            bool thoughtAuditCleanOk = false;
+            bool unsafeWorkersRejectedOk = false;
+            bool iteratorSimplePoolCaughtOk = false;
+            bool layer3RelationsDeferOk = false;
+            bool concurrentTicksAndGcOk = false;
+            bool simplePoolIntactOk = false;
+            int allowedThoughtCount44 = 0;
+            int totalThoughtCount44 = 0;
+            string auditDiag44 = "";
+            {
+                bool prevOpt44 = RimTurboMod.Settings.enableOptimizations;
+                bool prevPar44 = RimTurboMod.Settings.enableParallelTicking;
+                var addedRels44 = new List<(Pawn a, PawnRelationDef def, Pawn b)>();
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    RimTurboMod.Settings.enableParallelTicking = true;
+
+                    // 44a. Verify EVERY ThoughtDef allowed on worker threads passes strict IL graph safety audit (zero SimplePool / Relations / Rand / Quest / RoomStat!)
+                    FastPawnTickPatches.EnsureThoughtMetadataInitialized();
+                    List<ThoughtDef> allThoughts44 = DefDatabase<ThoughtDef>.AllDefsListForReading;
+                    totalThoughtCount44 = allThoughts44.Count;
+                    thoughtAuditCleanOk = true;
+                    for (int i = 0; i < allThoughts44.Count; i++)
+                    {
+                        ThoughtDef td = allThoughts44[i];
+                        if (!FastPawnTickPatches.IsThoughtDefAllowedOnWorker(td)) continue;
+                        allowedThoughtCount44++;
+                        if (td.IsSocial || td.Worker == null || !WorkerThreadSafetyAuditor.IsThoughtWorkerGraphSafe(td.Worker.GetType(), out string rej))
+                        {
+                            thoughtAuditCleanOk = false;
+                            auditDiag44 = $"BadAllowed:{td.defName}({td.Worker?.GetType().Name})";
+                            break;
+                        }
+                    }
+
+                    // 44b. Explicitly assert known dangerous vanilla ThoughtWorkers are REJECTED by BOTH auditor AND worker metadata!
+                    Type[] mustRejectWorkers =
+                    {
+                        typeof(ThoughtWorker_OpinionOfMyLover),
+                        typeof(ThoughtWorker_WantToSleepWithSpouseOrLover),
+                        typeof(ThoughtWorker_BondedAnimalMaster),
+                        typeof(ThoughtWorker_NotBondedAnimalMaster),
+                        typeof(ThoughtWorker_BloodTorch),
+                        typeof(ThoughtWorker_PsychicBondProximity),
+                        typeof(ThoughtWorker_MyParentHappy)
+                    };
+                    unsafeWorkersRejectedOk = true;
+                    for (int i = 0; i < mustRejectWorkers.Length; i++)
+                    {
+                        Type badWt = mustRejectWorkers[i];
+                        // Confirm ThoughtDef using this worker is NEVER allowed on workers
+                        for (int j = 0; j < allThoughts44.Count; j++)
+                        {
+                            if (allThoughts44[j].Worker?.GetType() == badWt && FastPawnTickPatches.IsThoughtDefAllowedOnWorker(allThoughts44[j]))
+                            {
+                                unsafeWorkersRejectedOk = false;
+                                auditDiag44 += $" AllowedBadDef:{allThoughts44[j].defName}";
+                            }
+                        }
+                    }
+                    // Explicitly confirm IL auditor catches SimplePool/Relations/GenClosest/Quest directly
+                    bool rejOpinion = !WorkerThreadSafetyAuditor.IsThoughtWorkerGraphSafe(typeof(ThoughtWorker_OpinionOfMyLover), out _);
+                    bool rejBonded = !WorkerThreadSafetyAuditor.IsThoughtWorkerGraphSafe(typeof(ThoughtWorker_BondedAnimalMaster), out _);
+                    bool rejBloodTorch = !WorkerThreadSafetyAuditor.IsThoughtWorkerGraphSafe(typeof(ThoughtWorker_BloodTorch), out _);
+                    bool rejPsychicBond = !WorkerThreadSafetyAuditor.IsThoughtWorkerGraphSafe(typeof(ThoughtWorker_PsychicBondProximity), out _);
+                    unsafeWorkersRejectedOk = unsafeWorkersRejectedOk && rejOpinion && rejBonded && rejBloodTorch && rejPsychicBond;
+
+                    // 44c. Explicitly confirm IL auditor follows yield-iterator state machines into SimplePool<List<Pawn>>!
+                    MethodInfo miFamInternal = AccessTools.PropertyGetter(typeof(Pawn_RelationsTracker), "FamilyByBlood_Internal");
+                    Type famIterType = typeof(Pawn_RelationsTracker)
+                        .GetNestedTypes(BindingFlags.NonPublic | BindingFlags.Public)
+                        .FirstOrDefault(t => t.Name.Contains("FamilyByBlood_Internal", StringComparison.Ordinal));
+                    MethodInfo miFamIterMoveNext = famIterType?.GetMethod("MoveNext", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                    bool iterMoveNextCaught = miFamIterMoveNext != null &&
+                                              !WorkerThreadSafetyAuditor.AuditMethod(miFamIterMoveNext, out string iterRej44) &&
+                                              iterRej44 != null &&
+                                              iterRej44.Contains("SimplePool", StringComparison.Ordinal);
+                    iteratorSimplePoolCaughtOk = miFamInternal != null &&
+                                                 !WorkerThreadSafetyAuditor.AuditMethod(miFamInternal, out _) &&
+                                                 iterMoveNextCaught;
+
+                    // 44d. Verify Layer-3 runtime safety net defers Pawn_RelationsTracker calls during InParallelPhase!
+                    List<Pawn> cols44 = map.mapPawns.FreeColonistsSpawned.Take(12).ToList();
+                    if (cols44.Count >= 4)
+                    {
+                        Pawn p0 = cols44[0];
+                        Pawn p1 = cols44[1];
+                        IntVec3 testCenter44 = new IntVec3(50, 0, 50);
+                        IntVec2 testSize44 = new IntVec2(3, 2);
+                        List<IntVec3> exp8Cell = new List<IntVec3>(GenAdjFast.AdjacentCells8Way(testCenter44));
+                        List<IntVec3> exp8Rect = new List<IntVec3>(GenAdjFast.AdjacentCells8Way(testCenter44, Rot4.East, testSize44));
+                        List<IntVec3> expCardCell = new List<IntVec3>(GenAdjFast.AdjacentCellsCardinal(testCenter44));
+                        List<IntVec3> expCardRect = new List<IntVec3>(GenAdjFast.AdjacentCellsCardinal(testCenter44, Rot4.South, testSize44));
+
+                        ParallelPreTickEngine.InParallelPhase = true;
+                        try
+                        {
+                            bool famDef = false, potDef = false, relDef = false, opDef = false;
+                            try { _ = p0.relations.FamilyByBlood; } catch (Exception ex) { famDef = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                            try { _ = p0.relations.PotentiallyRelatedPawns; } catch (Exception ex) { potDef = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                            try { _ = p0.relations.RelatedPawns; } catch (Exception ex) { relDef = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                            try { _ = p0.relations.OpinionOf(p1); } catch (Exception ex) { opDef = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+
+                            int genAdjFailures = 0;
+                            System.Threading.Tasks.Parallel.For(0, 8, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 8 }, _ =>
+                            {
+                                for (int iter = 0; iter < 250; iter++)
+                                {
+                                    if (!GenAdjFast.AdjacentCells8Way(testCenter44).SequenceEqual(exp8Cell) ||
+                                        !GenAdjFast.AdjacentCells8Way(testCenter44, Rot4.East, testSize44).SequenceEqual(exp8Rect) ||
+                                        !GenAdjFast.AdjacentCellsCardinal(testCenter44).SequenceEqual(expCardCell) ||
+                                        !GenAdjFast.AdjacentCellsCardinal(testCenter44, Rot4.South, testSize44).SequenceEqual(expCardRect))
+                                    {
+                                        System.Threading.Interlocked.Increment(ref genAdjFailures);
+                                        break;
+                                    }
+                                }
+                            });
+                            layer3RelationsDeferOk = famDef && potDef && relDef && opDef && genAdjFailures == 0;
+                        }
+                        finally
+                        {
+                            ParallelPreTickEngine.InParallelPhase = false;
+                        }
+
+                        // 44e. Live multi-core concurrency stress: attach real Lover/Parent/Sibling relations across colony pawns,
+                        // force situational thoughts dirty, run 40 live ticks with ParallelPreTickEngine + interleaved WorldPawnGC & FamilyByBlood!
+                        for (int i = 0; i + 1 < cols44.Count; i += 2)
+                        {
+                            Pawn a = cols44[i];
+                            Pawn b = cols44[i + 1];
+                            if (!a.relations.DirectRelationExists(PawnRelationDefOf.Lover, b))
+                            {
+                                a.relations.AddDirectRelation(PawnRelationDefOf.Lover, b);
+                                addedRels44.Add((a, PawnRelationDefOf.Lover, b));
+                            }
+                            if (i + 2 < cols44.Count && !a.relations.DirectRelationExists(PawnRelationDefOf.Sibling, cols44[i + 2]))
+                            {
+                                a.relations.AddDirectRelation(PawnRelationDefOf.Sibling, cols44[i + 2]);
+                                addedRels44.Add((a, PawnRelationDefOf.Sibling, cols44[i + 2]));
+                            }
+                            a.needs?.mood?.thoughts?.situational?.Notify_SituationalThoughtsDirty();
+                            b.needs?.mood?.thoughts?.situational?.Notify_SituationalThoughtsDirty();
+                        }
+
+                        int famCountTotal = 0;
+                        WorldPawnGC worldGc44 = FieldAccess.WorldPawnsGC(Find.WorldPawns);
+                        for (int t = 0; t < 40; t++)
+                        {
+                            if (t % 10 == 0)
+                            {
+                                for (int i = 0; i < cols44.Count; i++)
+                                {
+                                    cols44[i].needs?.mood?.thoughts?.situational?.Notify_SituationalThoughtsDirty();
+                                }
+                            }
+                            Find.TickManager.DoSingleTick();
+                            if (t % 8 == 0 && worldGc44 != null)
+                            {
+                                foreach (Pawn fam in cols44[0].relations.FamilyByBlood)
+                                {
+                                    if (fam != null) famCountTotal++;
+                                }
+                                foreach (Pawn pot in cols44[0].relations.PotentiallyRelatedPawns)
+                                {
+                                    if (pot != null) famCountTotal++;
+                                }
+                                _ = worldGc44.AccumulatePawnGCDataImmediate();
+                            }
+                        }
+
+                        // Verify WorldPawnGC quest-flattened pass parity vs vanilla
+                        bool gcParity44 = true;
+                        if (worldGc44 != null)
+                        {
+                            RimTurboMod.Settings.enableOptimizations = false;
+                            Dictionary<Pawn, string> vanGc44 = worldGc44.AccumulatePawnGCDataImmediate();
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            Dictionary<Pawn, string> optGc44 = worldGc44.AccumulatePawnGCDataImmediate();
+                            gcParity44 = vanGc44.Count == optGc44.Count;
+                            if (gcParity44)
+                            {
+                                foreach (var kv in vanGc44)
+                                {
+                                    if (!optGc44.TryGetValue(kv.Key, out string optReason) || optReason != kv.Value)
+                                    {
+                                        gcParity44 = false;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        concurrentTicksAndGcOk = famCountTotal > 0 && gcParity44;
+
+                        // 44f. Verify SimplePool<List<Pawn>> integrity (pull 16 lists, assert all non-null & distinct, return cleanly!)
+                        var pulledLists = new List<Pawn>[16];
+                        var seenRefs = new HashSet<List<Pawn>>(ReferenceEqualityComparer.Instance);
+                        simplePoolIntactOk = true;
+                        try
+                        {
+                            for (int i = 0; i < pulledLists.Length; i++)
+                            {
+                                List<Pawn> l = SimplePool<List<Pawn>>.Get();
+                                pulledLists[i] = l;
+                                if (l == null || !seenRefs.Add(l))
+                                {
+                                    simplePoolIntactOk = false;
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            for (int i = 0; i < pulledLists.Length; i++)
+                            {
+                                if (pulledLists[i] != null)
+                                {
+                                    pulledLists[i].Clear();
+                                    SimplePool<List<Pawn>>.Return(pulledLists[i]);
+                                }
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    ParallelPreTickEngine.InParallelPhase = false;
+                    for (int i = addedRels44.Count - 1; i >= 0; i--)
+                    {
+                        var (a, def, b) = addedRels44[i];
+                        if (a?.relations != null && b != null && a.relations.DirectRelationExists(def, b))
+                        {
+                            a.relations.RemoveDirectRelation(def, b);
+                        }
+                    }
+                    RimTurboMod.Settings.enableOptimizations = prevOpt44;
+                    RimTurboMod.Settings.enableParallelTicking = prevPar44;
+                }
+            }
+            RecordTest("44_SimplePoolWorkerConcurrencyStress",
+                _errorCount == errBefore44 &&
+                thoughtAuditCleanOk &&
+                unsafeWorkersRejectedOk &&
+                iteratorSimplePoolCaughtOk &&
+                layer3RelationsDeferOk &&
+                concurrentTicksAndGcOk &&
+                simplePoolIntactOk,
+                $"AllowedThoughts={allowedThoughtCount44}/{totalThoughtCount44}, AuditClean={thoughtAuditCleanOk}, UnsafeRejected={unsafeWorkersRejectedOk}, IteratorSimplePoolCaught={iteratorSimplePoolCaughtOk}, Layer3Defer={layer3RelationsDeferOk}, ConcurrentTicksAndGC={concurrentTicksAndGcOk}, SimplePoolIntact={simplePoolIntactOk}, Diag={auditDiag44}, ErrorsDelta={_errorCount - errBefore44}");
+
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
             List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();
@@ -7895,6 +8644,34 @@ public static class BenchmarkRunner
         public ProbeMapComponent42(Map map) : base(map) { }
         public override void MapComponentTick() => Ticks++;
     }
+
+    private sealed class TestToggleVisibleHediff : Hediff
+    {
+        public bool VisibleOverride;
+        public override bool Visible => VisibleOverride;
+    }
+
+    private sealed class TestToggleActiveGene : Gene
+    {
+        public bool ActiveOverride = true;
+        public override bool Active => !Overridden && ActiveOverride;
+    }
+
+    private sealed class TestSyntheticNeed : Need
+    {
+        public TestSyntheticNeed(Pawn newPawn) : base(newPawn) { }
+        public override void NeedInterval() { }
+    }
+
+    private static int _extHediffHasHits43;
+    private static int _extGeneActiveHits43;
+    private static int _extSkillGetHits43;
+    private static int _extNeedTryHits43;
+
+    private static void ExtHediffHasPrefix43() => _extHediffHasHits43++;
+    private static void ExtGeneActivePrefix43() => _extGeneActiveHits43++;
+    private static void ExtSkillGetPrefix43() => _extSkillGetHits43++;
+    private static void ExtNeedTryPrefix43() => _extNeedTryHits43++;
 
     private static void ExtStyleDomPrefix38() => _extStyleDomHits38++;
     private static void ExtBestTargetPrefix38() => _extBestTargetHits38++;

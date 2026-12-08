@@ -4903,6 +4903,140 @@ public static class FastPawnTickPatches
     }
 
     // --- SituationalThoughtHandler Parallel Pre-Pass + O(N) Commit ---
+    // Gate 1: Strict vetted allowlist of pure vanilla pawn-local ThoughtWorker concrete types.
+    // Any modded, social, relations, room-stat, wealth/expectation, quest, or unknown/future DLC worker
+    // defaults to mainOnly = true. Every allowlisted type MUST ALSO pass Gate 2 (WorkerThreadSafetyAuditor IL graph audit).
+    private static readonly HashSet<Type> VettedWorkerSafeThoughtWorkers = new()
+    {
+        // Needs (pure reads of pawn.needs.*)
+        typeof(ThoughtWorker_NeedFood),
+        typeof(ThoughtWorker_NeedRest),
+        typeof(ThoughtWorker_NeedJoy),
+        typeof(ThoughtWorker_NeedComfort),
+        typeof(ThoughtWorker_NeedBeauty),
+        typeof(ThoughtWorker_NeedRoomSize),
+        typeof(ThoughtWorker_NeedOutdoors),
+        typeof(ThoughtWorker_NeedIndoors),
+        typeof(ThoughtWorker_NeedLearning),
+        typeof(ThoughtWorker_NeedPlay),
+        // Apparel & Equipment (pure reads of pawn.apparel / pawn.equipment)
+        typeof(ThoughtWorker_DeadMansApparel),
+        typeof(ThoughtWorker_DreadLeatherApparel),
+        typeof(ThoughtWorker_HumanLeatherApparel),
+        typeof(ThoughtWorker_ApparelDamaged),
+        typeof(ThoughtWorker_WrongApparelGender),
+        typeof(ThoughtWorker_NudistNude),
+        typeof(ThoughtWorker_PsychologicallyNude),
+        typeof(ThoughtWorker_MasochistWearingCollar),
+        typeof(ThoughtWorker_MasochistWearingBodyStrap),
+        typeof(ThoughtWorker_WearingColor_Favorite),
+        typeof(ThoughtWorker_WearingColor_Ideo),
+        typeof(ThoughtWorker_IsCarryingRangedWeapon),
+        typeof(ThoughtWorker_IsCarryingIncendiaryWeapon),
+        typeof(ThoughtWorker_WeaponTrait),
+        typeof(ThoughtWorker_WeaponTraitBonded),
+        typeof(ThoughtWorker_WeaponTraitKillNeed),
+        // Health, Hediffs, Pain, Drugs, Genes, Skills, State (pure reads of pawn.*)
+        typeof(ThoughtWorker_Sick),
+        typeof(ThoughtWorker_Hediff),
+        typeof(ThoughtWorker_HediffThoughtRandom),
+        typeof(ThoughtWorker_MissingTongue),
+        typeof(ThoughtWorker_HasAddedBodyPart),
+        typeof(ThoughtWorker_MentalState),
+        typeof(ThoughtWorker_DrugDesireSatisfied),
+        typeof(ThoughtWorker_DrugDesireUnsatisfied),
+        typeof(ThoughtWorker_AlwaysActive),
+        typeof(ThoughtWorker_PassionateWork),
+        typeof(ThoughtWorker_KillThirst),
+        typeof(ThoughtWorker_GeneticChemicalDependency),
+        typeof(ThoughtWorker_DeathrestExhaustion),
+        typeof(ThoughtWorker_ChildlikePositivity),
+        typeof(ThoughtWorker_PregnancyAttitude),
+        typeof(ThoughtWorker_LoveReading),
+        typeof(ThoughtWorker_SkillBookPassion),
+        typeof(ThoughtWorker_ReadingTome),
+        typeof(ThoughtWorker_NeedNeuralSupercharge),
+        typeof(ThoughtWorker_AgeReversalDemanded),
+        // Local light / indoors / gas / game conditions (non-mutating reads; Cold/Hot & NightOwl excluded due to GenAdjFast/GravshipUtility static scratch lists)
+        typeof(ThoughtWorker_Dark),
+        typeof(ThoughtWorker_InSunlight),
+        typeof(ThoughtWorker_IsIndoorsForUndergrounder),
+        typeof(ThoughtWorker_IsUndergroundForUndergrounder),
+        typeof(ThoughtWorker_IsOutdoorsForUndergrounder),
+        typeof(ThoughtWorker_RotStink),
+        typeof(ThoughtWorker_RotStinkLingering),
+        typeof(ThoughtWorker_DeadlifeDust),
+        typeof(ThoughtWorker_NoxiousHaze),
+        typeof(ThoughtWorker_ToxicFallout),
+        typeof(ThoughtWorker_GameCondition),
+        typeof(ThoughtWorker_Aurora),
+        typeof(ThoughtWorker_PsychicDrone),
+        typeof(ThoughtWorker_HateChantDrone),
+        // Pure pawn-local Precept workers (no colony/social/relations/expectation/GenTemperature scans)
+        typeof(ThoughtWorker_Precept_Pain),
+        typeof(ThoughtWorker_Precept_HumanLeatherApparel),
+        typeof(ThoughtWorker_Precept_AnyBodyPartButHairOrFaceCovered),
+        typeof(ThoughtWorker_Precept_FaceCovered),
+        typeof(ThoughtWorker_Precept_GroinUncovered),
+        typeof(ThoughtWorker_Precept_GroinOrChestUncovered),
+        typeof(ThoughtWorker_Precept_GroinChestOrHairUncovered),
+        typeof(ThoughtWorker_Precept_GroinChestHairOrFaceUncovered),
+        typeof(ThoughtWorker_Precept_HasProsthetic_Count),
+        typeof(ThoughtWorker_Precept_HasProsthetic),
+        typeof(ThoughtWorker_Precept_HasNoProsthetic),
+        typeof(ThoughtWorker_Precept_WearingDesiredApparel),
+        typeof(ThoughtWorker_Precept_WieldingNobleOrDespisedWeapon),
+        typeof(ThoughtWorker_Precept_Blind),
+        typeof(ThoughtWorker_Precept_HalfBlind),
+        typeof(ThoughtWorker_Precept_ArtificialBlind),
+        typeof(ThoughtWorker_Precept_NonBlind),
+        typeof(ThoughtWorker_Precept_IsBloodfeeder),
+        typeof(ThoughtWorker_Precept_SelfDislikedXenotype),
+        typeof(ThoughtWorker_Precept_AlwaysActive),
+        typeof(ThoughtWorker_Precept_NonImhumanized),
+        typeof(ThoughtWorker_Precept_SlabBed_Preferred),
+        typeof(ThoughtWorker_Precept_Skullspike),
+        typeof(ThoughtWorker_Precept_Darklight),
+        typeof(ThoughtWorker_Precept_Eclipse),
+        typeof(ThoughtWorker_StyleDominance),
+        typeof(ThoughtWorker_Precept_NoRecentExecution),
+        typeof(ThoughtWorker_Precept_NoRecentHumanMeat),
+        typeof(ThoughtWorker_Precept_RecentConquest),
+        typeof(ThoughtWorker_Precept_NoPsychicRituals),
+        typeof(ThoughtWorker_Precept_ResettledRecently),
+        typeof(ThoughtWorker_Precept_NoFish)
+    };
+
+    private static readonly HashSet<Type> MultiFloorUnsafeThoughtWorkers = new()
+    {
+        typeof(ThoughtWorker_NeedBeauty),
+        typeof(ThoughtWorker_NeedRoomSize),
+        typeof(ThoughtWorker_NeedOutdoors),
+        typeof(ThoughtWorker_NeedIndoors),
+        typeof(ThoughtWorker_Dark),
+        typeof(ThoughtWorker_InSunlight),
+        typeof(ThoughtWorker_IsIndoorsForUndergrounder),
+        typeof(ThoughtWorker_IsUndergroundForUndergrounder),
+        typeof(ThoughtWorker_IsOutdoorsForUndergrounder),
+        typeof(ThoughtWorker_RotStink),
+        typeof(ThoughtWorker_DeadlifeDust),
+        typeof(ThoughtWorker_NoxiousHaze),
+        typeof(ThoughtWorker_ToxicFallout),
+        typeof(ThoughtWorker_StyleDominance),
+        typeof(ThoughtWorker_Precept_Darklight),
+        typeof(ThoughtWorker_Precept_Eclipse),
+        typeof(ThoughtWorker_Precept_Skullspike)
+    };
+
+    internal static bool IsThoughtDefAllowedOnWorker(ThoughtDef def)
+    {
+        if (def == null) return false;
+        EnsureThoughtMetadataInitialized();
+        bool[] mainOnly = _thoughtRequiresMainThread;
+        int idx = def.index;
+        return mainOnly != null && (uint)idx < (uint)mainOnly.Length && !Volatile.Read(ref mainOnly[idx]);
+    }
+
     public static void EnsureThoughtMetadataInitialized()
     {
         if (_thoughtMetaInitialized) return;
@@ -4912,6 +5046,8 @@ public static class FastPawnTickPatches
             Assembly vanillaAsm = typeof(ThoughtWorker).Assembly;
             bool baseCurrentStatePatched = ModCompatibility.HasExternalHarmonyPatch(
                 AccessTools.Method(typeof(ThoughtWorker), nameof(ThoughtWorker.CurrentState), new[] { typeof(Pawn) }));
+            bool preceptCurrentStatePatched = ModCompatibility.HasExternalHarmonyPatch(
+                AccessTools.Method(typeof(ThoughtWorker_Precept), "CurrentStateInternal", new[] { typeof(Pawn) }));
             List<ThoughtDef> allDefs = DefDatabase<ThoughtDef>.AllDefsListForReading;
             int maxIdx = 0;
             for (int i = 0; i < allDefs.Count; i++)
@@ -4920,72 +5056,43 @@ public static class FastPawnTickPatches
             }
             bool[] needsLock = new bool[maxIdx + 16];
             bool[] mainOnly = new bool[maxIdx + 16];
+            // Safe-by-default: EVERY thought def starts as mainOnly = true and is only enabled on workers
+            // if it passes BOTH Gate 1 (strict vetted vanilla allowlist) AND Gate 2 (recursive IL call-graph audit)!
+            Array.Fill(mainOnly, true);
+
+            bool multiFloor = ModCompatibility.MultiFloorSingleMapActive;
             for (int i = 0; i < allDefs.Count; i++)
             {
                 ThoughtDef d = allDefs[i];
-                if (d.index >= 0 && d.index < needsLock.Length && d.Worker != null)
+                if (d == null || d.index < 0 || d.index >= needsLock.Length || d.Worker == null || d.IsSocial)
                 {
-                    Type wt = d.Worker.GetType();
-                    if (FastStatCache.HasMutableStaticCollection(wt))
-                    {
-                        needsLock[d.index] = true;
-                    }
-
-                    // Keep ALL modded/externally-patched, room-stat (RoomStatWorker_Beauty.countedThings!), wealth/expectation,
-                    // and colony/social/spatial ThoughtWorkers strictly on Main Thread!
-                    string wn = wt.Name;
-                    MethodInfo mCurInternal = AccessTools.Method(wt, "CurrentStateInternal", new[] { typeof(Pawn) });
-                    bool extPatched = baseCurrentStatePatched || ModCompatibility.HasExternalHarmonyPatch(mCurInternal);
-                    if (wt.Assembly != vanillaAsm ||
-                        extPatched ||
-                        d.Worker is ThoughtWorker_RoomImpressiveness ||
-                        d.Worker is ThoughtWorker_RoomRequirementsNotMet ||
-                        d.Worker is ThoughtWorker_Greedy ||
-                        d.Worker is ThoughtWorker_Ascetic ||
-                        d.Worker is ThoughtWorker_HospitalPatientRoomStats ||
-                        d.Worker is ThoughtWorker_NoThroneroom ||
-                        d.Worker is ThoughtWorker_NoPersonalBedroom ||
-                        d.Worker is ThoughtWorker_SharedBed ||
-                        d.Worker is ThoughtWorker_Expectations ||
-                        d.Worker is ThoughtWorker_ExpectationsSlave ||
-                        d.Worker is ThoughtWorker_YoungstersMoodBase ||
-                        d.Worker is ThoughtWorker_JoyousPresence ||
-                        d.Worker is ThoughtWorker_BedroomJealous ||
-                        wn.Contains("Room", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Barracks", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Chamber", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Expectation", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Wealth", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Greedy", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Ascetic", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Colony", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Venerated", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Slave", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Social", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Present", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Uniform", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Diversity", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Tree", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("AltarSharing", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("LeaderResentment", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("HasAutomatedTurrets", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("AnimalBodySizePerCapita", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("Child", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("BloodfeederColonist", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("SpaceHabitat", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("IndoorLight", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("OutdoorBlindingLight", StringComparison.OrdinalIgnoreCase) ||
-                        wn.Contains("MusicalInstrument", StringComparison.OrdinalIgnoreCase) ||
-                        (ModCompatibility.MultiFloorSingleMapActive && (
-                            wn.Contains("Beauty", StringComparison.OrdinalIgnoreCase) ||
-                            wn.Contains("Style", StringComparison.OrdinalIgnoreCase) ||
-                            wn.Contains("Outdoors", StringComparison.OrdinalIgnoreCase) ||
-                            wn.Contains("Indoors", StringComparison.OrdinalIgnoreCase) ||
-                            wn.Contains("Dark", StringComparison.OrdinalIgnoreCase))))
-                    {
-                        mainOnly[d.index] = true;
-                    }
+                    continue;
                 }
+
+                Type wt = d.Worker.GetType();
+                if (wt.Assembly != vanillaAsm) continue;
+                if (!VettedWorkerSafeThoughtWorkers.Contains(wt)) continue;
+                if (multiFloor && MultiFloorUnsafeThoughtWorkers.Contains(wt)) continue;
+
+                MethodInfo mCurState = AccessTools.Method(wt, nameof(ThoughtWorker.CurrentState), new[] { typeof(Pawn) });
+                MethodInfo mCurInternal = AccessTools.Method(wt, "CurrentStateInternal", new[] { typeof(Pawn) });
+                MethodInfo mShouldHave = typeof(ThoughtWorker_Precept).IsAssignableFrom(wt)
+                    ? AccessTools.Method(wt, "ShouldHaveThought", new[] { typeof(Pawn) })
+                    : null;
+                bool extPatched = baseCurrentStatePatched ||
+                                  (mShouldHave != null && preceptCurrentStatePatched) ||
+                                  ModCompatibility.HasExternalHarmonyPatch(mCurState) ||
+                                  ModCompatibility.HasExternalHarmonyPatch(mCurInternal) ||
+                                  ModCompatibility.HasExternalHarmonyPatch(mShouldHave);
+                if (extPatched) continue;
+
+                if (FastStatCache.HasMutableStaticCollection(wt)) continue;
+                if (!WorkerThreadSafetyAuditor.IsThoughtWorkerGraphSafe(wt, out _))
+                {
+                    continue;
+                }
+
+                mainOnly[d.index] = false;
             }
             _thoughtWorkerNeedsLock = needsLock;
             _thoughtRequiresMainThread = mainOnly;
@@ -5024,8 +5131,22 @@ public static class FastPawnTickPatches
         try
         {
             EnsureThoughtMetadataInitialized();
-            List<ThoughtDef> nonSocialDefs = ThoughtUtility.situationalNonSocialThoughtDefs;
-            ThoughtDef[] candidateDefs = GetApplicableNonSocialThoughtDefs(pawn, nonSocialDefs, ticksGame);
+            ThoughtDef[] candidateDefs;
+            if (ParallelPreTickEngine.InParallelPhase)
+            {
+                // Never run ThoughtUtility.CanGetThought on worker threads (it can call ExpectationsUtility/WealthWatcher,
+                // QuestUtility, and HediffSet.ThoughtNullifyingHediff -> stateful Rand.PushState/PopState!).
+                // If ApplicableThoughtsCache missed, defer cleanly to Main Thread once per 1200 ticks.
+                if (!TryGetCachedApplicableNonSocialThoughtDefs(pawn, ticksGame, out candidateDefs))
+                {
+                    return;
+                }
+            }
+            else
+            {
+                List<ThoughtDef> nonSocialDefs = ThoughtUtility.situationalNonSocialThoughtDefs;
+                candidateDefs = GetApplicableNonSocialThoughtDefs(pawn, nonSocialDefs, ticksGame);
+            }
             int n = candidateDefs.Length;
             if (n == 0) return;
 
@@ -5344,6 +5465,45 @@ public static class FastPawnTickPatches
                 }
             }
         }
+    }
+
+    private static bool TryGetCachedApplicableNonSocialThoughtDefs(Pawn pawn, int ticksGame, out ThoughtDef[] defs)
+    {
+        defs = null;
+        if (pawn == null || ticksGame < 0) return false;
+        int slotIdx = SlotOf(pawn.thingIDNumber);
+        int ver = FastStatCache.GetThingVersion(pawn);
+        Ideo ideo = ModsConfig.IdeologyActive ? pawn.Ideo : null;
+        int ideoId = ideo?.id ?? -1;
+        int roleEpoch = OverlayAndSpeedPatches.CurrentRoleEpoch;
+        int contextKey = ComputeApplicableThoughtsContextKey(pawn);
+
+        ref ApplicableThoughtsSlot slot = ref ApplicableThoughtsCache[slotIdx];
+        uint seq1 = Volatile.Read(ref slot.Seq);
+        if ((seq1 & 1u) == 0u)
+        {
+            int pid = slot.PawnId;
+            int sv = slot.Version;
+            int iid = slot.IdeoId;
+            int re = slot.RoleEpoch;
+            int ck = slot.ContextKey;
+            int exp = slot.ExpireTick;
+            ThoughtDef[] cachedDefs = slot.Defs;
+            Thread.MemoryBarrier();
+            if (Volatile.Read(ref slot.Seq) == seq1 &&
+                pid == pawn.thingIDNumber &&
+                cachedDefs != null &&
+                sv == ver &&
+                iid == ideoId &&
+                re == roleEpoch &&
+                ck == contextKey &&
+                FieldAccess.IsTickValid(ticksGame, exp, 1200))
+            {
+                defs = cachedDefs;
+                return true;
+            }
+        }
+        return false;
     }
 
     internal static ThoughtDef[] GetApplicableNonSocialThoughtDefs(Pawn pawn, List<ThoughtDef> allDefs, int ticksGame)

@@ -74,6 +74,7 @@ public static class FastStatCache
     private static bool[] _statNeedsWorkerLock;
     private static bool[] _statUncacheable;
     private static bool[] _statHasExternalPartOrWorker;
+    private static bool[] _statNotWorkerSafe;
     private static volatile bool _metadataInitialized;
     private static readonly object MetadataLock = new();
     internal static readonly object SharedMutableStatLock = new();
@@ -104,6 +105,7 @@ public static class FastStatCache
             ModCompatibility.HasExternalHarmonyPatch(_miGetValueUnfinalized) ||
             ModCompatibility.HasExternalHarmonyPatch(_miFinalizeValue);
         _hasExternalReqPostfix = ModCompatibility.HasExternalPostfix(_miGetValueReq);
+        _metadataInitialized = false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -117,6 +119,10 @@ public static class FastStatCache
             return false;
         }
         if (_statHasExternalPartOrWorker != null && (uint)idx < (uint)_statHasExternalPartOrWorker.Length && _statHasExternalPartOrWorker[idx])
+        {
+            return false;
+        }
+        if (_statNotWorkerSafe != null && (uint)idx < (uint)_statNotWorkerSafe.Length && _statNotWorkerSafe[idx])
         {
             return false;
         }
@@ -264,6 +270,7 @@ public static class FastStatCache
         ResetAll();
         OverlayAndSpeedPatches.ResetAll();
         FastPawnTickPatches.ResetAll();
+        FastModdedLookupsPatches.ResetAll();
         FastColonyThoughtCache.ResetAll();
         FastPathFinderPatches.ResetAll();
         FastWorkAndSearchPatches.ResetAll();
@@ -292,6 +299,7 @@ public static class FastStatCache
             bool[] needsLock = new bool[len];
             bool[] uncacheable = new bool[len];
             bool[] externalPartOrWorker = new bool[len];
+            bool[] notWorkerSafe = new bool[len];
 
             for (int i = 0; i < allStats.Count; i++)
             {
@@ -315,6 +323,10 @@ public static class FastStatCache
                 {
                     externalPartOrWorker[idx] = true;
                 }
+                else if (!WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(wt, out _))
+                {
+                    notWorkerSafe[idx] = true;
+                }
                 if (HasMutableStaticCollection(wt))
                 {
                     needsLock[idx] = true;
@@ -337,6 +349,10 @@ public static class FastStatCache
                         if (pt.Assembly != vanillaAsm)
                         {
                             externalPartOrWorker[idx] = true;
+                        }
+                        else if (!notWorkerSafe[idx] && !WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(pt, out _))
+                        {
+                            notWorkerSafe[idx] = true;
                         }
                         if (HasMutableStaticCollection(pt))
                         {
@@ -381,6 +397,7 @@ public static class FastStatCache
             _statNeedsWorkerLock = needsLock;
             _statUncacheable = uncacheable;
             _statHasExternalPartOrWorker = externalPartOrWorker;
+            _statNotWorkerSafe = notWorkerSafe;
             _metadataInitialized = true;
         }
     }
@@ -1025,7 +1042,8 @@ public static class FastStatCache
         if (ParallelPreTickEngine.InParallelPhase)
         {
             if (_hasExternalStatWorkerPatch ||
-                (_statHasExternalPartOrWorker != null && (uint)statIdx < (uint)_statHasExternalPartOrWorker.Length && _statHasExternalPartOrWorker[statIdx]))
+                (_statHasExternalPartOrWorker != null && (uint)statIdx < (uint)_statHasExternalPartOrWorker.Length && _statHasExternalPartOrWorker[statIdx]) ||
+                (_statNotWorkerSafe != null && (uint)statIdx < (uint)_statNotWorkerSafe.Length && _statNotWorkerSafe[statIdx]))
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -1190,7 +1208,8 @@ public static class FastStatCache
         if (ParallelPreTickEngine.InParallelPhase)
         {
             if (_hasExternalStatWorkerPatch ||
-                (_statHasExternalPartOrWorker != null && (uint)statIdx < (uint)_statHasExternalPartOrWorker.Length && _statHasExternalPartOrWorker[statIdx]))
+                (_statHasExternalPartOrWorker != null && (uint)statIdx < (uint)_statHasExternalPartOrWorker.Length && _statHasExternalPartOrWorker[statIdx]) ||
+                (_statNotWorkerSafe != null && (uint)statIdx < (uint)_statNotWorkerSafe.Length && _statNotWorkerSafe[statIdx]))
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }

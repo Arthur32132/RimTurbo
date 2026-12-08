@@ -140,7 +140,11 @@ public static class FastMapAndWorldPatches
     private static MethodInfo _miBattleLogAnyConcerns;
     private static MethodInfo _miTaleMgrAnyConcerns;
     private static MethodInfo _miQuestReserved;
+    private static MethodInfo _miQuestPartReservesPawn;
+    private static MethodInfo _miQuestReservesPawn;
+    private static MethodInfo _miQuestMgrIsReservedPawn;
     private static volatile bool _extWorldPawnGC;
+    private static volatile bool _extQuestPartReserves;
 
     private static MethodInfo _miQuestMgrTick;
     private static MethodInfo _miQuestTick;
@@ -235,6 +239,8 @@ public static class FastMapAndWorldPatches
     private static readonly HashSet<Pawn> GcActiveTalePawns = new(256);
     private static readonly List<Tale> GcUnknownActiveTales = new(8);
     private static readonly List<LogEntry> GcUnknownPlayLogEntries = new(8);
+    private static readonly List<QuestPart> GcReservingQuestParts = new(16);
+    private static readonly ConcurrentDictionary<Type, bool> QuestPartOverridesReservesPawnCache = new();
 
     // --- Diagnostics for tests ---
     internal static int DiagWindShaderFlushCount;
@@ -290,6 +296,7 @@ public static class FastMapAndWorldPatches
         GcActiveTalePawns.Clear();
         GcUnknownActiveTales.Clear();
         GcUnknownPlayLogEntries.Clear();
+        GcReservingQuestParts.Clear();
     }
 
     public static void RefreshExternalPatchFlags()
@@ -424,6 +431,10 @@ public static class FastMapAndWorldPatches
             ModCompatibility.HasExternalHarmonyPatch(_miBattleLogAnyConcerns) ||
             ModCompatibility.HasExternalHarmonyPatch(_miTaleMgrAnyConcerns) ||
             ModCompatibility.HasExternalHarmonyPatch(_miQuestReserved);
+        _extQuestPartReserves =
+            ModCompatibility.HasExternalHarmonyPatch(_miQuestPartReservesPawn) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miQuestReservesPawn) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miQuestMgrIsReservedPawn);
 
         _extQuestMgrTick =
             ModCompatibility.HasExternalHarmonyPatch(_miQuestMgrTick) ||
@@ -639,6 +650,9 @@ public static class FastMapAndWorldPatches
         _miBattleLogAnyConcerns = AccessTools.Method(typeof(BattleLog), nameof(BattleLog.AnyEntryConcerns));
         _miTaleMgrAnyConcerns = AccessTools.Method(typeof(TaleManager), nameof(TaleManager.AnyActiveTaleConcerns));
         _miQuestReserved = AccessTools.Method(typeof(QuestUtility), nameof(QuestUtility.IsReservedByQuestOrQuestBeingGenerated));
+        _miQuestPartReservesPawn = AccessTools.Method(typeof(QuestPart), nameof(QuestPart.QuestPartReserves), new[] { typeof(Pawn) });
+        _miQuestReservesPawn = AccessTools.Method(typeof(Quest), nameof(Quest.QuestReserves), new[] { typeof(Pawn) });
+        _miQuestMgrIsReservedPawn = AccessTools.Method(typeof(QuestManager), nameof(QuestManager.IsReservedByAnyQuest), new[] { typeof(Pawn) });
         if (_miWorldPawnGCAccumulate != null)
         {
             harmony.Patch(_miWorldPawnGCAccumulate,
@@ -2310,7 +2324,26 @@ public static class FastMapAndWorldPatches
             }
 
             HashSet<Pawn> forceKept = wp.ForcefullyKeptPawns;
-            bool checkQuests = (Find.QuestManager?.ActiveQuestsListForReading?.Count ?? 0) > 0 || QuestGen.Working || QuestGen.quest != null;
+            bool questGenWorking = QuestGen.Working;
+            bool useFlatQuestParts = !_extQuestPartReserves;
+            if (useFlatQuestParts)
+            {
+                List<Quest> activeQuests = Find.QuestManager?.ActiveQuestsListForReading;
+                if (activeQuests != null)
+                {
+                    for (int i = 0; i < activeQuests.Count; i++)
+                    {
+                        CollectReservingQuestParts(activeQuests[i]);
+                    }
+                }
+                if (QuestGen.quest != null)
+                {
+                    CollectReservingQuestParts(QuestGen.quest);
+                }
+            }
+            bool checkQuests = useFlatQuestParts
+                ? (GcReservingQuestParts.Count > 0 || questGenWorking)
+                : ((Find.QuestManager?.ActiveQuestsListForReading?.Count ?? 0) > 0 || questGenWorking || QuestGen.quest != null);
             bool hasUnknownTales = GcUnknownActiveTales.Count > 0;
             bool hasUnknownPlayLog = GcUnknownPlayLogEntries.Count > 0;
 
@@ -2321,7 +2354,7 @@ public static class FastMapAndWorldPatches
                 if (pawn == null || pawn.Discarded) continue;
 
                 string reason = GetCriticalPawnReasonFast(
-                    pawn, wp, forceKept, playing, checkQuests, hasUnknownTales, hasUnknownPlayLog);
+                    pawn, wp, forceKept, playing, checkQuests, useFlatQuestParts, questGenWorking, hasUnknownTales, hasUnknownPlayLog);
                 if (!reason.NullOrEmpty())
                 {
                     keptPawns[pawn] = reason;
@@ -2361,12 +2394,35 @@ public static class FastMapAndWorldPatches
         }
     }
 
+    private static void CollectReservingQuestParts(Quest quest)
+    {
+        if (quest == null || quest.Historical) return;
+        List<QuestPart> parts = FieldAccess.QuestParts(quest);
+        if (parts == null) return;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            QuestPart part = parts[i];
+            if (part == null) continue;
+            bool overrides = QuestPartOverridesReservesPawnCache.GetOrAdd(part.GetType(), static t =>
+            {
+                MethodInfo m = t.GetMethod(nameof(QuestPart.QuestPartReserves), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(Pawn) }, null);
+                return m != null && m.DeclaringType != typeof(QuestPart);
+            });
+            if (overrides)
+            {
+                GcReservingQuestParts.Add(part);
+            }
+        }
+    }
+
     private static string GetCriticalPawnReasonFast(
         Pawn pawn,
         WorldPawns wp,
         HashSet<Pawn> forceKept,
         bool playing,
         bool checkQuests,
+        bool useFlatQuestParts,
+        bool questGenWorking,
         bool hasUnknownTales,
         bool hasUnknownPlayLog)
     {
@@ -2418,8 +2474,27 @@ public static class FastMapAndWorldPatches
                 }
             }
         }
-        if (checkQuests && QuestUtility.IsReservedByQuestOrQuestBeingGenerated(pawn))
-            return "ReservedByQuest";
+        if (checkQuests)
+        {
+            if (useFlatQuestParts)
+            {
+                for (int i = 0; i < GcReservingQuestParts.Count; i++)
+                {
+                    if (GcReservingQuestParts[i].QuestPartReserves(pawn))
+                    {
+                        return "ReservedByQuest";
+                    }
+                }
+                if (questGenWorking && QuestGen.WasGeneratedForQuestBeingGenerated(pawn))
+                {
+                    return "ReservedByQuest";
+                }
+            }
+            else if (QuestUtility.IsReservedByQuestOrQuestBeingGenerated(pawn))
+            {
+                return "ReservedByQuest";
+            }
+        }
         if (wp.PawnSourced(pawn))
             return "CompPawnSource";
         return null;

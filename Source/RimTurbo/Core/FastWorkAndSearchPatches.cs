@@ -166,6 +166,16 @@ public static class FastWorkAndSearchPatches
             ModCompatibility.HasExternalHarmonyPatch(_miGetShootingTargetScore);
         _extEnemiesAreNearby = ModCompatibility.HasExternalHarmonyPatch(_miEnemiesAreNearby);
         _extGrowthSeasonNowCell = ModCompatibility.HasExternalHarmonyPatch(_miGrowthSeasonNowCell);
+        bool extGenAdj = false;
+        foreach (System.Reflection.MethodInfo gm in AccessTools.GetDeclaredMethods(typeof(GenAdjFast)))
+        {
+            if (ModCompatibility.HasExternalHarmonyPatch(gm))
+            {
+                extGenAdj = true;
+                break;
+            }
+        }
+        _extGenAdjFast = extGenAdj;
     }
 
     // Region-level EnemiesAreNearby cache + lock-free Seq-guarded Verb.CanHitTargetFrom aiming cache
@@ -534,6 +544,39 @@ public static class FastWorkAndSearchPatches
         {
             harmony.Patch(beautyRoomGetScore, prefix: deferToMainPrefix);
         }
+        // Layer-3 safety net: Priority.First ensures Pawn_RelationsTracker graph properties & OpinionOf (SimplePool<List<Pawn>> / static tmpSocialThoughts)
+        // and cold-path mutators ALWAYS defer to Main Thread before any body or external mod patch can execute on a worker thread!
+        HarmonyMethod deferFirstPrefix = new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(DeferToMainIfInParallelPhasePrefix)) { priority = Priority.First };
+        var relFamily = AccessTools.PropertyGetter(typeof(Pawn_RelationsTracker), nameof(Pawn_RelationsTracker.FamilyByBlood));
+        if (relFamily != null) harmony.Patch(relFamily, prefix: deferFirstPrefix);
+        var relPotentially = AccessTools.PropertyGetter(typeof(Pawn_RelationsTracker), nameof(Pawn_RelationsTracker.PotentiallyRelatedPawns));
+        if (relPotentially != null) harmony.Patch(relPotentially, prefix: deferFirstPrefix);
+        var relRelated = AccessTools.PropertyGetter(typeof(Pawn_RelationsTracker), nameof(Pawn_RelationsTracker.RelatedPawns));
+        if (relRelated != null) harmony.Patch(relRelated, prefix: deferFirstPrefix);
+        var relOpinion = AccessTools.Method(typeof(Pawn_RelationsTracker), nameof(Pawn_RelationsTracker.OpinionOf), new[] { typeof(Pawn) });
+        if (relOpinion != null) harmony.Patch(relOpinion, prefix: deferFirstPrefix);
+        var recalcLifeStage = AccessTools.Method(typeof(Pawn_AgeTracker), "RecalculateLifeStageIndex");
+        if (recalcLifeStage != null) harmony.Patch(recalcLifeStage, prefix: deferFirstPrefix);
+        var getPlayerGravEngine = AccessTools.Method(typeof(GravshipUtility), nameof(GravshipUtility.GetPlayerGravEngine_NewTemp), new[] { typeof(Map) });
+        if (getPlayerGravEngine != null) harmony.Patch(getPlayerGravEngine, prefix: deferFirstPrefix);
+        var reachMapEdge = AccessTools.Method(typeof(Reachability), nameof(Reachability.CanReachMapEdge), new[] { typeof(IntVec3), typeof(TraverseParms) });
+        if (reachMapEdge != null) harmony.Patch(reachMapEdge, prefix: deferFirstPrefix);
+        var canExitCaravan = AccessTools.Method(typeof(RimWorld.Planet.CaravanExitMapUtility), nameof(RimWorld.Planet.CaravanExitMapUtility.CanExitMapAndJoinOrCreateCaravanNow), new[] { typeof(Pawn) });
+        if (canExitCaravan != null) harmony.Patch(canExitCaravan, prefix: deferFirstPrefix);
+
+        // Thread-local GenAdjFast during ParallelPreTickEngine.InParallelPhase (eliminates shared static resultList/working race in FailOnCannotTouch & GenTemperature!)
+        _miGenAdj8Cell = AccessTools.Method(typeof(GenAdjFast), nameof(GenAdjFast.AdjacentCells8Way), new[] { typeof(IntVec3) });
+        _miGenAdj8Rect = AccessTools.Method(typeof(GenAdjFast), nameof(GenAdjFast.AdjacentCells8Way), new[] { typeof(IntVec3), typeof(Rot4), typeof(IntVec2) });
+        _miGenAdjCardCell = AccessTools.Method(typeof(GenAdjFast), nameof(GenAdjFast.AdjacentCellsCardinal), new[] { typeof(IntVec3) });
+        _miGenAdjCardRect = AccessTools.Method(typeof(GenAdjFast), nameof(GenAdjFast.AdjacentCellsCardinal), new[] { typeof(IntVec3), typeof(Rot4), typeof(IntVec2) });
+        if (_miGenAdj8Cell != null)
+            harmony.Patch(_miGenAdj8Cell, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(GenAdjFast8WayCellPrefix)) { priority = Priority.First });
+        if (_miGenAdj8Rect != null)
+            harmony.Patch(_miGenAdj8Rect, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(GenAdjFast8WayRectPrefix)) { priority = Priority.First });
+        if (_miGenAdjCardCell != null)
+            harmony.Patch(_miGenAdjCardCell, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(GenAdjFastCardinalCellPrefix)) { priority = Priority.First });
+        if (_miGenAdjCardRect != null)
+            harmony.Patch(_miGenAdjCardRect, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(GenAdjFastCardinalRectPrefix)) { priority = Priority.First });
 
         // 6. PawnUtility.PawnBlockingPathAt O(1) PawnCountPerCell fast-path
         harmony.Patch(
@@ -3251,6 +3294,7 @@ public static class FastWorkAndSearchPatches
         FastMapAndWorldPatches.RemoveMap(map);
         FastColonyThoughtCache.RemoveMap(map);
         FastPawnTickPatches.OnMapDeinited();
+        FastModdedLookupsPatches.OnMapDeinited();
         OverlayAndSpeedPatches.OnMapDeinited();
         if (map?.pathFinder != null)
         {
@@ -4540,6 +4584,96 @@ public static class FastWorkAndSearchPatches
             canHit = res;
             return true;
         }
+        return false;
+    }
+
+    [ThreadStatic]
+    private static List<IntVec3> _tGenAdjResult;
+
+    private static System.Reflection.MethodInfo _miGenAdj8Cell;
+    private static System.Reflection.MethodInfo _miGenAdj8Rect;
+    private static System.Reflection.MethodInfo _miGenAdjCardCell;
+    private static System.Reflection.MethodInfo _miGenAdjCardRect;
+    private static volatile bool _extGenAdjFast;
+
+    internal static bool HasExternalGenAdjFastPatch => _extGenAdjFast;
+
+    public static bool GenAdjFast8WayCellPrefix(IntVec3 root, ref List<IntVec3> __result)
+    {
+        if (!ParallelPreTickEngine.InParallelPhase) return true;
+        if (_extGenAdjFast) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        List<IntVec3> list = _tGenAdjResult ??= new List<IntVec3>(24);
+        list.Clear();
+        for (int i = 0; i < 8; i++)
+        {
+            list.Add(root + GenAdj.AdjacentCells[i]);
+        }
+        __result = list;
+        return false;
+    }
+
+    public static bool GenAdjFast8WayRectPrefix(IntVec3 thingCenter, Rot4 thingRot, IntVec2 thingSize, ref List<IntVec3> __result)
+    {
+        if (!ParallelPreTickEngine.InParallelPhase) return true;
+        if (_extGenAdjFast) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        if (thingSize.x == 1 && thingSize.z == 1)
+        {
+            return GenAdjFast8WayCellPrefix(thingCenter, ref __result);
+        }
+        List<IntVec3> list = _tGenAdjResult ??= new List<IntVec3>(24);
+        list.Clear();
+        GenAdj.AdjustForRotation(ref thingCenter, ref thingSize, thingRot);
+        int num = thingCenter.x - (thingSize.x - 1) / 2 - 1;
+        int num2 = num + thingSize.x + 1;
+        int num3 = thingCenter.z - (thingSize.z - 1) / 2 - 1;
+        int num4 = num3 + thingSize.z + 1;
+        IntVec3 item = new IntVec3(num - 1, 0, num3);
+        do { item.x++; list.Add(item); } while (item.x < num2);
+        do { item.z++; list.Add(item); } while (item.z < num4);
+        do { item.x--; list.Add(item); } while (item.x > num);
+        do { item.z--; list.Add(item); } while (item.z > num3 + 1);
+        __result = list;
+        return false;
+    }
+
+    public static bool GenAdjFastCardinalCellPrefix(IntVec3 root, ref List<IntVec3> __result)
+    {
+        if (!ParallelPreTickEngine.InParallelPhase) return true;
+        if (_extGenAdjFast) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        List<IntVec3> list = _tGenAdjResult ??= new List<IntVec3>(24);
+        list.Clear();
+        for (int i = 0; i < 4; i++)
+        {
+            list.Add(root + GenAdj.CardinalDirections[i]);
+        }
+        __result = list;
+        return false;
+    }
+
+    public static bool GenAdjFastCardinalRectPrefix(IntVec3 thingCenter, Rot4 thingRot, IntVec2 thingSize, ref List<IntVec3> __result)
+    {
+        if (!ParallelPreTickEngine.InParallelPhase) return true;
+        if (_extGenAdjFast) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        if (thingSize.x == 1 && thingSize.z == 1)
+        {
+            return GenAdjFastCardinalCellPrefix(thingCenter, ref __result);
+        }
+        List<IntVec3> list = _tGenAdjResult ??= new List<IntVec3>(24);
+        list.Clear();
+        GenAdj.AdjustForRotation(ref thingCenter, ref thingSize, thingRot);
+        int num = thingCenter.x - (thingSize.x - 1) / 2 - 1;
+        int num2 = num + thingSize.x + 1;
+        int num3 = thingCenter.z - (thingSize.z - 1) / 2 - 1;
+        int num4 = num3 + thingSize.z + 1;
+        IntVec3 item = new IntVec3(num, 0, num3);
+        do { item.x++; list.Add(item); } while (item.x < num2 - 1);
+        item.x++;
+        do { item.z++; list.Add(item); } while (item.z < num4 - 1);
+        item.z++;
+        do { item.x--; list.Add(item); } while (item.x > num + 1);
+        item.x--;
+        do { item.z--; list.Add(item); } while (item.z > num3 + 1);
+        __result = list;
         return false;
     }
 

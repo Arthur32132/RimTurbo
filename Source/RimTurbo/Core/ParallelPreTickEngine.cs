@@ -153,6 +153,8 @@ public static class ParallelPreTickEngine
             ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsDefPreventingMothball) ||
             ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsGetSituation);
         Array.Clear(ToilSafeCache, 0, ToilSafeCache.Length);
+        MethodWorkerSafeCache.Clear();
+        WorkerThreadSafetyAuditor.ClearCache();
     }
 
     // WorldPawns fast mothball state
@@ -1167,12 +1169,14 @@ public static class ParallelPreTickEngine
                 root == typeof(RegionTraverser) ||
                 root == typeof(FloodFiller) ||
                 root == typeof(ItemAvailability) ||
+                root == typeof(Pawn_RelationsTracker) ||
+                root == typeof(LovePartnerRelationUtility) ||
                 rn.Contains("Lord", StringComparison.Ordinal) ||
                 rn.Contains("Quest", StringComparison.Ordinal))
             {
                 return false;
             }
-            return true;
+            return WorkerThreadSafetyAuditor.IsMethodGraphWorkerSafe(m);
         });
     }
 
