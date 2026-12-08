@@ -180,6 +180,10 @@ public static class FastPathFinderPatches
     private static readonly Func<PathFinder, int, JobHandle> GetScheduledGridHandleAt = BuildHandleGetter("scheduledGridJobs");
     private static readonly Func<PathFinder, PathFinder.MapGridRequest, bool> GridLookupContainsKey = BuildGridLookupContains();
     private static readonly Action<PathFinder, PathFinder.MapGridRequest, PathFinder.GridJobOutput, int> StoreScheduledGridJob = BuildStoreScheduledGridJob();
+    private static readonly Action<PathFinder> CallRecycleGridJobData =
+        AccessTools.Method(typeof(PathFinder), "RecycleGridJobData")?.CreateDelegate<Action<PathFinder>>();
+    private static readonly Action<PathFinder> CallForceCompleteScheduledJobs =
+        AccessTools.Method(typeof(PathFinder), "ForceCompleteScheduledJobs")?.CreateDelegate<Action<PathFinder>>();
 
     private static Func<PathFinder, ICollection> BuildListGetter(string fieldName)
     {
@@ -591,38 +595,101 @@ public static class FastPathFinderPatches
         }
     }
 
-    public static void OnPathFinderDisposingPrefix(PathFinder __instance) => CleanupSinglePathFinder(__instance, beforeNativeDispose: true);
+    private static void CompleteScheduledHandles(PathFinder pf)
+    {
+        if (pf == null) return;
+        if (GetScheduledPathJobsList != null && GetScheduledGridJobsList != null && GetScheduledPathHandleAt != null && GetScheduledGridHandleAt != null)
+        {
+            int pCount = GetScheduledPathJobsList(pf).Count;
+            int gCount = GetScheduledGridJobsList(pf).Count;
+            for (int i = 0; i < pCount; i++)
+            {
+                GetScheduledPathHandleAt(pf, i).Complete();
+            }
+            for (int j = 0; j < gCount; j++)
+            {
+                GetScheduledGridHandleAt(pf, j).Complete();
+            }
+        }
+        else
+        {
+            CallForceCompleteScheduledJobs?.Invoke(pf);
+        }
+    }
+
+    public static void OnPathFinderDisposingPrefix(PathFinder __instance)
+    {
+        if (__instance == null) return;
+        // Complete all in-flight Waylith jobs FIRST so no worker thread can re-insert into CalcTrackers/DoorTrackers before native Dispose!
+        if (!FieldAccess.PathFinderDisposed(__instance))
+        {
+            CompleteScheduledHandles(__instance);
+        }
+        CleanupSinglePathFinder(__instance, beforeNativeDispose: true);
+    }
 
     public static void OnPathFinderDisposed(PathFinder __instance) => CleanupSinglePathFinder(__instance, beforeNativeDispose: false);
 
     public static void FindPathNowPrefix(PathFinder __instance, TraverseParms traverseParms)
     {
         _forceRecycleForFindPathNow = false;
-        if (__instance == null || !GridMetas.TryGetValue(__instance, out var metaDict) || metaDict.Count == 0)
+        if (!IsFastPathFinderEnabled() || __instance == null || FieldAccess.PathFinderDisposed(__instance))
         {
             return;
         }
+
         Pawn pawn = traverseParms.pawn;
         Faction wantFac = pawn?.Faction;
         bool wantDrafted = pawn != null && pawn.Drafted;
         var wantLord = pawn?.GetLord();
         bool wantHasLordGrid = wantLord?.LordJob != null && wantLord.LordJob.GetWalkGrid(pawn).IsCreated;
-        if (wantHasLordGrid)
+
+        // Ensure FactionSource has populated blueprint/frame costs for wantFac even if GatherData already ran earlier this tick for another faction!
+        if (wantFac != null)
         {
-            _forceRecycleForFindPathNow = true;
+            PathFinderMapData mapData = FieldAccess.PathFinderMapDataField(__instance);
+            if (mapData != null)
+            {
+                FactionSource facSrc = MapDataFactions(mapData);
+                if (facSrc != null && !facSrc.HasFactionData(wantFac))
+                {
+                    ref int lastGather = ref FieldAccess.PathMapDataLastGatherTick(mapData);
+                    if (lastGather >= 0 && lastGather == GenTicks.TicksGame)
+                    {
+                        lastGather = GenTicks.TicksGame - 1;
+                    }
+                }
+            }
+        }
+
+        if (!GridMetas.TryGetValue(__instance, out var metaDict) || metaDict.Count == 0)
+        {
             return;
         }
-        foreach (var kv in metaDict)
+
+        bool needsRecycle = wantHasLordGrid;
+        if (!needsRecycle)
         {
-            CachedGridMeta meta = kv.Value;
-            if (meta.HasLordOrCustomOrAvoid ||
-                !ReferenceEquals(meta.Faction, wantFac) ||
-                meta.IsDrafted != wantDrafted ||
-                !ReferenceEquals(meta.Lord, wantLord))
+            foreach (var kv in metaDict)
             {
-                _forceRecycleForFindPathNow = true;
-                return;
+                CachedGridMeta meta = kv.Value;
+                if (meta.HasLordOrCustomOrAvoid ||
+                    !ReferenceEquals(meta.Faction, wantFac) ||
+                    meta.IsDrafted != wantDrafted ||
+                    !ReferenceEquals(meta.Lord, wantLord))
+                {
+                    needsRecycle = true;
+                    break;
+                }
             }
+        }
+
+        if (needsRecycle)
+        {
+            _forceRecycleForFindPathNow = true;
+            // Directly complete any scheduled jobs and recycle gridJobLookup immediately — even when GatherData returns false (same tick or 0 cellDeltas)!
+            CompleteScheduledHandles(__instance);
+            CallRecycleGridJobData?.Invoke(__instance);
         }
     }
 

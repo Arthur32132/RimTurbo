@@ -240,6 +240,13 @@ public static class OverlayAndSpeedPatches
         FastPawnTickPatches.InvalidateAllWorkTags();
     }
 
+    internal static void OnMapDeinited()
+    {
+        Array.Clear(LabelCache, 0, LabelCache.Length);
+        Array.Clear(PortraitFastCache, 0, PortraitFastCache.Length);
+        Array.Clear(WeaponIconCache, 0, WeaponIconCache.Length);
+    }
+
     public static void ResetAll()
     {
         _roleEpoch++;

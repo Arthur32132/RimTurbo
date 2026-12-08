@@ -33,6 +33,9 @@ public static class FastThingCompPatches
     private static volatile bool _hasExtThingWithCompsTickInterval;
     private static volatile bool _hasExtGatherableCompTick;
 
+    internal static bool HasExternalThingWithCompsTick => _hasExtThingWithCompsTick;
+    internal static bool HasExternalThingWithCompsTickInterval => _hasExtThingWithCompsTickInterval;
+
     public static void RefreshExternalPatchFlags()
     {
         _hasExtThingWithCompsTick = ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsTick);

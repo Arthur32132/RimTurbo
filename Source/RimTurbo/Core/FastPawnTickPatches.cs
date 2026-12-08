@@ -36,6 +36,7 @@ public static class FastPawnTickPatches
 
     private struct PawnHeldTickCache
     {
+        public uint Seq;
         public int PawnId;
         public int Version;
         public int CarryCount;
@@ -188,6 +189,7 @@ public static class FastPawnTickPatches
     private static MethodInfo _miUpdateAllMoodThoughts;
     private static MethodInfo _miTotalMoodOffset;
 
+    private static volatile bool _extPawnTickAnyPatch;
     private static volatile bool _extPawnTickTranspiler;
     private static volatile bool _extPawnTickIntervalTranspiler;
     private static volatile bool _extUpdateMoodTranspiler;
@@ -237,10 +239,11 @@ public static class FastPawnTickPatches
     private static volatile bool _extGuiltInterval;
 
     internal static bool HasExternalParallelBlockingTickPatch =>
-        _extPawnTickTranspiler || _extPatherTick || _extStanceTrackerTick || _extJobTrackerTick;
+        _extPawnTickAnyPatch || FastThingCompPatches.HasExternalThingWithCompsTick || _extPatherTick || _extStanceTrackerTick || _extJobTrackerTick;
 
     public static void RefreshExternalPatchFlags()
     {
+        _extPawnTickAnyPatch = ModCompatibility.HasExternalHarmonyPatch(_miPawnTick);
         _extPawnTickTranspiler = ModCompatibility.HasExternalTranspiler(_miPawnTick);
         _extPawnTickIntervalTranspiler = ModCompatibility.HasExternalTranspiler(_miPawnTickInterval);
         _extUpdateMoodTranspiler = ModCompatibility.HasExternalTranspiler(_miUpdateAllMoodThoughts);
@@ -317,6 +320,11 @@ public static class FastPawnTickPatches
         {
             InvalidateAllWorkTags();
         }
+    }
+
+    internal static void OnMapDeinited()
+    {
+        Array.Clear(EquipCompCache, 0, EquipCompCache.Length);
     }
 
     public static void ResetAll()
@@ -841,7 +849,7 @@ public static class FastPawnTickPatches
     // --- Fused Single-Pass Pawn.Tick() & Pawn.TickInterval(int) ---
     public static bool PawnTickPrefix(Pawn __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _extPawnTickTranspiler || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _extPawnTickTranspiler || FastThingCompPatches.HasExternalThingWithCompsTick || __instance == null) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         ExecuteFusedPawnTick(__instance, ticksGame);
@@ -850,7 +858,7 @@ public static class FastPawnTickPatches
 
     public static bool PawnTickIntervalPrefix(Pawn __instance, int delta)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _extPawnTickIntervalTranspiler || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _extPawnTickIntervalTranspiler || FastThingCompPatches.HasExternalThingWithCompsTickInterval || __instance == null) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         ExecuteFusedPawnTickInterval(__instance, delta, ticksGame);
@@ -1130,7 +1138,7 @@ public static class FastPawnTickPatches
                     FieldAccess.PsychicTicksSinceMote(pe) = 0;
                 }
             }
-            if (pawn.guest != null && (_extGuestInterval || (pawn.RaceProps.Humanlike && pawn.IsHashIntervalTick(2500, delta))))
+            if (pawn.guest != null && pawn.RaceProps.Humanlike && (_extGuestInterval || pawn.IsHashIntervalTick(2500, delta)))
             {
                 pawn.guest.GuestTrackerTickInterval(delta);
             }
@@ -1709,11 +1717,11 @@ public static class FastPawnTickPatches
 
             if (ModsConfig.AnomalyActive && spawned)
             {
-                if (pawn.IsMutant && pawn.mutant != null)
+                if (pawn.mutant != null)
                 {
                     if (_extMutantTick) pawn.mutant.MutantTrackerTick();
-                    else if (_extVerbsTick && pawn.mutant.verbTracker != null) pawn.mutant.verbTracker.VerbsTick();
-                    else if (pawn.mutant.verbTracker != null) VerbsTickInline(pawn.mutant.verbTracker);
+                    else if (pawn.IsMutant && _extVerbsTick && pawn.mutant.verbTracker != null) pawn.mutant.verbTracker.VerbsTick();
+                    else if (pawn.IsMutant && pawn.mutant.verbTracker != null) VerbsTickInline(pawn.mutant.verbTracker);
                 }
                 if (mapData == null || mapData.PreparedTick != ticksGame || mapData.HasActiveBloodRain)
                 {
@@ -2318,7 +2326,7 @@ public static class FastPawnTickPatches
 
     // --- Fast Pawn Held-Item Ticking (Eliminates Thing.DoTick()'s GetChildHolders + 5 ThingOwner.DoTick calls on all pawns!) ---
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ref PawnHeldTickCache GetUpdatedHeldCache(Pawn pawn, int ticksGame)
+    private static void GetUpdatedHeldCache(Pawn pawn, int ticksGame, out byte normalMask, out byte rareLongMask)
     {
         int hIdx = SlotOf(pawn.thingIDNumber);
         ref PawnHeldTickCache slot = ref HeldTickCache[hIdx];
@@ -2326,30 +2334,49 @@ public static class FastPawnTickPatches
         int carryCount = pawn.carryTracker?.innerContainer?.Count ?? 0;
         int invCount = pawn.inventory?.innerContainer?.Count ?? 0;
 
-        if (slot.PawnId == pawn.thingIDNumber &&
-            slot.Version == ver &&
-            slot.CarryCount == carryCount &&
-            slot.InvCount == invCount &&
-            FieldAccess.IsTickValid(ticksGame, slot.ValidUntilTick, 60))
+        uint seq1 = Volatile.Read(ref slot.Seq);
+        if ((seq1 & 1u) == 0u)
         {
-            return ref slot;
+            int pid = slot.PawnId;
+            int sv = slot.Version;
+            int cc = slot.CarryCount;
+            int ic = slot.InvCount;
+            int vt = slot.ValidUntilTick;
+            byte nm = slot.NormalOrHolderMask;
+            byte rlm = slot.RareOrLongMask;
+            Thread.MemoryBarrier();
+            if (Volatile.Read(ref slot.Seq) == seq1 &&
+                pid == pawn.thingIDNumber &&
+                sv == ver &&
+                cc == carryCount &&
+                ic == invCount &&
+                FieldAccess.IsTickValid(ticksGame, vt, 60))
+            {
+                normalMask = nm;
+                rareLongMask = rlm;
+                return;
+            }
         }
 
-        byte normalMask = 0;
-        byte rareLongMask = 0;
+        normalMask = 0;
+        rareLongMask = 0;
         ClassifyOwner(pawn.apparel?.GetDirectlyHeldThings(), 1, ref normalMask, ref rareLongMask);
         ClassifyOwner(pawn.equipment?.GetDirectlyHeldThings(), 2, ref normalMask, ref rareLongMask);
         ClassifyOwner(pawn.carryTracker?.innerContainer, 4, ref normalMask, ref rareLongMask);
         ClassifyOwner(pawn.inventory?.innerContainer, 8, ref normalMask, ref rareLongMask);
 
-        slot.PawnId = pawn.thingIDNumber;
-        slot.Version = ver;
-        slot.CarryCount = carryCount;
-        slot.InvCount = invCount;
-        slot.NormalOrHolderMask = normalMask;
-        slot.RareOrLongMask = rareLongMask;
-        slot.ValidUntilTick = ticksGame + 60;
-        return ref slot;
+        uint cur = Volatile.Read(ref slot.Seq);
+        if ((cur & 1u) == 0u && Interlocked.CompareExchange(ref slot.Seq, cur + 1u, cur) == cur)
+        {
+            slot.PawnId = pawn.thingIDNumber;
+            slot.Version = ver;
+            slot.CarryCount = carryCount;
+            slot.InvCount = invCount;
+            slot.NormalOrHolderMask = normalMask;
+            slot.RareOrLongMask = rareLongMask;
+            slot.ValidUntilTick = ticksGame + 60;
+            Volatile.Write(ref slot.Seq, cur + 2u);
+        }
     }
 
     private static void ClassifyOwner(ThingOwner owner, byte bit, ref byte normalMask, ref byte rareLongMask)
@@ -2372,9 +2399,8 @@ public static class FastPawnTickPatches
 
     internal static bool PawnHasTickableHeldThingThisTick(Pawn pawn, int ticksGame)
     {
-        ref PawnHeldTickCache slot = ref GetUpdatedHeldCache(pawn, ticksGame);
-        if (slot.NormalOrHolderMask != 0) return true;
-        byte rm = slot.RareOrLongMask;
+        GetUpdatedHeldCache(pawn, ticksGame, out byte normalMask, out byte rm);
+        if (normalMask != 0) return true;
         if (rm == 0) return false;
 
         if ((rm & 8) != 0 && OwnerNeedsRareOrLongTickNow(pawn.inventory?.innerContainer)) return true;
@@ -2402,18 +2428,18 @@ public static class FastPawnTickPatches
     internal static void TickPawnHoldersFast(Pawn pawn, int ticksGame)
     {
         if (pawn.Suspended) return;
-        ref PawnHeldTickCache slot = ref GetUpdatedHeldCache(pawn, ticksGame);
-        byte allMask = (byte)(slot.NormalOrHolderMask | slot.RareOrLongMask);
+        GetUpdatedHeldCache(pawn, ticksGame, out byte normalMask, out byte rareLongMask);
+        byte allMask = (byte)(normalMask | rareLongMask);
         if (allMask == 0) return;
 
         // Tick in exact vanilla GetChildHolders order: inventory, carryTracker, equipment, apparel
-        if ((allMask & 8) != 0) TickOwnerSelective(pawn.inventory?.innerContainer, (slot.NormalOrHolderMask & 8) != 0);
+        if ((allMask & 8) != 0) TickOwnerSelective(pawn.inventory?.innerContainer, (normalMask & 8) != 0);
         if (pawn.Destroyed) return;
-        if ((allMask & 4) != 0) TickOwnerSelective(pawn.carryTracker?.innerContainer, (slot.NormalOrHolderMask & 4) != 0);
+        if ((allMask & 4) != 0) TickOwnerSelective(pawn.carryTracker?.innerContainer, (normalMask & 4) != 0);
         if (pawn.Destroyed) return;
-        if ((allMask & 2) != 0) TickOwnerSelective(pawn.equipment?.GetDirectlyHeldThings(), (slot.NormalOrHolderMask & 2) != 0);
+        if ((allMask & 2) != 0) TickOwnerSelective(pawn.equipment?.GetDirectlyHeldThings(), (normalMask & 2) != 0);
         if (pawn.Destroyed) return;
-        if ((allMask & 1) != 0) TickOwnerSelective(pawn.apparel?.GetDirectlyHeldThings(), (slot.NormalOrHolderMask & 1) != 0);
+        if ((allMask & 1) != 0) TickOwnerSelective(pawn.apparel?.GetDirectlyHeldThings(), (normalMask & 1) != 0);
     }
 
     private static void TickOwnerSelective(ThingOwner owner, bool hasNormalOrHolder)

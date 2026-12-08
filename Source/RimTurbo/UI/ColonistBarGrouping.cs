@@ -308,7 +308,7 @@ public static class ColonistBarGrouping
         _miScenEdit ??= AccessTools.Method(typeof(ScenPart_ConfigPage_ConfigureStartingPawns), nameof(ScenPart_ConfigPage_ConfigureStartingPawns.DoEditInterface));
 
         _hasExternalBarOverhaulPatch = ModCompatibility.HasExternalHarmonyPatch(_miCheckRecacheEntries) ||
-                                       ModCompatibility.HasExternalTranspiler(_miColonistBarOnGui);
+                                       ModCompatibility.HasExternalHarmonyPatch(_miColonistBarOnGui);
         _hasExternalReorderPatch = ModCompatibility.HasExternalHarmonyPatch(_miReorder);
         _hasExternalScenEditPatch = ModCompatibility.HasExternalHarmonyPatch(_miScenEdit);
     }
@@ -413,7 +413,7 @@ public static class ColonistBarGrouping
         }
 
         var scenXenoEdit = AccessTools.Method(typeof(ScenPart_ConfigPage_ConfigureStartingPawns_Xenotypes), nameof(ScenPart_ConfigPage_ConfigureStartingPawns_Xenotypes.DoEditInterface));
-        if (scenXenoEdit != null)
+        if (scenXenoEdit != null && !ModCompatibility.HasExternalHarmonyPatch(scenXenoEdit))
         {
             harmony.Patch(
                 scenXenoEdit,
@@ -436,7 +436,7 @@ public static class ColonistBarGrouping
     public static bool ConfigureStartingPawnsEditPrefix(ScenPart_ConfigPage_ConfigureStartingPawns __instance, Listing_ScenEdit listing)
     {
         if (__instance == null || listing == null) return true;
-        if (RimTurboMod.Settings != null && !RimTurboMod.Settings.enableOptimizations) return true;
+        if (RimTurboMod.Settings != null && (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableColonistBarGrouping)) return true;
         EnsureExternalPatchFlags();
         if (_hasExternalScenEditPatch) return true;
         Rect scenPartRect = listing.GetScenPartRect(__instance, ScenPart.RowHeight * 2f);

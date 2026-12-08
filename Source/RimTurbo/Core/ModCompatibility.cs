@@ -127,6 +127,7 @@ public static class ModCompatibility
         FastPawnTickPatches.RefreshExternalPatchFlags();
         FastThingCompPatches.RefreshExternalPatchFlags();
         FastWorkAndSearchPatches.RefreshExternalPatchFlags();
+        ParallelPreTickEngine.RefreshExternalPatchFlags();
         OverlayAndSpeedPatches.RefreshExternalBarPatchFlags();
         UI.ColonistBarGrouping.RefreshExternalPatchFlags();
     }
@@ -150,6 +151,13 @@ public static class ModCompatibility
         if (method == null) return false;
         Patches info = Harmony.GetPatchInfo(method);
         return info != null && HasPatchFromExternalOwner(info.Transpilers);
+    }
+
+    public static bool HasExternalPostfix(MethodBase method)
+    {
+        if (method == null) return false;
+        Patches info = Harmony.GetPatchInfo(method);
+        return info != null && (HasPatchFromExternalOwner(info.Postfixes) || HasPatchFromExternalOwner(info.InnerPostfixes));
     }
 
     public static bool HasPatchFromExternalOwner(IList<Patch> patches)

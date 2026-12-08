@@ -45,6 +45,8 @@ public static class FastStatCache
 
     public struct PendingStatMiss
     {
+        public StatWorker PrevBypassWorker;
+        public Thing PrevBypassThing;
         public ulong Key;
         public int TicksGame;
         public int Ttl;
@@ -52,6 +54,7 @@ public static class FastStatCache
         public int L2Idx;
         public ushort Epoch;
         public bool Active;
+        public bool HasBypassFrame;
     }
 
     private static readonly SeqCacheSlot[] L2 = new SeqCacheSlot[L2Size];
@@ -63,6 +66,9 @@ public static class FastStatCache
 
     [ThreadStatic]
     private static StatWorker _tBypassImmediateReqWorker;
+
+    [ThreadStatic]
+    private static Thing _tBypassImmediateReqThing;
 
     private static byte[] _statPosKind;
     private static bool[] _statNeedsWorkerLock;
@@ -78,6 +84,7 @@ public static class FastStatCache
     private static MethodInfo _miGetValueUnfinalized;
     private static MethodInfo _miFinalizeValue;
     private static volatile bool _hasExternalStatWorkerPatch;
+    private static volatile bool _hasExternalReqPostfix;
 
     // Global epoch bumped on map reload / new game so stale thingIDNumbers never collide across saves
     private static ushort _globalEpoch = 1;
@@ -96,6 +103,7 @@ public static class FastStatCache
             ModCompatibility.HasExternalHarmonyPatch(_miGetValueReq) ||
             ModCompatibility.HasExternalHarmonyPatch(_miGetValueUnfinalized) ||
             ModCompatibility.HasExternalHarmonyPatch(_miFinalizeValue);
+        _hasExternalReqPostfix = ModCompatibility.HasExternalPostfix(_miGetValueReq);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -262,6 +270,7 @@ public static class FastStatCache
         MapSpatialCache.ResetAll();
         ParallelPreTickEngine.ResetAll();
         UI.ColonistBarGrouping.ResetAll();
+        ModCompatibility.RefreshAllExternalPatchFlags();
     }
 
     public static void EnsureMetadataInitialized()
@@ -456,7 +465,8 @@ public static class FastStatCache
         if (applyPostProcess) k ^= 0x0000800000000000UL;
         if (locHash != 0UL) k ^= (locHash * 0x9E3779B97F4A7C15UL);
         if (pawnAux != 0UL) k ^= (pawnAux * 0xBF58476D1CE4E5B9UL);
-        return k == 0 ? 1UL : k;
+        k &= 0x7FFFFFFFFFFFFFFFUL;
+        return k == 0UL ? 1UL : k;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -469,12 +479,12 @@ public static class FastStatCache
         ulong k = 0x8000000000000000UL;
         k ^= defHash | (((ulong)stuffHash) << 32);
         k *= 0x9E3779B97F4A7C15UL;
-        k |= 0x8000000000000000UL;
         k ^= ((ulong)(ushort)statIndex) << 32;
         k ^= ((ulong)_globalEpoch) << 48;
         if (applyPostProcess) k ^= 0x0000400000000000UL;
         if (pawnAux != 0UL) k ^= (pawnAux * 0x94D049BB133111EBUL);
-        return k == 0UL ? 0x8000000000000001UL : k;
+        k |= 0x8000000000000000UL;
+        return k == 0x8000000000000000UL ? 0x8000000000000001UL : k;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -558,13 +568,14 @@ public static class FastStatCache
 
         harmony.Patch(
             _miGetValueThing,
-            prefix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueThingPrefix)) { priority = Priority.Last },
-            postfix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueThingPostfix)) { priority = Priority.Last });
+            prefix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueThingPrefix)) { priority = Priority.Last - 100 },
+            postfix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueThingPostfix)) { priority = Priority.First + 100 },
+            finalizer: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueThingFinalizer)));
 
         harmony.Patch(
             _miGetValueReq,
-            prefix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueReqPrefix)) { priority = Priority.Last },
-            postfix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueReqPostfix)) { priority = Priority.Last });
+            prefix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueReqPrefix)) { priority = Priority.Last - 100 },
+            postfix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueReqPostfix)) { priority = Priority.First + 100 });
 
         // Exact state-change & game-lifecycle invalidation hooks
         TryPatchInvalidation(harmony, typeof(HediffSet), nameof(HediffSet.DirtyCache), nameof(OnHediffDirty));
@@ -870,7 +881,9 @@ public static class FastStatCache
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
 
-            float computed = EvaluateStatSafe(__instance, StatRequest.For(targetThing), applyPostProcess, statIdx);
+            // Vanilla StatWorker.GetValue(Thing, bool, int) passes applyPostProcess only when stat.immutable; match it 100%!
+            bool effectivePostProcess = stat.immutable ? applyPostProcess : true;
+            float computed = EvaluateStatSafe(__instance, StatRequest.For(targetThing), effectivePostProcess, statIdx);
             int expire = ticksGame + ttl;
 
             local.Epoch = curEpoch;
@@ -892,25 +905,40 @@ public static class FastStatCache
         {
             cacheStaleAfterTicks = -1;
         }
+        StatWorker prevWorker = _tBypassImmediateReqWorker;
+        Thing prevThing = _tBypassImmediateReqThing;
         _tBypassImmediateReqWorker = __instance;
+        _tBypassImmediateReqThing = thing;
         __state = new PendingStatMiss
         {
+            PrevBypassWorker = prevWorker,
+            PrevBypassThing = prevThing,
             Key = key,
             TicksGame = ticksGame,
             Ttl = ttl,
             L1Idx = l1Idx,
             L2Idx = l2Idx,
             Epoch = curEpoch,
-            Active = true
+            Active = true,
+            HasBypassFrame = true
         };
         return true;
     }
 
     public static void GetValueThingPostfix(float __result, PendingStatMiss __state)
     {
-        _tBypassImmediateReqWorker = null;
         if (!__state.Active) return;
         StoreComputedStat(in __state, __result);
+    }
+
+    public static Exception GetValueThingFinalizer(Exception __exception, PendingStatMiss __state)
+    {
+        if (__state.HasBypassFrame)
+        {
+            _tBypassImmediateReqWorker = __state.PrevBypassWorker;
+            _tBypassImmediateReqThing = __state.PrevBypassThing;
+        }
+        return __exception;
     }
 
     public static bool GetValueReqPrefix(
@@ -921,14 +949,14 @@ public static class FastStatCache
         out PendingStatMiss __state)
     {
         __state = default;
-        if (_tBypassImmediateReqWorker != null)
+        if (_tBypassImmediateReqWorker != null &&
+            ReferenceEquals(_tBypassImmediateReqWorker, __instance) &&
+            req.HasThing &&
+            ReferenceEquals(req.Thing, _tBypassImmediateReqThing))
         {
-            StatWorker bypassed = _tBypassImmediateReqWorker;
             _tBypassImmediateReqWorker = null;
-            if (ReferenceEquals(bypassed, __instance))
-            {
-                return true;
-            }
+            _tBypassImmediateReqThing = null;
+            return true;
         }
 
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching)
@@ -970,6 +998,12 @@ public static class FastStatCache
                 t = mt.InnerThing;
             }
             key = BuildThingKey(t, statIdx, applyPostProcess, pawnAux);
+            if (_hasExternalReqPostfix)
+            {
+                // Isolate pre-Req-Postfix cached values from post-Req-Postfix GetValue(Thing) cached values!
+                key ^= 0x0000400000000000UL;
+                if (key == 0UL) key = 1UL;
+            }
             ttl = (t is Pawn || pawnAux != 0UL) ? 120 : 600;
         }
         else if (req.Def != null && req.QualityCategory == QualityCategory.Normal)

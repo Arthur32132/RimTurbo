@@ -27,6 +27,13 @@ public static class FastReservationCache
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
     private static extern ref Map GetResMap(ReservationManager instance);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAnyActiveReservations(Map map)
+    {
+        ReservationManager rm = map?.reservationManager;
+        return rm != null && GetResList(rm).Count > 0;
+    }
+
     public static void Install(Harmony harmony)
     {
         HarmonyMethod deferIfParallel = new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(FastWorkAndSearchPatches.DeferToMainIfInParallelPhasePrefix));

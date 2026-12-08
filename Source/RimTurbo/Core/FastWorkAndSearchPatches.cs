@@ -2278,8 +2278,9 @@ public static class FastWorkAndSearchPatches
         if (__result &&
             __state != 0UL &&
             _inJobGiverWorkTryIssueDepth > 0 &&
-            giver is WorkGiver_Scanner &&
-            giver.def?.scanThings == true)
+            giver is WorkGiver_Scanner scanner &&
+            scanner.def?.scanThings == true &&
+            !scanner.AllowUnreachable)
         {
             _pendingNegKey = __state;
         }
@@ -2287,13 +2288,15 @@ public static class FastWorkAndSearchPatches
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsEmptyCacheableScanner(WorkGiver giver) =>
-        giver is WorkGiver_Haul ||
-        giver is WorkGiver_Repair ||
-        giver is WorkGiver_CleanFilth ||
-        giver is WorkGiver_Merge ||
-        giver is WorkGiver_InteractAnimal ||
-        giver is WorkGiver_Slaughter ||
-        giver is WorkGiver_GatherAnimalBodyResources;
+        giver != null &&
+        giver.GetType().Assembly == typeof(WorkGiver).Assembly &&
+        (giver is WorkGiver_Haul ||
+         giver is WorkGiver_Repair ||
+         giver is WorkGiver_CleanFilth ||
+         giver is WorkGiver_Merge ||
+         giver is WorkGiver_InteractAnimal ||
+         giver is WorkGiver_Slaughter ||
+         giver is WorkGiver_GatherAnimalBodyResources);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int GetColonyReachGroup(Map map, IntVec3 pos)
@@ -2360,6 +2363,8 @@ public static class FastWorkAndSearchPatches
     {
         MapSpatialCache.RemoveMap(map);
         FastColonyThoughtCache.RemoveMap(map);
+        FastPawnTickPatches.OnMapDeinited();
+        OverlayAndSpeedPatches.OnMapDeinited();
         if (map?.pathFinder != null)
         {
             FastPathFinderPatches.OnPathFinderDisposed(map.pathFinder);
@@ -2577,6 +2582,7 @@ public static class FastWorkAndSearchPatches
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
+        if (_closestDepth == 0) _pendingNegKey = 0UL;
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableHaulAndStorageIndex || ModCompatibility.MultiFloorSingleMapActive)
         {
             return true;
@@ -3731,7 +3737,7 @@ public static class FastWorkAndSearchPatches
         {
             bool hasCarrier = carrier != null;
             MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
-            int combinedEpoch = (_storageEpoch * 397) ^ (mData?.ItemChangeEpoch ?? 0) ^ (hasCarrier ? (_workEpoch * 7919) : 0);
+            int combinedEpoch = (_storageEpoch * 397) ^ (mData?.ItemChangeEpoch ?? 0) ^ (_workEpoch * 7919);
             int distId = t.Spawned
                 ? GetColonyReachGroup(map, t.Position)
                 : (carrier?.Spawned == true ? GetColonyReachGroup(map, carrier.Position) : 0);
@@ -3787,8 +3793,12 @@ public static class FastWorkAndSearchPatches
                 return false;
             }
 
-            // Capture key so Postfix records full-stockpile negative result (hasCarrier bit prevents carrier reservations from ever poisoning ListerHaulables!)
-            __state = uKey;
+            // [C-3] Only record full-stockpile Postfix rejections into shared UnstorableCache when carrier == null AND
+            // no temporary reservations are active on the map (personal carrier / reservation rejections must NEVER poison shared UnstorableCache!).
+            if (!hasCarrier && !FastReservationCache.HasAnyActiveReservations(map))
+            {
+                __state = uKey;
+            }
         }
 
         return true;
@@ -3796,12 +3806,12 @@ public static class FastWorkAndSearchPatches
 
     public static void TryFindBestBetterStoreCellForPostfix(Map map, bool __result, ulong __state)
     {
-        if (__state == 0UL || __result || map == null) return;
+        if (__state == 0UL || __result || map == null || (__state & 0x8000000000000000UL) != 0UL) return;
+        if (FastReservationCache.HasAnyActiveReservations(map)) return;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return;
 
-        bool hasCarrier = (__state & 0x8000000000000000UL) != 0UL;
         MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
-        int combinedEpoch = (_storageEpoch * 397) ^ (mData?.ItemChangeEpoch ?? 0) ^ (hasCarrier ? (_workEpoch * 7919) : 0);
+        int combinedEpoch = (_storageEpoch * 397) ^ (mData?.ItemChangeEpoch ?? 0) ^ (_workEpoch * 7919);
         int uIdx = (int)(((__state * 0x9E3779B97F4A7C15UL) >> 52) & UnstorableMask);
         ref UnstorableSlot uSlot = ref UnstorableCache[uIdx];
         uSlot.Key = __state;

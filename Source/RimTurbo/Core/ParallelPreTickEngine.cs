@@ -112,8 +112,14 @@ public static class ParallelPreTickEngine
     private static readonly Action<Pawn, int> CallPawnTickInterval =
         AccessTools.Method(typeof(Pawn), "TickInterval", new[] { typeof(int) }).CreateDelegate<Action<Pawn, int>>();
 
-    private static readonly Action<Mote> CallMoteTick =
-        AccessTools.Method(typeof(Mote), "Tick", Type.EmptyTypes).CreateDelegate<Action<Mote>>();
+    private static readonly MethodInfo MiMoteTick = AccessTools.Method(typeof(Mote), "Tick", Type.EmptyTypes);
+    private static readonly Action<Mote> CallMoteTick = MiMoteTick.CreateDelegate<Action<Mote>>();
+    private static volatile bool _hasExtMoteTick;
+
+    public static void RefreshExternalPatchFlags()
+    {
+        _hasExtMoteTick = ModCompatibility.HasExternalHarmonyPatch(MiMoteTick);
+    }
 
     // WorldPawns fast mothball state
     private static Game _lastMothballSyncedGame;
@@ -589,6 +595,11 @@ public static class ParallelPreTickEngine
         try
         {
             if (mote.Destroyed) return;
+            if (_hasExtMoteTick)
+            {
+                CallMoteTick(mote);
+                return;
+            }
 
             Type mType = mote.GetType();
             bool isSimple = IsSimpleBaseMote(mType);
