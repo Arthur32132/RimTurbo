@@ -56,7 +56,16 @@ public static class FastPawnTickPatches
         public bool NeedsPerTick;
         public bool HasPureCounterHediffs;
         public bool NeedsIntervalHediff;
+        public bool HasIntervalCounterHediff;
     }
+
+    private struct RaceHediffGiverEntry
+    {
+        public HediffGiver Giver;
+        public byte Kind; // 1 = Hypothermia, 2 = Heat, 3 = Bleeding, 4 = Other
+    }
+
+    private static readonly ConcurrentDictionary<ThingDef, RaceHediffGiverEntry[]> RaceHediffGiverCache = new();
 
     private struct SeqComfyTempSlot
     {
@@ -167,6 +176,8 @@ public static class FastPawnTickPatches
     [ThreadStatic]
     private static List<Thought> _tAllMoodThoughts;
     [ThreadStatic]
+    private static List<ThoughtDef> _tFilteredThoughts;
+    [ThreadStatic]
     private static float[] _tMoodOffsets;
     [ThreadStatic]
     private static bool[] _tMoodConsumed;
@@ -205,6 +216,8 @@ public static class FastPawnTickPatches
     private static volatile bool _extFlightTick;
     private static volatile bool _extNativeVerbsTick;
     private static volatile bool _extStanceTrackerTick;
+    private static volatile bool _extStunHandlerTick;
+    private static volatile bool _extStaggerHandlerTick;
     private static volatile bool _extJobTrackerTick;
     private static volatile bool _extHealthTick;
     private static volatile bool _extEquipmentTick;
@@ -240,13 +253,28 @@ public static class FastPawnTickPatches
     private static volatile bool _extAgeInterval;
     private static volatile bool _extRecordsInterval;
     private static volatile bool _extGuiltInterval;
+    private static volatile bool _extNeedFoodInterval;
+    private static volatile bool _extNeedRestInterval;
+    private static volatile bool _extNeedOutdoorsInterval;
+    private static volatile bool _extNeedMoodInterval;
+    private static volatile bool _extNeedIsFrozen;
+    private static volatile bool _extRecentMemoryInterval;
+    private static volatile bool _extHediffGiverBase;
+    private static volatile bool _extHediffGiverHypo;
+    private static volatile bool _extHediffGiverHeat;
+    private static volatile bool _extHediffGiverBleed;
+    private static volatile bool _extWaitIntervalFastPath;
+    private static volatile bool _extAttackStaticIntervalFastPath;
+    private static volatile bool _extPawnTickIntervalAnyPatch;
+    private static volatile bool _anyExtIntervalWorkerBlockingPatch;
 
     internal static bool HasExternalParallelBlockingTickPatch =>
-        _extPawnTickAnyPatch || FastThingCompPatches.HasExternalThingWithCompsTick || _extPatherTick || _extStanceTrackerTick || _extJobTrackerTick;
+        _extPawnTickAnyPatch || FastThingCompPatches.HasExternalThingWithCompsTick || _extPatherTick || _extStanceTrackerTick || _extStunHandlerTick || _extStaggerHandlerTick || _extJobTrackerTick;
 
     public static void RefreshExternalPatchFlags()
     {
         _extPawnTickAnyPatch = ModCompatibility.HasExternalHarmonyPatch(_miPawnTick);
+        _extPawnTickIntervalAnyPatch = ModCompatibility.HasExternalHarmonyPatch(_miPawnTickInterval);
         _extPawnTickTranspiler = ModCompatibility.HasExternalTranspiler(_miPawnTick);
         _extPawnTickIntervalTranspiler = ModCompatibility.HasExternalTranspiler(_miPawnTickInterval);
         _extUpdateMoodTranspiler = ModCompatibility.HasExternalTranspiler(_miUpdateAllMoodThoughts);
@@ -258,6 +286,8 @@ public static class FastPawnTickPatches
         _extFlightTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_FlightTracker), nameof(Pawn_FlightTracker.FlightTick)));
         _extNativeVerbsTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_NativeVerbs), nameof(Pawn_NativeVerbs.NativeVerbsTick)));
         _extStanceTrackerTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_StanceTracker), nameof(Pawn_StanceTracker.StanceTrackerTick)));
+        _extStunHandlerTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(StunHandler), nameof(StunHandler.StunHandlerTick)));
+        _extStaggerHandlerTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(StaggerHandler), nameof(StaggerHandler.StaggerHandlerTick)));
         _extJobTrackerTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.JobTrackerTick)));
         _extHealthTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_HealthTracker), nameof(Pawn_HealthTracker.HealthTick)));
         _extEquipmentTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_EquipmentTracker), nameof(Pawn_EquipmentTracker.EquipmentTrackerTick)));
@@ -296,6 +326,39 @@ public static class FastPawnTickPatches
         _extAgeInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_AgeTracker), nameof(Pawn_AgeTracker.AgeTickInterval)));
         _extRecordsInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_RecordsTracker), nameof(Pawn_RecordsTracker.RecordsTickInterval)));
         _extGuiltInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_GuiltTracker), nameof(Pawn_GuiltTracker.GuiltTrackerTickInterval)));
+
+        _extNeedFoodInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Need_Food), nameof(Need_Food.NeedInterval)));
+        _extNeedRestInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Need_Rest), nameof(Need_Rest.NeedInterval)));
+        _extNeedOutdoorsInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Need_Outdoors), nameof(Need_Outdoors.NeedInterval)));
+        _extNeedMoodInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Need_Mood), nameof(Need_Mood.NeedInterval)));
+        _extNeedIsFrozen = ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Need), "IsFrozen"));
+        _extRecentMemoryInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(PawnRecentMemory), nameof(PawnRecentMemory.RecentMemoryInterval)));
+
+        _extHediffGiverBase = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(HediffGiver), nameof(HediffGiver.OnIntervalPassed)));
+        _extHediffGiverHypo = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(HediffGiver_Hypothermia), nameof(HediffGiver_Hypothermia.OnIntervalPassed)));
+        _extHediffGiverHeat = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(HediffGiver_Heat), nameof(HediffGiver_Heat.OnIntervalPassed)));
+        _extHediffGiverBleed = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(HediffGiver_Bleeding), nameof(HediffGiver_Bleeding.OnIntervalPassed)));
+        RaceHediffGiverCache.Clear();
+
+        bool extTryStartAttack = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn), nameof(Pawn.TryStartAttack)));
+        _extWaitIntervalFastPath =
+            extTryStartAttack ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(JobDriver_Wait), "MakeNewToils")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(JobDriver_Wait), nameof(JobDriver_Wait.DecorateWaitToil))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(JobDriver_Wait), "CheckForAutoAttack"));
+        _extAttackStaticIntervalFastPath =
+            extTryStartAttack ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(JobDriver_AttackStatic), "MakeNewToils"));
+
+        _anyExtIntervalWorkerBlockingPatch =
+            _extPawnTickIntervalAnyPatch || _extPawnTickIntervalTranspiler ||
+            FastThingCompPatches.HasExternalThingWithCompsTickInterval ||
+            _extJobInterval || _extHealthInterval || _extMindStateInterval || _extCarryHandsInterval ||
+            _extInfectionInterval || _extNeedsInterval || _extApparelInterval || _extInteractionsInterval ||
+            _extCallInterval || _extSkillsInterval || _extDraftInterval || _extRelationsInterval ||
+            _extPsychicInterval || _extGuestInterval || _extIdeoInterval || _extGeneInterval ||
+            _extRoyaltyInterval || _extStyleInterval || _extStyleObserverInterval || _extSurroundingsInterval ||
+            _extLearningInterval || _extAgeInterval || _extRecordsInterval || _extGuiltInterval;
 
         _thoughtMetaInitialized = false;
     }
@@ -954,7 +1017,15 @@ public static class FastPawnTickPatches
                         }
                         if (!aborted && curToil.tickIntervalAction != null)
                         {
-                            curToil.tickIntervalAction(delta);
+                            int fastRes = TryCheckFastToilIntervalAction(pawn, curDriver, curJob, curToil, delta, ticksGame, mapData);
+                            if (fastRes == 2)
+                            {
+                                curDriver.collideWithPawns = false;
+                            }
+                            else if (fastRes == 0)
+                            {
+                                curToil.tickIntervalAction(delta);
+                            }
                         }
                     }
                     catch (Exception ex)
@@ -970,6 +1041,725 @@ public static class FastPawnTickPatches
             FieldAccess.CallJobTrackerTryFindAndStartJob(jobs);
         }
         FinalizeTickInline(jobs, ticksGame);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasNoOtherPawnIn3x3(IntVec3 pos, Map map, MapSpatialCache.MapData mapData)
+    {
+        byte[] counts = mapData.PawnCountPerCell;
+        int sx = map.Size.x;
+        int sz = map.Size.z;
+        int x0 = pos.x - 1;
+        int x1 = pos.x + 1;
+        int z0 = pos.z - 1;
+        int z1 = pos.z + 1;
+        if (x0 < 0) x0 = 0;
+        if (x1 >= sx) x1 = sx - 1;
+        if (z0 < 0) z0 = 0;
+        if (z1 >= sz) z1 = sz - 1;
+
+        int sum = 0;
+        for (int z = z0; z <= z1; z++)
+        {
+            int row = z * sx;
+            for (int x = x0; x <= x1; x++)
+            {
+                sum += counts[row + x];
+            }
+        }
+        return sum <= 1;
+    }
+
+    /// <summary>
+    /// Fast read-only classifier for vanilla JobDriver_Wait / JobDriver_WaitMaintainPosture / JobDriver_AttackStatic tickIntervalAction.
+    /// Returns: 0 = must execute full tickIntervalAction on Main Thread; 1 = guaranteed no-op; 2 = guaranteed no-op + set driver.collideWithPawns = false.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int TryCheckFastToilIntervalAction(
+        Pawn pawn,
+        JobDriver driver,
+        Job curJob,
+        Toil curToil,
+        int delta,
+        int ticksGame,
+        MapSpatialCache.MapData mapData)
+    {
+        if (curToil.preTickIntervalActions != null) return 0;
+        Type dt = driver.GetType();
+        if ((dt == typeof(JobDriver_Wait) || dt == typeof(JobDriver_WaitMaintainPosture)) && !_extWaitIntervalFastPath)
+        {
+            if (curJob.forceSleep) return 0;
+            bool isWaitCombat = curJob.def == JobDefOf.Wait_Combat;
+            if (isWaitCombat && curJob.expiryInterval == -1 && !pawn.Drafted) return 0;
+
+            if (!GenTicks.IsTickIntervalDelta(pawn.thingIDNumber, 4, delta))
+            {
+                return 1;
+            }
+            if (!pawn.kindDef.canMeleeAttack ||
+                pawn.Downed ||
+                (pawn.stances != null && pawn.stances.FullBodyBusy) ||
+                pawn.IsCarryingPawn() ||
+                pawn.IsShambler ||
+                (!pawn.IsPlayerControlled && pawn.IsPsychologicallyInvisible()))
+            {
+                return 1;
+            }
+            if (mapData == null || mapData.PreparedTick != ticksGame || !pawn.Spawned || pawn.Map != mapData.Map)
+            {
+                return 0;
+            }
+
+            // If no fires could be beaten by this pawn and no other pawn exists in the 3x3 neighborhood, adjacent loop is provably empty!
+            bool mightBeatFire = mapData.FireCount > 0 && pawn.RaceProps.ToolUser && pawn.Faction == Faction.OfPlayer;
+            if (mightBeatFire || !HasNoOtherPawnIn3x3(pawn.Position, mapData.Map, mapData))
+            {
+                return 0;
+            }
+
+            if (!isWaitCombat)
+            {
+                return 2;
+            }
+
+            // Wait_Combat ranged auto-attack check: if no ranged attack or no hostile within weapon range, also provably empty!
+            if (!curJob.canUseRangedWeapon || (pawn.drafter != null && !pawn.drafter.FireAtWill))
+            {
+                return 2;
+            }
+            if (pawn.Faction == Faction.OfPlayer && !pawn.InMentalState)
+            {
+                if (mapData.PlayerHasZeroHostiles)
+                {
+                    return 2;
+                }
+                Verb effVerb = pawn.equipment?.PrimaryEq?.PrimaryVerb;
+                if (effVerb == null)
+                {
+                    return 0;
+                }
+                if (effVerb.verbProps.IsMeleeAttack)
+                {
+                    return 2;
+                }
+                int pad = (int)Math.Ceiling(effVerb.EffectiveRange) + 2;
+                IntVec3 pPos = pawn.Position;
+                if (pPos.x < mapData.HostileMinX - pad || pPos.x > mapData.HostileMaxX + pad ||
+                    pPos.z < mapData.HostileMinZ - pad || pPos.z > mapData.HostileMaxZ + pad)
+                {
+                    return 2;
+                }
+            }
+            return 0;
+        }
+
+        if (dt == typeof(JobDriver_AttackStatic) && !_extAttackStaticIntervalFastPath)
+        {
+            if (pawn.stances == null || !pawn.stances.FullBodyBusy) return 0;
+            LocalTargetInfo targA = curJob.targetA;
+            if (!targA.IsValid) return 0;
+            if (targA.HasThing)
+            {
+                Thing t = targA.Thing;
+                if (t == null || t.Destroyed) return 0;
+                if (t is Pawn tp && ((!FieldAccess.AttackStaticStartedIncap((JobDriver_AttackStatic)driver) && tp.Downed) || tp.IsPsychologicallyInvisible()))
+                {
+                    return 0;
+                }
+            }
+            return 1;
+        }
+
+        return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CanSkipHealth60TickOnWorker(Pawn pawn, Pawn_HealthTracker health, List<Hediff> hediffs, Map map)
+    {
+        RaceHediffGiverEntry[] givers = GetRaceHediffGivers(pawn.def);
+        int gCount = givers.Length;
+        if (gCount > 0)
+        {
+            bool tempInit = false;
+            float ambientTemp = 21f;
+            FloatRange comfy = default;
+            HediffSet hSet = health.hediffSet;
+            int hCount = hediffs.Count;
+
+            for (int i = 0; i < gCount; i++)
+            {
+                ref RaceHediffGiverEntry entry = ref givers[i];
+                if (entry.Kind == 4) return false;
+                if (entry.Kind == 1) // Hypothermia
+                {
+                    if (!tempInit)
+                    {
+                        Room r = map.regionGrid.GetValidRegionAt_NoRebuild(pawn.Position)?.Room;
+                        if (r == null) return false;
+                        ambientTemp = r.Temperature;
+                        comfy = pawn.ComfortableTemperatureRange();
+                        tempInit = true;
+                    }
+                    if (ambientTemp < comfy.min - 10f ||
+                        (hCount > 0 && hSet.HasHediff((pawn.RaceProps.FleshType == FleshTypeDefOf.Insectoid) ? ((HediffGiver_Hypothermia)entry.Giver).hediffInsectoid : entry.Giver.hediff)))
+                    {
+                        return false;
+                    }
+                }
+                else if (entry.Kind == 2) // Heat
+                {
+                    if (!tempInit)
+                    {
+                        Room r = map.regionGrid.GetValidRegionAt_NoRebuild(pawn.Position)?.Room;
+                        if (r == null) return false;
+                        ambientTemp = r.Temperature;
+                        comfy = pawn.ComfortableTemperatureRange();
+                        tempInit = true;
+                    }
+                    if (ambientTemp > comfy.max + 10f ||
+                        (hCount > 0 && hSet.HasHediff(entry.Giver.hediff)))
+                    {
+                        return false;
+                    }
+                }
+                else if (entry.Kind == 3) // Bleeding
+                {
+                    if (hCount > 0 && (hSet.BleedRateTotal >= 0.1f || hSet.HasHediff(entry.Giver.hediff)))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        if (pawn.story != null)
+        {
+            List<Trait> allTraits = pawn.story.traits.allTraits;
+            for (int tIdx = 0; tIdx < allTraits.Count; tIdx++)
+            {
+                Trait tr = allTraits[tIdx];
+                if (!tr.Suppressed && tr.CurrentData.randomDiseaseMtbDays > 0f)
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AutoUndraftTickIntervalInline(Pawn_DraftController drafter, Pawn pawn, int delta, int ticksGame, MapSpatialCache.MapData mapData)
+    {
+        if (!GenTicks.IsTickIntervalDelta(100, delta) && pawn.Drafted)
+        {
+            AutoUndrafter au = FieldAccess.DraftAutoUndrafter(drafter);
+            if (au == null)
+            {
+                drafter.DraftControllerTickInterval(delta);
+                return;
+            }
+            ref int lastNonWait = ref FieldAccess.AutoUndrafterLastNonWaitingTick(au);
+            Job curJob = pawn.jobs?.curJob;
+            if ((curJob != null && curJob.def != JobDefOf.Wait_Combat) || mapData.HasActiveThreatToPlayer)
+            {
+                lastNonWait = ticksGame;
+            }
+            else if (!pawn.IsColonyMech && ticksGame - lastNonWait >= 10000)
+            {
+                drafter.Drafted = false;
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SkillsTickIntervalInline(Pawn_SkillTracker tracker, Pawn pawn, int ticksGame, MapSpatialCache.MapData mapData)
+    {
+        if (!FieldAccess.CallSkillTrackerCanGainXp(tracker)) return;
+
+        int hour = (mapData != null && mapData.PreparedTick == ticksGame) ? mapData.CachedHourInteger : GenLocalDate.HourInteger(pawn);
+        List<SkillRecord> skills = tracker.skills;
+        int count = skills.Count;
+
+        if (hour == 0)
+        {
+            ref int lastReset = ref FieldAccess.SkillTrackerLastXpReset(tracker);
+            if (lastReset < 0 || ticksGame - lastReset >= 30000)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    skills[i].xpSinceMidnight = 0f;
+                }
+                lastReset = ticksGame;
+            }
+        }
+
+        TraitSet traits = pawn.story?.traits;
+        if (ModsConfig.AnomalyActive && traits != null && traits.HasTrait(TraitDefOf.PerfectMemory))
+        {
+            return;
+        }
+        float factor = (traits != null && traits.HasTrait(TraitDefOf.GreatMemory)) ? 0.5f : 1f;
+        for (int i = 0; i < count; i++)
+        {
+            SkillRecord sr = skills[i];
+            int lvl = sr.levelInt;
+            if (lvl < 10 || sr.TotallyDisabled) continue;
+            float decay = lvl switch
+            {
+                10 => -0.1f,
+                11 => -0.2f,
+                12 => -0.4f,
+                13 => -0.6f,
+                14 => -1f,
+                15 => -1.8f,
+                16 => -2.8f,
+                17 => -4f,
+                18 => -6f,
+                19 => -8f,
+                20 => -12f,
+                _ => 0f
+            };
+            if (decay != 0f)
+            {
+                float xp = decay * factor;
+                sr.xpSinceLastLevel += xp;
+                sr.xpSinceMidnight += xp;
+                while (sr.xpSinceLastLevel <= -1000f)
+                {
+                    sr.levelInt--;
+                    sr.xpSinceLastLevel += sr.XpRequiredForLevelUp;
+                    if (sr.levelInt <= 0)
+                    {
+                        sr.levelInt = 0;
+                        sr.xpSinceLastLevel = 0f;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Executes pure pawn-local Pawn.TickInterval(delta) work directly on a worker core when no global-mutating
+    /// hash intervals or toil interval actions fire on this tick. Zero cross-pawn writes, zero global state writes.
+    /// Returns true iff TickInterval(delta) was completely executed and ThingTickDelta was reset to 0.
+    /// </summary>
+    internal static bool TryExecutePureLocalIntervalOnWorker(
+        Pawn pawn,
+        JobDriver driver,
+        Toil curToil,
+        int delta,
+        int ticksGame,
+        MapSpatialCache.MapData mapData)
+    {
+        if (_anyExtIntervalWorkerBlockingPatch || ModCompatibility.MultiFloorSingleMapActive) return false;
+        if (pawn == null || !pawn.Spawned || pawn.Dead || pawn.Suspended || pawn.IsWorldPawn()) return false;
+        if (DebugSettings.noAnimals && pawn.IsAnimal) return false;
+        if (mapData == null || mapData.PreparedTick != ticksGame) return false;
+        if (!FastThingCompPatches.PawnHasNoIntervalComps(pawn)) return false;
+
+        Map map = mapData.Map;
+        if (map == null || pawn.Map != map) return false;
+
+        bool is150 = pawn.IsHashIntervalTick(150, delta);
+        // Fast O(1) 150-tick reject before doing any toil/health/stat preflight (150-tick runs Needs/MentalBreaker/Psychic on Main Thread!)
+        if (is150) return false;
+        bool is60 = pawn.IsHashIntervalTick(60, delta);
+        bool is100 = pawn.IsHashIntervalTick(100, delta);
+
+        // 1. JobTracker preflight
+        Pawn_JobTracker jobs = pawn.jobs;
+        if (jobs == null || jobs.GetType() != typeof(Pawn_JobTracker)) return false;
+        Job curJob = jobs.curJob;
+        if (driver == null || curJob == null || jobs.curDriver != driver || FieldAccess.DriverWantBeginNextToil(driver)) return false;
+        if (curToil == null || curToil.preTickIntervalActions != null) return false;
+        int fastToilIntervalKind = 0;
+        if (curToil.tickIntervalAction != null)
+        {
+            fastToilIntervalKind = TryCheckFastToilIntervalAction(pawn, driver, curJob, curToil, delta, ticksGame, mapData);
+            if (fastToilIntervalKind == 0) return false;
+        }
+        if (pawn.IsHashIntervalTick(30, delta) && !CanFastSkipConstantThinkTree(pawn, ticksGame, mapData)) return false;
+        if (ticksGame != curJob.startTick &&
+            (curJob.intervalScalingTarget != TargetIndex.None ||
+             (curJob.expiryInterval > 0 && curJob.startTick + curJob.expiryInterval <= ticksGame && pawn.IsHashIntervalTick(curJob.expiryInterval, delta))))
+        {
+            return false;
+        }
+        if (FieldAccess.JobsGivenThisTick(jobs) != 0) return false;
+        List<int> recentJobs = FieldAccess.JobsGivenRecentTicks(jobs);
+        bool clearRecentJobs = recentJobs.Count > 0;
+        if (clearRecentJobs && ticksGame - FieldAccess.JobTrackerLastTickFinalized(jobs) < 10) return false;
+
+        // 2. Cheap MindState / Carry / Infection / NamePrompt / Apparel / Interactions / Caller / Relations / Psychic / Royalty / Guilt preflight BEFORE expensive health temp checks!
+        Pawn_MindState ms = pawn.mindState;
+        if (ms == null) return false;
+        if (ms.wantsToTradeWithColony || ms.meleeThreat != null || pawn.InMentalState) return false;
+        if (FieldAccess.MentalBreakerTicksUntil(ms.mentalBreaker) > 0) return false;
+        if (FieldAccess.MentalFitTicksUntil(ms.mentalFitGenerator) > 0) return false;
+        if (ms.inspirationHandler != null)
+        {
+            if (ms.inspirationHandler.Inspired) return false;
+            if (is100 && pawn.needs?.mood != null && pawn.needs.mood.CurLevel >= 0.5f && pawn.health.capacities.CanBeAwake)
+            {
+                return false;
+            }
+        }
+        bool clearCloseHostiles = false;
+        if (is100)
+        {
+            if ((pawn.Faction == Faction.OfPlayer || pawn.Faction == null) && mapData.PlayerHasZeroHostiles)
+            {
+                clearCloseHostiles = true;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        if (ms.WillJoinColonyIfRescued) return false;
+        if (pawn.IsWildMan() && !ms.WildManEverReachedOutside) return false;
+        if (pawn.RaceProps.IsFlesh && pawn.needs?.mood != null && pawn.IsHashIntervalTick(120, delta))
+        {
+            TerrainDef terr = map.terrainGrid.TerrainAt(map.cellIndices.CellToIndex(pawn.Position));
+            if (terr.traversedThought != null || map.weatherManager.CurWeatherLerped.weatherThought != null || mapData.HasActiveGas)
+            {
+                return false;
+            }
+        }
+        if (ms.enemyTarget is Pawn ep && ep.mindState != null && ep.mindState.lastCombatantTick != ticksGame) return false;
+
+        if (pawn.carryTracker != null && pawn.carryTracker.CarriedThing is Pawn) return false;
+        if (!pawn.InCryptosleep && pawn.RaceProps.Humanlike && pawn.infectionVectors != null && pawn.infectionVectors.PathwaysCount > 0) return false;
+        if (pawn.showNamePromptOnTick == ticksGame) return false;
+        Pawn_ApparelTracker app = pawn.apparel;
+        if (app != null && (app.AnyApparelLocked || (pawn.IsColonist && pawn.IsHashIntervalTick(60000, delta)))) return false;
+
+        bool isDrafted = pawn.Drafted;
+        bool clearInteractionsWant = false;
+        if (pawn.interactions != null)
+        {
+            if (!pawn.RaceProps.Humanlike ||
+                pawn.Faction == null ||
+                pawn.Downed ||
+                !pawn.Awake() ||
+                (ms.duty != null && ms.duty.SocialModeMax == RandomSocialMode.Off))
+            {
+                clearInteractionsWant = true;
+            }
+            else if (isDrafted)
+            {
+                clearInteractionsWant = true;
+                if (is60 && ticksGame > FieldAccess.InteractionsLastTime(pawn.interactions) + 320)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                bool wantsRand = FieldAccess.InteractionsWantsRandom(pawn.interactions);
+                if (!wantsRand)
+                {
+                    if (is60 && ticksGame > FieldAccess.InteractionsLastTime(pawn.interactions) + 320)
+                    {
+                        return false;
+                    }
+                }
+                else if (pawn.IsHashIntervalTick(91, delta))
+                {
+                    return false;
+                }
+            }
+        }
+
+        // 3. Health preflight (runs ONLY after cheap O(1) checks above passed!)
+        Pawn_HealthTracker health = pawn.health;
+        List<Hediff> hediffs = null;
+        bool doHealthAge = false;
+        bool doHealthCounter = false;
+        if (health != null)
+        {
+            hediffs = health.hediffSet.hediffs;
+            int hCount = hediffs.Count;
+            if ((hCount > 0 && pawn.IsHashIntervalTick(600, delta)) ||
+                pawn.Crawling ||
+                health.immunity.ImmunityListForReading.Count > 0)
+            {
+                return false;
+            }
+            if (hCount > 0)
+            {
+                if (health.GetType() != typeof(Pawn_HealthTracker)) return false;
+                if ((health.CanBleed && health.hediffSet.BleedRateTotal >= 0.1f) ||
+                    (ModsConfig.AnomalyActive && pawn.IsHashIntervalTick(15, delta) && health.hediffSet.HasRegeneration))
+                {
+                    return false;
+                }
+                int slotIdx = SlotOf(pawn.thingIDNumber);
+                int ver = FastStatCache.GetThingVersion(pawn);
+                if (!TryReadCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, hCount, ticksGame, out bool needsPerTick, out _, out bool needsInterval, out bool cachedIntCounter) ||
+                    needsPerTick || needsInterval)
+                {
+                    return false;
+                }
+                if (cachedIntCounter && !AreIntervalCountersSafeForDelta(hediffs, delta))
+                {
+                    return false;
+                }
+                doHealthAge = true;
+                doHealthCounter = cachedIntCounter;
+            }
+            if (is60 && !CanSkipHealth60TickOnWorker(pawn, health, hediffs, map))
+            {
+                return false;
+            }
+        }
+
+        // 5. Caller, Skills, Drafter, Relations, Psychic, Guest, Ideo, Genes, Royalty, Style, Surroundings, Learning, Env, Anomaly, Age, Records, Guilt
+        Pawn_CallTracker caller = pawn.caller;
+        if (caller != null && FieldAccess.CallTrackerTicksToNext(caller) <= delta) return false;
+
+        bool doSkills = pawn.skills != null && pawn.IsHashIntervalTick(200, delta);
+        if (doSkills && pawn.skills.GetType() != typeof(Pawn_SkillTracker)) return false;
+
+        AutoUndrafter touchUndrafter = null;
+        if (pawn.drafter != null && isDrafted)
+        {
+            if (pawn.Faction != Faction.OfPlayer) return false;
+            if (!GenTicks.IsTickIntervalDelta(100, delta))
+            {
+                AutoUndrafter au = FieldAccess.DraftAutoUndrafter(pawn.drafter);
+                if (au == null) return false;
+                if (curJob.def != JobDefOf.Wait_Combat || mapData.HasActiveThreatToPlayer)
+                {
+                    touchUndrafter = au;
+                }
+                else if (!pawn.IsColonyMech && ticksGame - FieldAccess.AutoUndrafterLastNonWaitingTick(au) >= 10000)
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (pawn.relations != null &&
+            ((!pawn.RaceProps.Animal && pawn.IsHashIntervalTick(1017, delta)) ||
+             (pawn.IsAnimal && pawn.IsHashIntervalTick(2500, delta))))
+        {
+            return false;
+        }
+        if (ModsConfig.RoyaltyActive && pawn.psychicEntropy != null &&
+            (FieldAccess.PsychicCurrentEntropy(pawn.psychicEntropy) > float.Epsilon || is150))
+        {
+            return false;
+        }
+        if (pawn.guest != null && pawn.RaceProps.Humanlike && pawn.IsHashIntervalTick(2500, delta)) return false;
+
+        Pawn_IdeoTracker ideo = pawn.ideo;
+        if (ideo != null)
+        {
+            Ideo curIdeo = ideo.Ideo;
+            if (curIdeo != null)
+            {
+                if (curIdeo.currentCacheId != FieldAccess.IdeoLastCacheId(ideo) || pawn.DevelopmentalStage.Baby()) return false;
+                if (FieldAccess.IdeoCertaintyInt(ideo) < 1f && !Find.IdeoManager.classicMode && ModsConfig.BiotechActive && FieldAccess.IdeoAgeCertaintyCurve(null) == null)
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (pawn.genes != null && ModLister.BiotechInstalled)
+        {
+            List<Gene> xeno = FieldAccess.GeneTrackerXenogenes(pawn.genes);
+            List<Gene> endo = FieldAccess.GeneTrackerEndogenes(pawn.genes);
+            if (xeno.Count > 0 || endo.Count > 0)
+            {
+                GetUpdatedGeneFlags(pawn, ticksGame, xeno, endo, out _, out bool hasIntervalGene);
+                if (hasIntervalGene) return false;
+            }
+        }
+
+        if (pawn.royalty != null && ModsConfig.RoyaltyActive)
+        {
+            Pawn_RoyaltyTracker rt = pawn.royalty;
+            if (FieldAccess.RoyaltyTitles(rt).Count > 0 ||
+                FieldAccess.RoyaltyHeirs(rt).Count > 0 ||
+                FieldAccess.RoyaltyPermits(rt).Count > 0 ||
+                pawn.IsHashIntervalTick(37500, delta))
+            {
+                return false;
+            }
+        }
+        if (pawn.style != null && ModsConfig.IdeologyActive && !FieldAccess.StyleLookChangeDesired(pawn.style) && pawn.IsHashIntervalTick(2500, delta)) return false;
+        if (pawn.styleObserver != null && ModsConfig.IdeologyActive && pawn.Ideo != null && pawn.IsHashIntervalTick(900, delta)) return false;
+        if (pawn.surroundings != null && ModsConfig.IdeologyActive && pawn.Ideo != null)
+        {
+            bool is2500 = pawn.IsHashIntervalTick(2500, delta);
+            if ((is60 || is2500) && pawn.Awake())
+            {
+                HashSet<ThoughtDef> ideoThoughts = pawn.Ideo.cachedPossibleSituationalThoughts;
+                if (is2500 && ideoThoughts.Contains(ThoughtDefOf.TreesDesired)) return false;
+                if (is60 && (pawn.surroundings.skullspikeSightings.Count > 0 || mapData.HasSkullspikes) &&
+                    (ideoThoughts.Contains(ThoughtDefOf.Skullspike_Desired) || ideoThoughts.Contains(ThoughtDefOf.Skullspike_Disapproved)))
+                {
+                    return false;
+                }
+            }
+        }
+        if (ModsConfig.BiotechActive)
+        {
+            if (pawn.learning != null && !pawn.DevelopmentalStage.Adult()) return false;
+            if (mapData.HasAnyPollution && is60) return false;
+        }
+        if (mapData.HasActiveGas && pawn.IsHashIntervalTick(50, delta)) return false;
+        if (pawn.IsHashIntervalTick(3451, delta)) return false;
+        if (ModsConfig.OdysseyActive && mapData.HasVacuum && is60) return false;
+        if (ModsConfig.AnomalyActive && (pawn.IsMutant || pawn.IsCreepJoiner)) return false;
+
+        // Age preflight (compute new bioTicks & progress before mutating anything!)
+        Pawn_AgeTracker age = pawn.ageTracker;
+        long newBioTicks = 0L;
+        float newAgeProg = 0f;
+        bool doAgeUpdate = false;
+        if (age != null)
+        {
+            if (age.GetType() != typeof(Pawn_AgeTracker) ||
+                FieldAccess.AgeLifeStageChange(age) ||
+                age.lockedLifeStageIndex >= 0 ||
+                ticksGame >= FieldAccess.AgeNextGrowthCheckTick(age) ||
+                pawn.IsHashIntervalTick(60000, delta) ||
+                (FieldAccess.AgeInitReversalDemand(age) && pawn.IsHashIntervalTick(2500, delta)) ||
+                (pawn.IsFreeColonist && !pawn.DevelopmentalStage.Adult() && pawn.IsHashIntervalTick(1000, delta)))
+            {
+                return false;
+            }
+            long bioTicks = FieldAccess.AgeBioTicksInt(age);
+            int oldYears = (int)(bioTicks / 3600000L);
+            float bioPerTick = 1f;
+            if (pawn.RaceProps.Humanlike && !(ModsConfig.BiotechActive && pawn.ParentHolder is Building_GrowthVat))
+            {
+                float yearsFloat = bioTicks / 3600000f;
+                Difficulty diff = Find.Storyteller.difficulty;
+                if (yearsFloat <= 11f) bioPerTick *= diff.childAgingRate;
+                else if (yearsFloat >= 20f) bioPerTick *= diff.adultAgingRate;
+                else bioPerTick *= Mathf.Lerp(diff.childAgingRate, diff.adultAgingRate, Mathf.InverseLerp(11f, 20f, yearsFloat));
+                if (pawn.genes != null) bioPerTick *= pawn.genes.BiologicalAgeTickFactor;
+            }
+            float prog = FieldAccess.AgeProgressToNextBioTick(age) + bioPerTick * delta;
+            int addBio = Mathf.FloorToInt(prog);
+            if (addBio > 0)
+            {
+                if ((int)((bioTicks + addBio) / 3600000L) > oldYears)
+                {
+                    return false; // Birthday tick -> run full AgeTickInterval on Main Thread
+                }
+                prog -= addBio;
+                bioTicks += addBio;
+            }
+            newBioTicks = bioTicks;
+            newAgeProg = prog;
+            doAgeUpdate = true;
+        }
+
+        bool doRecords = pawn.records != null && pawn.IsHashIntervalTick(80, delta);
+        if (doRecords &&
+            (pawn.records.GetType() != typeof(Pawn_RecordsTracker) ||
+             mapData.HasAnyExtraFactionQuestParts ||
+             pawn.GetPosture().InBed() ||
+             !EnsureTimeRecordDefsWorkerSafe()))
+        {
+            return false;
+        }
+
+        Pawn_GuiltTracker guilt = pawn.guilt;
+        if (guilt != null && (FieldAccess.GuiltTicksLeft(guilt) > 0 || guilt.awaitingExecution)) return false;
+
+        // --- All preflight checks passed! Commit pure pawn-local mutations atomically ---
+        if (fastToilIntervalKind == 2)
+        {
+            driver.collideWithPawns = false;
+        }
+        if (clearRecentJobs)
+        {
+            recentJobs.Clear();
+            FieldAccess.JobsGivenRecentTicksTextual(jobs).Clear();
+        }
+        FieldAccess.JobTrackerLastTickFinalized(jobs) = ticksGame;
+
+        if (doHealthAge)
+        {
+            if (doHealthCounter)
+            {
+                TickIntervalCountersInline(hediffs, delta);
+            }
+            else
+            {
+                for (int i = 0; i < hediffs.Count; i++)
+                {
+                    hediffs[i].ageTicks += delta;
+                }
+            }
+        }
+
+        if (!pawn.GetPosture().Laying())
+        {
+            ms.applyBedThoughtsTick = 0;
+        }
+        if (clearCloseHostiles)
+        {
+            ms.anyCloseHostilesRecently = false;
+        }
+        if (ms.droppedWeapon != null && !ms.droppedWeapon.Spawned)
+        {
+            ms.droppedWeapon = null;
+        }
+        int dayTick = mapData.CachedDayTick;
+        if (dayTick < ms.lastDayInteractionTick)
+        {
+            ms.interactionsToday = 0;
+        }
+        ms.lastDayInteractionTick = dayTick;
+        if (pawn.equipment?.Primary != null || (pawn.IsFighting() && curJob.def != JobDefOf.Wait_Combat))
+        {
+            ms.lastCombatantTick = ticksGame;
+        }
+
+        if (clearInteractionsWant)
+        {
+            FieldAccess.InteractionsWantsRandom(pawn.interactions) = false;
+        }
+        if (caller != null)
+        {
+            FieldAccess.CallTrackerTicksToNext(caller) -= delta;
+        }
+        if (doSkills)
+        {
+            SkillsTickIntervalInline(pawn.skills, pawn, ticksGame, mapData);
+        }
+        if (touchUndrafter != null)
+        {
+            FieldAccess.AutoUndrafterLastNonWaitingTick(touchUndrafter) = ticksGame;
+        }
+        if (ModsConfig.RoyaltyActive && pawn.psychicEntropy != null)
+        {
+            FieldAccess.PsychicTicksSinceMote(pawn.psychicEntropy) = 0;
+        }
+        if (ideo != null)
+        {
+            IdeoTrackerTickIntervalInline(ideo, pawn, delta);
+        }
+        if (doAgeUpdate)
+        {
+            FieldAccess.AgeProgressToNextBioTick(age) = newAgeProg;
+            FieldAccess.AgeBioTicksInt(age) = newBioTicks;
+        }
+        if (doRecords)
+        {
+            RecordsTickIntervalWorkerSafe(pawn.records, pawn, map, curJob);
+        }
+
+        FieldAccess.ThingTickDelta(pawn) = 0;
+        return true;
     }
 
     internal static void ExecuteFusedPawnTickInterval(Pawn pawn, int delta, int ticksGame)
@@ -1055,9 +1845,16 @@ public static class FastPawnTickPatches
             }
         }
 
-        if (!pawn.Dead && pawn.needs != null && (_extNeedsInterval || pawn.IsHashIntervalTick(150, delta)))
+        if (!pawn.Dead && pawn.needs != null)
         {
-            pawn.needs.NeedsTrackerTickInterval(delta);
+            if (_extNeedsInterval)
+            {
+                pawn.needs.NeedsTrackerTickInterval(delta);
+            }
+            else if (pawn.IsHashIntervalTick(150, delta))
+            {
+                NeedsTrackerTickIntervalInline(pawn.needs, pawn, delta, ticksGame);
+            }
         }
 
         if (!suspended)
@@ -1074,6 +1871,24 @@ public static class FastPawnTickPatches
                 {
                     pawn.interactions.InteractionsTrackerTickInterval(delta);
                 }
+                else if (!pawn.RaceProps.Humanlike ||
+                         pawn.Faction == null ||
+                         pawn.Downed ||
+                         !pawn.Awake() ||
+                         pawn.InAggroMentalState ||
+                         (pawn.mindState?.duty != null && pawn.mindState.duty.SocialModeMax == RandomSocialMode.Off))
+                {
+                    FieldAccess.InteractionsWantsRandom(pawn.interactions) = false;
+                }
+                else if (pawn.Drafted)
+                {
+                    // Drafted caps CurrentSocialMode at Quiet -> always clears wantsRandomInteract, only ticks on 60-tick interval after cooldown
+                    FieldAccess.InteractionsWantsRandom(pawn.interactions) = false;
+                    if (ticksGame > FieldAccess.InteractionsLastTime(pawn.interactions) + 320 && pawn.IsHashIntervalTick(60, delta))
+                    {
+                        pawn.interactions.InteractionsTrackerTickInterval(delta);
+                    }
+                }
                 else
                 {
                     bool wantsRand = FieldAccess.InteractionsWantsRandom(pawn.interactions);
@@ -1084,7 +1899,7 @@ public static class FastPawnTickPatches
                             pawn.interactions.InteractionsTrackerTickInterval(delta);
                         }
                     }
-                    else if (pawn.IsHashIntervalTick(91, delta) || pawn.Drafted || pawn.InMentalState || !pawn.Awake())
+                    else if (pawn.IsHashIntervalTick(91, delta) || pawn.InMentalState)
                     {
                         pawn.interactions.InteractionsTrackerTickInterval(delta);
                     }
@@ -1114,12 +1929,34 @@ public static class FastPawnTickPatches
 
             if (pawn.skills != null && (_extSkillsInterval || pawn.IsHashIntervalTick(200, delta)))
             {
-                pawn.skills.SkillsTickInterval(delta);
+                if (_extSkillsInterval)
+                {
+                    pawn.skills.SkillsTickInterval(delta);
+                }
+                else
+                {
+                    SkillsTickIntervalInline(pawn.skills, pawn, ticksGame, spawned ? MapSpatialCache.GetOrCreate(pawn.Map) : null);
+                }
             }
 
             if (pawn.drafter != null && (_extDraftInterval || pawn.Drafted))
             {
-                pawn.drafter.DraftControllerTickInterval(delta);
+                if (_extDraftInterval || pawn.Faction != Faction.OfPlayer || !spawned)
+                {
+                    pawn.drafter.DraftControllerTickInterval(delta);
+                }
+                else
+                {
+                    MapSpatialCache.MapData dmData = MapSpatialCache.GetOrCreate(pawn.Map);
+                    if (dmData != null && dmData.PreparedTick == ticksGame)
+                    {
+                        AutoUndraftTickIntervalInline(pawn.drafter, pawn, delta, ticksGame, dmData);
+                    }
+                    else
+                    {
+                        pawn.drafter.DraftControllerTickInterval(delta);
+                    }
+                }
             }
             if (pawn.relations != null && !pawn.Dead &&
                 (_extRelationsInterval ||
@@ -1147,13 +1984,13 @@ public static class FastPawnTickPatches
             }
             if (pawn.ideo != null)
             {
-                Ideo curIdeo = pawn.Ideo;
-                if (_extIdeoInterval ||
-                    FieldAccess.IdeoCertaintyInt(pawn.ideo) < 1f ||
-                    pawn.DevelopmentalStage.Baby() ||
-                    (curIdeo != null && curIdeo.currentCacheId != FieldAccess.IdeoLastCacheId(pawn.ideo)))
+                if (_extIdeoInterval)
                 {
                     pawn.ideo.IdeoTrackerTickInterval(delta);
+                }
+                else
+                {
+                    IdeoTrackerTickIntervalInline(pawn.ideo, pawn, delta);
                 }
             }
             if (pawn.genes != null)
@@ -1183,9 +2020,34 @@ public static class FastPawnTickPatches
             {
                 pawn.style.StyleTrackerTickInterval(delta);
             }
-            if (pawn.styleObserver != null && ModsConfig.IdeologyActive && (_extStyleObserverInterval || (pawn.Ideo != null && spawned && pawn.IsHashIntervalTick(900, delta))))
+
+            Map curMap = pawn.Spawned ? pawn.Map : null;
+            MapSpatialCache.MapData mapData = curMap != null ? MapSpatialCache.GetOrCreate(curMap) : null;
+            bool mapPrepared = mapData != null && mapData.PreparedTick == ticksGame;
+
+            if (pawn.styleObserver != null && ModsConfig.IdeologyActive)
             {
-                pawn.styleObserver.StyleObserverTickInterval(delta);
+                if (_extStyleObserverInterval)
+                {
+                    pawn.styleObserver.StyleObserverTickInterval(delta);
+                }
+                else if (pawn.Ideo != null && spawned && pawn.IsHashIntervalTick(900, delta))
+                {
+                    if (!ModCompatibility.MultiFloorSingleMapActive &&
+                        !MapSpatialCache.HasExternalStyleDominancePatch &&
+                        mapPrepared &&
+                        mapData.StyleIndexBuilt &&
+                        !mapData.StyleIndexDirty &&
+                        mapData.StyledCellCount == 0 &&
+                        pawn.styleObserver.StyleDominanceThoughtIndex == -1)
+                    {
+                        // Zero styled cells on map and thought index is already -1 -> provable O(1) no-op
+                    }
+                    else
+                    {
+                        pawn.styleObserver.StyleObserverTickInterval(delta);
+                    }
+                }
             }
             if (pawn.surroundings != null && ModsConfig.IdeologyActive)
             {
@@ -1197,21 +2059,20 @@ public static class FastPawnTickPatches
                 {
                     bool is60 = pawn.IsHashIntervalTick(60, delta);
                     bool is2500 = pawn.IsHashIntervalTick(2500, delta);
-                    if (is60 || is2500)
+                    if ((is60 || is2500) && pawn.Awake())
                     {
                         HashSet<ThoughtDef> ideoThoughts = pawn.Ideo.cachedPossibleSituationalThoughts;
-                        if ((is60 && spawned && (ideoThoughts.Contains(ThoughtDefOf.Skullspike_Desired) || ideoThoughts.Contains(ThoughtDefOf.Skullspike_Disapproved))) ||
-                            (is2500 && ideoThoughts.Contains(ThoughtDefOf.TreesDesired)))
+                        bool needTrees = is2500 && ideoThoughts.Contains(ThoughtDefOf.TreesDesired);
+                        bool needSkull = is60 && spawned &&
+                                         (pawn.surroundings.skullspikeSightings.Count > 0 || !mapPrepared || mapData.HasSkullspikes) &&
+                                         (ideoThoughts.Contains(ThoughtDefOf.Skullspike_Desired) || ideoThoughts.Contains(ThoughtDefOf.Skullspike_Disapproved));
+                        if (needTrees || needSkull)
                         {
                             pawn.surroundings.SurroundingsTrackerTickInterval(delta);
                         }
                     }
                 }
             }
-
-            Map curMap = pawn.Spawned ? pawn.Map : null;
-            MapSpatialCache.MapData mapData = curMap != null ? MapSpatialCache.GetOrCreate(curMap) : null;
-            bool mapPrepared = mapData != null && mapData.PreparedTick == ticksGame;
 
             if (ModsConfig.BiotechActive)
             {
@@ -1260,7 +2121,7 @@ public static class FastPawnTickPatches
                 }
                 else if (pawn.IsHashIntervalTick(80, delta))
                 {
-                    RecordsTickIntervalInline(pawn.records, pawn);
+                    RecordsTickIntervalInline(pawn.records, pawn, mapPrepared ? mapData : null);
                 }
             }
         }
@@ -1269,6 +2130,284 @@ public static class FastPawnTickPatches
         {
             guilt.GuiltTrackerTickInterval(delta);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void IdeoTrackerTickIntervalInline(Pawn_IdeoTracker tracker, Pawn pawn, int delta)
+    {
+        Ideo curIdeo = tracker.Ideo;
+        if (curIdeo == null)
+        {
+            if (pawn.DevelopmentalStage.Baby())
+            {
+                FieldAccess.IdeoCertaintyInt(tracker) = 0f;
+            }
+            return;
+        }
+        if (curIdeo.currentCacheId != FieldAccess.IdeoLastCacheId(tracker) || pawn.DevelopmentalStage.Baby())
+        {
+            tracker.IdeoTrackerTickInterval(delta);
+            return;
+        }
+        ref float cert = ref FieldAccess.IdeoCertaintyInt(tracker);
+        if (cert < 1f && !pawn.Destroyed && !pawn.InMentalState && !Find.IdeoManager.classicMode)
+        {
+            bool deathresting = ModsConfig.BiotechActive && pawn.health.hediffSet.hediffs.Count > 0 && pawn.Deathresting;
+            if (!deathresting)
+            {
+                Need_Mood mood = pawn.needs?.mood;
+                if (mood != null)
+                {
+                    float perDay = ConversionTuning.CertaintyPerDayByMoodCurve.Evaluate(mood.CurLevelPercentage);
+                    float offset = perDay / 60000f;
+                    float factor = 1f;
+                    if (ModsConfig.BiotechActive)
+                    {
+                        SimpleCurve curve = FieldAccess.IdeoAgeCertaintyCurve(null);
+                        if (curve == null)
+                        {
+                            tracker.IdeoTrackerTickInterval(delta);
+                            return;
+                        }
+                        int lastIdx = curve.PointsCount - 1;
+                        float ageYears = pawn.ageTracker.AgeBiologicalYearsFloat;
+                        factor = (ageYears >= curve[lastIdx].x) ? curve[lastIdx].y : curve.Evaluate(ageYears);
+                    }
+                    float adjusted = (offset > 0f) ? (offset / factor) : (offset * factor);
+                    cert = Mathf.Clamp01(cert + adjusted * (float)delta);
+                }
+            }
+        }
+    }
+
+    private static void NeedsTrackerTickIntervalInline(Pawn_NeedsTracker tracker, Pawn pawn, int delta, int ticksGame)
+    {
+        List<Need> needs = tracker.AllNeeds;
+        int count = needs.Count;
+        if (count == 0) return;
+
+        bool spawned = pawn.Spawned;
+        Map map = spawned ? pawn.Map : null;
+        Room cachedRoom = null;
+        bool hasCachedRoom = false;
+        if (map != null && !ModCompatibility.MultiFloorSingleMapActive)
+        {
+            map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+            cachedRoom = map.regionGrid.GetValidRegionAt_NoRebuild(pawn.Position)?.Room;
+            hasCachedRoom = true;
+        }
+
+        bool canFastFrozen = !_extNeedIsFrozen;
+        for (int i = 0; i < count; i++)
+        {
+            Need need = needs[i];
+            Type nt = need.GetType();
+            if (canFastFrozen && nt == typeof(Need_Food) && !_extNeedFoodInterval)
+            {
+                NeedFoodIntervalInline((Need_Food)need, pawn, ticksGame);
+            }
+            else if (canFastFrozen && nt == typeof(Need_Rest) && !_extNeedRestInterval)
+            {
+                NeedRestIntervalInline((Need_Rest)need, pawn, ticksGame);
+            }
+            else if (canFastFrozen && nt == typeof(Need_Outdoors) && !_extNeedOutdoorsInterval && hasCachedRoom)
+            {
+                NeedOutdoorsIntervalInline((Need_Outdoors)need, tracker, pawn, map, cachedRoom);
+            }
+            else if (canFastFrozen && nt == typeof(Need_Mood) && !_extNeedMoodInterval && !_extRecentMemoryInterval && hasCachedRoom)
+            {
+                NeedMoodIntervalInline((Need_Mood)need, pawn, map, cachedRoom, ticksGame);
+            }
+            else
+            {
+                need.NeedInterval();
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void NeedFoodIntervalInline(Need_Food food, Pawn pawn, int ticksGame)
+    {
+        bool frozen = FieldAccess.CallNeedIsFrozen(food);
+        float maxLevel = food.MaxLevel;
+        ref float cur = ref FieldAccess.NeedCurLevelInt(food);
+        float pct = maxLevel > 0f ? (cur / maxLevel) : 0f;
+
+        if (!frozen)
+        {
+            float wantEat = pawn.RaceProps.FoodLevelPercentageWantEat;
+            HungerCategory cat = (pct <= 0f) ? HungerCategory.Starving
+                : (pct < wantEat * 0.4f) ? HungerCategory.UrgentlyHungry
+                : (pct < wantEat * 0.8f) ? HungerCategory.Hungry
+                : HungerCategory.Fed;
+
+            float fallPerTick;
+            List<Hediff> hediffs = pawn.health.hediffSet.hediffs;
+            if (hediffs.Count == 0 &&
+                (!ModsConfig.BiotechActive || pawn.genes == null || pawn.genes.GenesListForReading.Count == 0) &&
+                (!ModsConfig.AnomalyActive || !pawn.IsOnHoldingPlatform) &&
+                !pawn.InBed())
+            {
+                fallPerTick = Need_Food.BaseHungerRate(pawn.ageTracker.CurLifeStage, pawn.def) *
+                              cat.HungerMultiplier() *
+                              (pawn.story?.traits?.HungerRateFactor ?? 1f);
+            }
+            else
+            {
+                fallPerTick = food.FoodFallPerTickAssumingCategory(cat);
+            }
+
+            cur = Mathf.Clamp(cur - fallPerTick * 150f, 0f, maxLevel);
+            pct = maxLevel > 0f ? (cur / maxLevel) : 0f;
+        }
+
+        bool starving = pct <= 0f;
+        if (!starving)
+        {
+            food.lastNonStarvingTick = ticksGame;
+        }
+        if (!frozen || (ModsConfig.BiotechActive && pawn.health.hediffSet.hediffs.Count > 0 && pawn.Deathresting))
+        {
+            if (starving)
+            {
+                float sev = 0.0011325f * Mathf.Lerp(0.8f, 1.2f, Rand.ValueSeeded(pawn.thingIDNumber ^ 0x26EF7A));
+                HealthUtility.AdjustSeverity(pawn, HediffDefOf.Malnutrition, sev);
+            }
+            else if (pawn.health.hediffSet.hediffs.Count > 0)
+            {
+                float sev = 0.0011325f * Mathf.Lerp(0.8f, 1.2f, Rand.ValueSeeded(pawn.thingIDNumber ^ 0x26EF7A));
+                HealthUtility.AdjustSeverity(pawn, HediffDefOf.Malnutrition, 0f - sev);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void NeedRestIntervalInline(Need_Rest rest, Pawn pawn, int ticksGame)
+    {
+        if (FieldAccess.NeedRestTicksAtZero(rest) > 850 ||
+            FieldAccess.NeedCurLevelInt(rest) < 0.02f ||
+            pawn.ageTracker.CurLifeStage?.involuntarySleepMTBDaysFromRest != null)
+        {
+            rest.NeedInterval();
+            return;
+        }
+
+        if (!FieldAccess.CallNeedIsFrozen(rest))
+        {
+            ref float cur = ref FieldAccess.NeedCurLevelInt(rest);
+            int lastRest = FieldAccess.NeedRestLastRestTick(rest);
+            int sinceRest = ticksGame - lastRest;
+            bool resting = sinceRest <= 1 || (sinceRest <= 15 && ticksGame <= lastRest + pawn.UpdateRateTicks);
+            if (resting)
+            {
+                float eff = FieldAccess.NeedRestLastRestEff(rest) * pawn.GetStatValue(StatDefOf.RestRateMultiplier);
+                if (eff > 0f)
+                {
+                    cur = Mathf.Clamp(cur + 0.005714286f * eff, 0f, 1f);
+                }
+            }
+            else
+            {
+                float fallMult = cur < 0.01f ? 0.6f : (cur < 0.14f ? 0.3f : (cur < 0.28f ? 0.7f : 1f));
+                float hediffFactor = pawn.health.hediffSet.hediffs.Count == 0 ? 1f : pawn.health.hediffSet.RestFallFactor;
+                float fall = 1.5833333E-05f * hediffFactor * fallMult * 150f * pawn.GetStatValue(StatDefOf.RestFallRateFactor);
+                cur = Mathf.Clamp(cur - fall, 0f, 1f);
+            }
+        }
+
+        if (FieldAccess.NeedCurLevelInt(rest) < 0.0001f)
+        {
+            FieldAccess.NeedRestTicksAtZero(rest) += 150;
+        }
+        else
+        {
+            FieldAccess.NeedRestTicksAtZero(rest) = 0;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void NeedOutdoorsIntervalInline(Need_Outdoors outdoors, Pawn_NeedsTracker tracker, Pawn pawn, Map map, Room cachedRoom)
+    {
+        if (pawn.Dead || tracker.indoors != null)
+        {
+            FieldAccess.NeedCurLevelInt(outdoors) = 1f;
+            return;
+        }
+        if (FieldAccess.CallNeedIsFrozen(outdoors)) return;
+
+        float minFloor = 0.2f;
+        float delta;
+        bool usesOutdoor = cachedRoom == null || cachedRoom.UsesOutdoorTemperature;
+        RoofDef roofDef = map.roofGrid.RoofAt(pawn.Position);
+        if (usesOutdoor)
+        {
+            delta = (roofDef == null) ? 8f : ((!roofDef.isThickRoof) ? 1f : (-0.4f));
+        }
+        else if (roofDef == null)
+        {
+            delta = 5f;
+        }
+        else if (!roofDef.isThickRoof)
+        {
+            delta = -0.32f;
+        }
+        else
+        {
+            delta = -0.45f;
+            minFloor = 0f;
+        }
+
+        if (delta < 0f && pawn.InBed())
+        {
+            delta *= 0.2f;
+        }
+        delta *= 0.0025f;
+
+        ref float cur = ref FieldAccess.NeedCurLevelInt(outdoors);
+        float prev = cur;
+        if (delta < 0f)
+        {
+            cur = Mathf.Clamp(Mathf.Min(prev, Mathf.Max(prev + delta, minFloor)), 0f, 1f);
+        }
+        else
+        {
+            cur = Mathf.Clamp(Mathf.Min(prev + delta, 1f), 0f, 1f);
+        }
+        FieldAccess.NeedOutdoorsLastDelta(outdoors) = cur - prev;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void NeedMoodIntervalInline(Need_Mood mood, Pawn pawn, Map map, Room cachedRoom, int ticksGame)
+    {
+        if (!FieldAccess.CallNeedIsFrozen(mood))
+        {
+            float instant = mood.CurInstantLevel;
+            ref float cur = ref FieldAccess.NeedCurLevelInt(mood);
+            if (instant > cur)
+            {
+                cur = Mathf.Clamp(Mathf.Min(cur + mood.def.seekerRisePerHour * 0.06f, instant), 0f, 1f);
+            }
+            if (instant < cur)
+            {
+                cur = Mathf.Clamp(Mathf.Max(cur - mood.def.seekerFallPerHour * 0.06f, instant), 0f, 1f);
+            }
+        }
+
+        PawnRecentMemory rm = mood.recentMemory;
+        if (pawn.Spawned)
+        {
+            if (map.glowGrid.PsychGlowAt(pawn.Position) != PsychGlow.Dark)
+            {
+                FieldAccess.RecentMemLastLightTick(rm) = ticksGame;
+            }
+            if (cachedRoom != null && cachedRoom.PsychologicallyOutdoors)
+            {
+                FieldAccess.RecentMemLastOutdoorTick(rm) = ticksGame;
+            }
+        }
+
+        mood.thoughts.ThoughtInterval();
+        mood.observer.ObserverInterval();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1337,7 +2476,8 @@ public static class FastPawnTickPatches
         int ticksGame,
         out bool needsPerTick,
         out bool hasPureCounter,
-        out bool needsInterval)
+        out bool needsInterval,
+        out bool hasIntervalCounter)
     {
         ref CleanHealthSlot slot = ref HealthCleanCache[slotIdx];
         uint seq1 = Volatile.Read(ref slot.Seq);
@@ -1350,6 +2490,7 @@ public static class FastPawnTickPatches
             bool npt = slot.NeedsPerTick;
             bool hpc = slot.HasPureCounterHediffs;
             bool nih = slot.NeedsIntervalHediff;
+            bool hic = slot.HasIntervalCounterHediff;
             Thread.MemoryBarrier();
             if (Volatile.Read(ref slot.Seq) == seq1 &&
                 pid == pawnId &&
@@ -1360,12 +2501,14 @@ public static class FastPawnTickPatches
                 needsPerTick = npt;
                 hasPureCounter = hpc;
                 needsInterval = nih;
+                hasIntervalCounter = hic;
                 return true;
             }
         }
         needsPerTick = false;
         hasPureCounter = false;
         needsInterval = false;
+        hasIntervalCounter = false;
         return false;
     }
 
@@ -1378,7 +2521,8 @@ public static class FastPawnTickPatches
         int validUntilTick,
         bool needsPerTick,
         bool hasPureCounter,
-        bool needsInterval)
+        bool needsInterval,
+        bool hasIntervalCounter)
     {
         ref CleanHealthSlot slot = ref HealthCleanCache[slotIdx];
         uint cur = Volatile.Read(ref slot.Seq);
@@ -1390,8 +2534,136 @@ public static class FastPawnTickPatches
             slot.NeedsPerTick = needsPerTick;
             slot.HasPureCounterHediffs = hasPureCounter;
             slot.NeedsIntervalHediff = needsInterval;
+            slot.HasIntervalCounterHediff = hasIntervalCounter;
             slot.ValidUntilTick = validUntilTick;
             Volatile.Write(ref slot.Seq, cur + 2u);
+        }
+    }
+
+    private static RaceHediffGiverEntry[] GetRaceHediffGivers(ThingDef raceDef)
+    {
+        return RaceHediffGiverCache.GetOrAdd(raceDef, static def =>
+        {
+            List<HediffGiverSetDef> sets = def.race?.hediffGiverSets;
+            if (sets == null || sets.Count == 0) return Array.Empty<RaceHediffGiverEntry>();
+
+            List<RaceHediffGiverEntry> list = new(8);
+            for (int s = 0; s < sets.Count; s++)
+            {
+                List<HediffGiver> givers = sets[s].hediffGivers;
+                if (givers == null) continue;
+                for (int g = 0; g < givers.Count; g++)
+                {
+                    HediffGiver giver = givers[g];
+                    if (giver == null) continue;
+                    Type gt = giver.GetType();
+                    if (!_extHediffGiverBase)
+                    {
+                        if (gt == typeof(HediffGiver_Hypothermia) && !_extHediffGiverHypo)
+                        {
+                            list.Add(new RaceHediffGiverEntry { Giver = giver, Kind = 1 });
+                            continue;
+                        }
+                        if (gt == typeof(HediffGiver_Heat) && !_extHediffGiverHeat)
+                        {
+                            list.Add(new RaceHediffGiverEntry { Giver = giver, Kind = 2 });
+                            continue;
+                        }
+                        if (gt == typeof(HediffGiver_Bleeding) && !_extHediffGiverBleed)
+                        {
+                            list.Add(new RaceHediffGiverEntry { Giver = giver, Kind = 3 });
+                            continue;
+                        }
+                        MethodInfo mi = gt.GetMethod(nameof(HediffGiver.OnIntervalPassed), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        if (mi != null && mi.DeclaringType == typeof(HediffGiver))
+                        {
+                            // Pure empty base OnIntervalPassed (e.g. HediffGiver_Birthday, HediffGiver_BrainInjury, HediffGiver_Event)
+                            continue;
+                        }
+                    }
+                    list.Add(new RaceHediffGiverEntry { Giver = giver, Kind = 4 });
+                }
+            }
+            return list.Count == 0 ? Array.Empty<RaceHediffGiverEntry>() : list.ToArray();
+        });
+    }
+
+    private static void TriggerTraitRandomDisease(Pawn pawn)
+    {
+        BiomeDef biome = pawn.Tile.Valid ? Find.WorldGrid[pawn.Tile].PrimaryBiome : DefDatabase<BiomeDef>.GetRandom();
+        List<IncidentDef> allIncidents = DefDatabase<IncidentDef>.AllDefsListForReading;
+        IncidentDef chosen = null;
+        float totalWeight = 0f;
+        for (int i = 0; i < allIncidents.Count; i++)
+        {
+            IncidentDef d = allIncidents[i];
+            if (d.category != IncidentCategoryDefOf.DiseaseHuman) continue;
+            float w = biome.CommonalityOfDisease(d);
+            if (w <= 0f) continue;
+            totalWeight += w;
+            if (Rand.Value * totalWeight < w)
+            {
+                chosen = d;
+            }
+        }
+        if (chosen == null) return;
+        string blockedInfo;
+        List<Pawn> list = ((IncidentWorker_Disease)chosen.Worker).ApplyToPawns(Gen.YieldSingle(pawn), out blockedInfo);
+        if (PawnUtility.ShouldSendNotificationAbout(pawn))
+        {
+            if (list.Contains(pawn))
+            {
+                Find.LetterStack.ReceiveLetter("LetterLabelTraitDisease".Translate(chosen.diseaseIncident.label), "LetterTraitDisease".Translate(pawn.LabelCap, chosen.diseaseIncident.label, pawn.Named("PAWN")).AdjustedFor(pawn), LetterDefOf.NegativeEvent, pawn);
+            }
+            else if (!blockedInfo.NullOrEmpty())
+            {
+                Messages.Message(blockedInfo, pawn, MessageTypeDefOf.NeutralEvent);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool AreIntervalCountersSafeForDelta(List<Hediff> hediffs, int delta)
+    {
+        int count = hediffs.Count;
+        for (int i = 0; i < count; i++)
+        {
+            if (hediffs[i] is HediffWithComps hwc && hwc.comps != null)
+            {
+                List<HediffComp> comps = hwc.comps;
+                for (int j = 0; j < comps.Count; j++)
+                {
+                    if (comps[j] is HediffComp_Infecter inf)
+                    {
+                        int t = FieldAccess.InfecterTicksUntil(inf);
+                        if (t > 0 && t <= delta) return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void TickIntervalCountersInline(List<Hediff> hediffs, int delta)
+    {
+        int count = hediffs.Count;
+        for (int i = 0; i < count; i++)
+        {
+            Hediff h = hediffs[i];
+            h.ageTicks += delta;
+            if (h is HediffWithComps hwc && hwc.comps != null)
+            {
+                List<HediffComp> comps = hwc.comps;
+                for (int j = 0; j < comps.Count; j++)
+                {
+                    if (comps[j] is HediffComp_Infecter inf)
+                    {
+                        ref int t = ref FieldAccess.InfecterTicksUntil(inf);
+                        if (t > 0) t -= delta;
+                    }
+                }
+            }
         }
     }
 
@@ -1400,46 +2672,149 @@ public static class FastPawnTickPatches
     {
         if (health == null || health.Dead) return;
 
-        // On non-60 intervals, if the pawn has no active interval hediffs, no immunity records, is not crawling/bleeding/regenerating,
-        // and is not on the 600-tick natural healing interval, only Hediff.ageTicks += delta is needed!
-        if (!pawn.IsHashIntervalTick(60, delta) &&
-            !pawn.IsHashIntervalTick(600, delta) &&
+        List<Hediff> hediffs = health.hediffSet.hediffs;
+        int count = hediffs.Count;
+        bool is60 = pawn.IsHashIntervalTick(60, delta);
+        bool is600 = count > 0 && pawn.IsHashIntervalTick(600, delta);
+
+        if (!is600 &&
             !pawn.Crawling &&
             health.GetType() == typeof(Pawn_HealthTracker) &&
             health.immunity.ImmunityListForReading.Count == 0 &&
             (!health.CanBleed || health.hediffSet.BleedRateTotal < 0.1f) &&
-            !(ModsConfig.AnomalyActive && pawn.IsHashIntervalTick(15, delta) && health.hediffSet.HasRegeneration))
+            !(ModsConfig.AnomalyActive && count > 0 && pawn.IsHashIntervalTick(15, delta) && health.hediffSet.HasRegeneration))
         {
-            List<Hediff> hediffs = health.hediffSet.hediffs;
-            int count = hediffs.Count;
-            if (count == 0) return;
-
-            int slotIdx = SlotOf(pawn.thingIDNumber);
-            int ver = FastStatCache.GetThingVersion(pawn);
-            bool cleanInterval;
-            if (TryReadCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, count, ticksGame, out bool needsPerTick, out _, out bool needsInterval))
+            bool cleanInterval = true;
+            bool hasIntervalCounter = false;
+            if (count > 0)
             {
-                cleanInterval = !needsPerTick && !needsInterval;
-            }
-            else
-            {
-                cleanInterval = true;
-                for (int i = 0; i < count; i++)
+                int slotIdx = SlotOf(pawn.thingIDNumber);
+                int ver = FastStatCache.GetThingVersion(pawn);
+                if (TryReadCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, count, ticksGame, out bool needsPerTick, out _, out bool needsInterval, out bool cachedIntCounter))
                 {
-                    Hediff h = hediffs[i];
-                    if (h.ShouldRemove || DoesHediffNeedNon60Interval(h))
+                    cleanInterval = !needsPerTick && !needsInterval;
+                    hasIntervalCounter = cachedIntCounter;
+                }
+                else
+                {
+                    for (int i = 0; i < count; i++)
                     {
-                        cleanInterval = false;
-                        break;
+                        Hediff h = hediffs[i];
+                        if (h.ShouldRemove)
+                        {
+                            cleanInterval = false;
+                            break;
+                        }
+                        byte cls = ClassifyHediffInterval(h);
+                        if (cls == 2)
+                        {
+                            cleanInterval = false;
+                            break;
+                        }
+                        if (cls == 1)
+                        {
+                            hasIntervalCounter = true;
+                        }
                     }
                 }
             }
 
-            if (cleanInterval)
+            if (cleanInterval && (!hasIntervalCounter || AreIntervalCountersSafeForDelta(hediffs, delta)))
             {
-                for (int i = 0; i < count; i++)
+                if (count > 0)
                 {
-                    hediffs[i].ageTicks += delta;
+                    if (hasIntervalCounter)
+                    {
+                        TickIntervalCountersInline(hediffs, delta);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            hediffs[i].ageTicks += delta;
+                        }
+                    }
+                }
+
+                if (!is60)
+                {
+                    return;
+                }
+
+                // Fast 60-tick hediffGiverSets + trait disease pass (single ambient temp & comfy temp range, skips no-op Birthday/Event/Hypo/Heat/Bleed!)
+                RaceHediffGiverEntry[] givers = GetRaceHediffGivers(pawn.def);
+                int gCount = givers.Length;
+                if (gCount > 0)
+                {
+                    bool tempInit = false;
+                    float ambientTemp = 21f;
+                    FloatRange comfy = default;
+                    HediffSet hSet = health.hediffSet;
+
+                    for (int i = 0; i < gCount; i++)
+                    {
+                        ref RaceHediffGiverEntry entry = ref givers[i];
+                        if (entry.Kind == 1) // Hypothermia
+                        {
+                            if (!tempInit)
+                            {
+                                ambientTemp = GetFastPawnAmbientTemp(pawn);
+                                comfy = pawn.ComfortableTemperatureRange();
+                                tempInit = true;
+                            }
+                            if (ambientTemp < comfy.min - 10f ||
+                                (hSet.hediffs.Count > 0 && hSet.HasHediff((pawn.RaceProps.FleshType == FleshTypeDefOf.Insectoid) ? ((HediffGiver_Hypothermia)entry.Giver).hediffInsectoid : entry.Giver.hediff)))
+                            {
+                                entry.Giver.OnIntervalPassed(pawn, null);
+                                if (pawn.Dead) return;
+                            }
+                        }
+                        else if (entry.Kind == 2) // Heat
+                        {
+                            if (!tempInit)
+                            {
+                                ambientTemp = GetFastPawnAmbientTemp(pawn);
+                                comfy = pawn.ComfortableTemperatureRange();
+                                tempInit = true;
+                            }
+                            if (ambientTemp > comfy.max + 10f ||
+                                ambientTemp > comfy.max + 150f ||
+                                (hSet.hediffs.Count > 0 && hSet.HasHediff(entry.Giver.hediff)))
+                            {
+                                entry.Giver.OnIntervalPassed(pawn, null);
+                                if (pawn.Dead) return;
+                            }
+                        }
+                        else if (entry.Kind == 3) // Bleeding
+                        {
+                            if (hSet.BleedRateTotal >= 0.1f ||
+                                (hSet.hediffs.Count > 0 && hSet.HasHediff(entry.Giver.hediff)))
+                            {
+                                entry.Giver.OnIntervalPassed(pawn, null);
+                                if (pawn.Dead) return;
+                            }
+                        }
+                        else
+                        {
+                            entry.Giver.OnIntervalPassed(pawn, null);
+                            if (pawn.Dead) return;
+                        }
+                    }
+                }
+
+                if (pawn.story != null && !pawn.IsWorldPawn())
+                {
+                    List<Trait> allTraits = pawn.story.traits.allTraits;
+                    for (int tIdx = 0; tIdx < allTraits.Count; tIdx++)
+                    {
+                        Trait tr = allTraits[tIdx];
+                        if (tr.Suppressed) continue;
+                        float mtb = tr.CurrentData.randomDiseaseMtbDays;
+                        if (mtb > 0f && Rand.MTBEventOccurs(mtb, 60000f, 60f))
+                        {
+                            TriggerTraitRandomDisease(pawn);
+                        }
+                    }
                 }
                 return;
             }
@@ -1448,30 +2823,140 @@ public static class FastPawnTickPatches
         health.HealthTickInterval(delta);
     }
 
-    private static RecordDef[] _cachedTimeRecordDefs;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float GetFastPawnAmbientTemp(Pawn pawn)
+    {
+        if (pawn.Spawned && !ModCompatibility.MultiFloorSingleMapActive)
+        {
+            Map map = pawn.Map;
+            if (map != null)
+            {
+                map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                Room r = map.regionGrid.GetValidRegionAt_NoRebuild(pawn.Position)?.Room;
+                if (r != null)
+                {
+                    return r.Temperature;
+                }
+            }
+        }
+        return pawn.AmbientTemperature;
+    }
+
+    private struct TimeRecordEntry
+    {
+        public RecordDef Def;
+        public byte Kind; // 1..13 verified vanilla RecordWorkers, 0 = custom/unknown
+    }
+
+    private static TimeRecordEntry[] _cachedTimeRecordEntries;
+    private static bool _allTimeRecordsWorkerSafe;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void RecordsTickIntervalInline(Pawn_RecordsTracker tracker, Pawn pawn)
+    internal static void EnsureTimeRecordDefsInitialized()
+    {
+        if (Volatile.Read(ref _cachedTimeRecordEntries) == null)
+        {
+            BuildTimeRecordEntries();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool EnsureTimeRecordDefsWorkerSafe()
+    {
+        return Volatile.Read(ref _cachedTimeRecordEntries) != null && _allTimeRecordsWorkerSafe;
+    }
+
+    private static void BuildTimeRecordEntries()
+    {
+        List<RecordDef> all = DefDatabase<RecordDef>.AllDefsListForReading;
+        List<TimeRecordEntry> tmp = new List<TimeRecordEntry>(16);
+        bool allSafe = true;
+        for (int i = 0; i < all.Count; i++)
+        {
+            RecordDef rd = all[i];
+            if (rd.type != RecordType.Time) continue;
+            Type wt = rd.Worker?.GetType();
+            byte kind = 0;
+            if (wt == typeof(RecordWorker_TimeAsColonistOrColonyAnimal)) kind = 1;
+            else if (wt == typeof(RecordWorker_TimeAsQuestLodger)) kind = 2;
+            else if (wt == typeof(RecordWorker_TimeAsChildInColony)) kind = 3;
+            else if (wt == typeof(RecordWorker_TimeAsPrisoner)) kind = 4;
+            else if (wt == typeof(RecordWorker_TimeDowned)) kind = 5;
+            else if (wt == typeof(RecordWorker_TimeDrafted)) kind = 6;
+            else if (wt == typeof(RecordWorker_TimeGettingJoy)) kind = 7;
+            else if (wt == typeof(RecordWorker_TimeHauling)) kind = 8;
+            else if (wt == typeof(RecordWorker_TimeInBed)) kind = 9;
+            else if (wt == typeof(RecordWorker_TimeInBedForMedicalReasons)) kind = 10;
+            else if (wt == typeof(RecordWorker_TimeInMentalState)) kind = 11;
+            else if (wt == typeof(RecordWorker_TimeOnFire)) kind = 12;
+            else if (wt == typeof(RecordWorker_TimeUnderRoof)) kind = 13;
+            else allSafe = false;
+            tmp.Add(new TimeRecordEntry { Def = rd, Kind = kind });
+        }
+        _allTimeRecordsWorkerSafe = allSafe;
+        Volatile.Write(ref _cachedTimeRecordEntries, tmp.ToArray());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void RecordsTickIntervalWorkerSafe(Pawn_RecordsTracker tracker, Pawn pawn, Map map, Job curJob)
+    {
+        TimeRecordEntry[] entries = _cachedTimeRecordEntries;
+        DefMap<RecordDef, float> recMap = FieldAccess.RecordsDefMap(tracker);
+        bool isPlayer = pawn.Faction == Faction.OfPlayer;
+        for (int i = 0; i < entries.Length; i++)
+        {
+            ref TimeRecordEntry e = ref entries[i];
+            bool match = e.Kind switch
+            {
+                1 => isPlayer && !pawn.IsSlave && !pawn.IsPrisoner, // HasAnyExtraFactionQuestParts == false guaranteed
+                2 => false, // HasAnyExtraFactionQuestParts == false guaranteed
+                3 => ModsConfig.BiotechActive && pawn.RaceProps.Humanlike && map.IsPlayerHome && pawn.DevelopmentalStage.Juvenile(),
+                4 => pawn.IsPrisoner,
+                5 => pawn.Downed,
+                6 => pawn.Drafted,
+                7 => curJob != null && curJob.def.joyKind != null,
+                8 => pawn.carryTracker.CarriedThing != null,
+                9 => false, // !InBed guaranteed
+                10 => false, // !InBed guaranteed
+                11 => pawn.InMentalState,
+                12 => pawn.IsBurning(),
+                13 => map.roofGrid.Roofed(pawn.Position),
+                _ => false
+            };
+            if (match)
+            {
+                recMap[e.Def] += 80f;
+            }
+        }
+        FieldAccess.RecordsBattleActive(tracker) = tracker.BattleActive;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void RecordsTickIntervalInline(Pawn_RecordsTracker tracker, Pawn pawn, MapSpatialCache.MapData mapData)
     {
         if (tracker == null) return;
-        RecordDef[] timeDefs = _cachedTimeRecordDefs;
-        if (timeDefs == null)
+        TimeRecordEntry[] entries = _cachedTimeRecordEntries;
+        if (entries == null)
         {
-            List<RecordDef> all = DefDatabase<RecordDef>.AllDefsListForReading;
-            List<RecordDef> tmp = new List<RecordDef>(16);
-            for (int i = 0; i < all.Count; i++)
-            {
-                if (all[i].type == RecordType.Time) tmp.Add(all[i]);
-            }
-            timeDefs = _cachedTimeRecordDefs = tmp.ToArray();
+            BuildTimeRecordEntries();
+            entries = _cachedTimeRecordEntries;
         }
-        DefMap<RecordDef, float> map = FieldAccess.RecordsDefMap(tracker);
-        for (int i = 0; i < timeDefs.Length; i++)
+        if (_allTimeRecordsWorkerSafe &&
+            mapData != null &&
+            !mapData.HasAnyExtraFactionQuestParts &&
+            pawn.Spawned &&
+            !pawn.GetPosture().InBed())
         {
-            RecordDef rd = timeDefs[i];
+            RecordsTickIntervalWorkerSafe(tracker, pawn, mapData.Map, pawn.CurJob);
+            return;
+        }
+        DefMap<RecordDef, float> recMap = FieldAccess.RecordsDefMap(tracker);
+        for (int i = 0; i < entries.Length; i++)
+        {
+            RecordDef rd = entries[i].Def;
             if (rd.Worker.ShouldMeasureTimeNow(pawn))
             {
-                map[rd] += 80f;
+                recMap[rd] += 80f;
             }
         }
         FieldAccess.RecordsBattleActive(tracker) = tracker.BattleActive;
@@ -1513,8 +2998,17 @@ public static class FastPawnTickPatches
         {
             if (pawn.Spawned)
             {
-                int regionsToScan = ms.anyCloseHostilesRecently ? 24 : 18;
-                ms.anyCloseHostilesRecently = PawnUtility.EnemiesAreNearby(pawn, regionsToScan, passDoors: true);
+                if (!pawn.InMentalState &&
+                    (pawn.Faction == Faction.OfPlayer || pawn.Faction == null) &&
+                    mapData != null && mapData.PreparedTick == ticksGame && mapData.PlayerHasZeroHostiles)
+                {
+                    ms.anyCloseHostilesRecently = false;
+                }
+                else
+                {
+                    int regionsToScan = ms.anyCloseHostilesRecently ? 24 : 18;
+                    ms.anyCloseHostilesRecently = PawnUtility.EnemiesAreNearby(pawn, regionsToScan, passDoors: true);
+                }
             }
             else
             {
@@ -1664,7 +3158,14 @@ public static class FastPawnTickPatches
 
             if (spawned && pawn.stances != null)
             {
-                pawn.stances.StanceTrackerTick();
+                if (_extStanceTrackerTick || _extStunHandlerTick || _extStaggerHandlerTick)
+                {
+                    pawn.stances.StanceTrackerTick();
+                }
+                else
+                {
+                    StanceTrackerTickInline(pawn.stances, ticksGame);
+                }
             }
 
             if (!isWorldPawn && pawn.jobs != null)
@@ -1786,43 +3287,172 @@ public static class FastPawnTickPatches
         if (def.passability == Traversability.Impassable || def.IsFence) return false;
         if (edifice is Building_Door door)
         {
-            return FieldAccess.DoorOpenInt(door) && !door.SlowsPawns;
+            if (door.GetType() != typeof(Building_Door)) return false;
+            return FieldAccess.DoorOpenInt(door) && (!door.SlowsPawns || door.TicksTillFullyOpened <= 0);
         }
         return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool HasNoCollidingPawnAtFast(Pawn forPawn, Job curJob, JobDriver driver, int cellIdx, Map map, bool standingOnlyAndUseId = false)
+    private static bool CanShareCellByBodySizeFast(float b1, float b2)
+    {
+        if (b1 >= 1.5f || b2 >= 1.5f || b1 <= 0f || b2 <= 0f) return false;
+        float ratio = b1 / b2;
+        if (ratio < 1f) ratio = 1f / ratio;
+        return ratio > 3.57f;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasNoCollidingPawnAtFast(Pawn forPawn, Job curJob, JobDriver driver, int cellIdx, Map map, int ticksGame, bool standingOnlyAndUseId = false)
     {
         if (forPawn.IsShambler) return false;
-        if (curJob != null && (curJob.collideWithPawns || curJob.def.collideWithPawns || (driver != null && driver.collideWithPawns)))
+        if (!forPawn.kindDef.collidesWithPawns || forPawn.IsSelfShutdown() || InvisibilityUtility.IsPsychologicallyInvisible(forPawn))
         {
-            return false;
+            return true;
         }
 
+        bool collideWithNonHostile = curJob != null &&
+            (curJob.collideWithPawns || curJob.def.collideWithPawns || (driver != null && driver.collideWithPawns));
+
         List<Thing> list = map.thingGrid.ThingsListAtFast(cellIdx);
+        int lCount = list.Count;
+        if (lCount == 0) return true;
+
         Faction myFac = forPawn.Faction;
         bool mySimple = myFac != null && !forPawn.InMentalState && !forPawn.IsSlave && forPawn.HostFaction == null && !forPawn.kindDef.hostileToAll;
-        for (int i = 0; i < list.Count; i++)
+        int myId = forPawn.thingIDNumber;
+        float myBodySize = forPawn.BodySize;
+        bool myDrafted = forPawn.Drafted;
+
+        for (int i = 0; i < lCount; i++)
         {
-            if (list[i] is Pawn other && other != forPawn && !other.Downed && !other.Dead)
+            if (list[i] is not Pawn other || other == forPawn || other.Downed || other.Dead) continue;
+            if (!other.kindDef.collidesWithPawns) continue;
+            if (!other.IsShambler && !other.mindState.anyCloseHostilesRecently) continue;
+            if (other.IsSelfShutdown()) continue;
+
+            if (standingOnlyAndUseId)
             {
-                if (standingOnlyAndUseId)
-                {
-                    if (other.pather != null && FieldAccess.PatherMoving(other.pather)) continue;
-                    if (other.thingIDNumber > forPawn.thingIDNumber) continue;
-                }
-                if (mySimple && other.Faction == myFac && !other.InMentalState && !other.IsSlave && other.HostFaction == null && !other.kindDef.hostileToAll)
+                // Exact vanilla PawnBlockedBy: useId skips when forPawn.thingIDNumber < other.thingIDNumber && !other.stances.FullBodyBusyRecently
+                // Note: vanilla FullBodyBusyRecently is (ticksGame > lastTickFullBodyBusy + 2), so !FullBodyBusyRecently is (ticksGame <= lastTickFullBodyBusy + 2).
+                if (myId < other.thingIDNumber && other.stances != null && ticksGame <= other.stances.lastTickFullBodyBusy + 2)
                 {
                     continue;
                 }
-                if (other.HostileTo(forPawn))
+                Pawn_PathFollower op = other.pather;
+                if (op != null && FieldAccess.PatherMoving(op))
+                {
+                    if ((other.stances == null || !other.stances.FullBodyBusy) || ticksGame - FieldAccess.PatherLastMovedTick(op) <= 60)
+                    {
+                        continue;
+                    }
+                }
+            }
+
+            if (CanShareCellByBodySizeFast(other.BodySize, myBodySize)) continue;
+            if (InvisibilityUtility.IsPsychologicallyInvisible(other)) continue;
+
+            bool sameSimpleFac = mySimple && other.Faction == myFac && !other.InMentalState && !other.IsSlave && other.HostFaction == null && !other.kindDef.hostileToAll;
+            if (!sameSimpleFac && other.HostileTo(forPawn))
+            {
+                return false;
+            }
+
+            if (collideWithNonHostile)
+            {
+                if (myDrafted && other.RaceProps.Animal) continue;
+                Job otherJob = other.jobs?.curJob;
+                if (otherJob != null && (otherJob.collideWithPawns || otherJob.def.collideWithPawns || (other.jobs.curDriver != null && other.jobs.curDriver.collideWithPawns)))
                 {
                     return false;
                 }
             }
         }
         return true;
+    }
+
+    /// <summary>
+    /// Thread-safe read-only check equivalent to Pawn_PathFollower.NeedNewPath().
+    /// Returns false ONLY when guaranteed that vanilla NeedNewPath() returns false (zero state mutations).
+    /// Returns true conservatively on any edge case so Main Thread vanilla NeedNewPath() handles it.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool NeedNewPathReadOnly(
+        Pawn pawn,
+        Job curJob,
+        JobDriver curDriver,
+        Pawn_PathFollower pather,
+        LocalTargetInfo dest,
+        PathEndMode peMode,
+        Map map,
+        MapSpatialCache.MapData data,
+        int ticksGame,
+        bool noCollide)
+    {
+        PawnPath curPath = pather.curPath;
+        if (!dest.IsValid || curPath == null || !curPath.Found) return true;
+        int nodesLeft = curPath.NodesLeftCount;
+        if (nodesLeft == 0) return true;
+        if (dest.HasThing && dest.Thing.Map != map) return true;
+
+        IntVec3 pos = pawn.Position;
+        IntVec3 destCell = dest.Cell;
+        IntVec3 lastNode = curPath.LastNode;
+        if ((pos - lastNode).LengthHorizontalSquared <= 225 || (pos - destCell).LengthHorizontalSquared <= 225)
+        {
+            if (!ReachabilityImmediate.CanReachImmediate(lastNode, dest, map, peMode, pawn)) return true;
+        }
+        if (curPath.UsedRegionHeuristics && curPath.NodesConsumedCount >= 75) return true;
+
+        if (pather.lastPathedTargetPosition != destCell)
+        {
+            float distSq = (pos - destCell).LengthHorizontalSquared;
+            float thresh = distSq > 900f ? 10f : (distSq > 289f ? 5f : (distSq > 100f ? 3f : (distSq > 49f ? 2f : 0.5f)));
+            if ((float)(pather.lastPathedTargetPosition - destCell).LengthHorizontalSquared > thresh * thresh)
+            {
+                return true;
+            }
+        }
+
+        PathingContext pc = map.pathing.For(pawn);
+        PathGrid pathGrid = pc.pathGrid;
+        Building[] edificeArr = map.edificeGrid.InnerArray;
+        byte[] pawnCounts = data.PawnCountPerCell;
+        CellIndices ci = map.cellIndices;
+        int sizeX = map.Size.x;
+        int sizeZ = map.Size.z;
+        bool canBashFences = curJob != null && curJob.canBashFences;
+        bool checkCollide = !noCollide && (ticksGame > FieldAccess.PatherFoundPathCollidesTick(pather) + 240);
+        bool checkDanger = ticksGame > FieldAccess.PatherFoundPathDangerTick(pather) + 240;
+
+        int limit = nodesLeft < 20 ? nodesLeft : 20;
+        IntVec3 prev = IntVec3.Invalid;
+        for (int i = 0; i < limit; i++)
+        {
+            IntVec3 c = curPath.Peek(i);
+            if ((uint)c.x >= (uint)sizeX || (uint)c.z >= (uint)sizeZ) return true;
+            int idx = ci.CellToIndex(c);
+            if (!pathGrid.WalkableFast(idx)) return true;
+            if (checkCollide && (uint)idx < (uint)pawnCounts.Length && pawnCounts[idx] > 0 &&
+                !HasNoCollidingPawnAtFast(pawn, curJob, curDriver, idx, map, ticksGame))
+            {
+                return true;
+            }
+            Building ed = edificeArr[idx];
+            if (ed != null)
+            {
+                if (checkDanger && ed.IsDangerousFor(pawn)) return true;
+                if (ed is Building_Door) return true;
+            }
+            if (i != 0 && c.x != prev.x && c.z != prev.z &&
+                (PathUtility.BlocksDiagonalMovement(c.x, prev.z, pc, canBashFences) ||
+                 PathUtility.BlocksDiagonalMovement(prev.x, c.z, pc, canBashFences)))
+            {
+                return true;
+            }
+            prev = c;
+        }
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1840,7 +3470,7 @@ public static class FastPawnTickPatches
             JobDriver curDriver = pawn.jobs?.curDriver;
             bool safeOnCell = noCollide ||
                               ((uint)cellIdx < (uint)data.PawnCountPerCell.Length &&
-                               (data.PawnCountPerCell[cellIdx] <= 1 || HasNoCollidingPawnAtFast(pawn, curJob, curDriver, cellIdx, map, standingOnlyAndUseId: true)));
+                               (data.PawnCountPerCell[cellIdx] <= 1 || HasNoCollidingPawnAtFast(pawn, curJob, curDriver, cellIdx, map, ticksGame, standingOnlyAndUseId: true)));
 
             if (safeOnCell && pawn.stances != null && pawn.stances.FullBodyBusy)
             {
@@ -1871,8 +3501,7 @@ public static class FastPawnTickPatches
                      pawn.stances != null &&
                      !pawn.stances.FullBodyBusy &&
                      pather.curPath != null &&
-                     pather.curPathRequest == null &&
-                     !pawn.IsHashIntervalTick(30))
+                     pather.curPathRequest == null)
             {
                 LocalTargetInfo dest = FieldAccess.PatherDestination(pather);
                 if (dest.IsValid)
@@ -1885,30 +3514,103 @@ public static class FastPawnTickPatches
                     if ((pos - dest.Cell).LengthHorizontalSquared > minSafeDistSq ||
                         !ReachabilityImmediate.CanReachImmediate(pos, dest, map, peMode, pawn))
                     {
-                        IntVec3 next = pather.nextCell;
-                        if ((uint)next.x < (uint)map.Size.x && (uint)next.z < (uint)map.Size.z)
+                        bool needPathCheckOk = !pawn.IsHashIntervalTick(30) || !NeedNewPathReadOnly(pawn, curJob, curDriver, pather, dest, peMode, map, data, ticksGame, noCollide);
+                        if (needPathCheckOk)
                         {
-                            int nextIdx = map.cellIndices.CellToIndex(next);
-                            bool safeNextPawn = noCollide ||
-                                                ((uint)nextIdx < (uint)data.PawnCountPerCell.Length &&
-                                                 (data.PawnCountPerCell[nextIdx] == 0 || HasNoCollidingPawnAtFast(pawn, curJob, curDriver, nextIdx, map)));
-                            if (safeNextPawn && IsSafeNextEdifice(map.edificeGrid[nextIdx]))
+                            IntVec3 next = pather.nextCell;
+                            if ((uint)next.x < (uint)map.Size.x && (uint)next.z < (uint)map.Size.z)
                             {
-                                float cost = 1f;
-                                if (pawn.stances.stagger.Staggered) cost *= pawn.stances.stagger.StaggerMoveSpeedFactor;
-                                if (pawn.Flying) cost *= pawn.RaceProps.flightSpeedFactor;
-                                float minFloor = pather.nextCellCostTotal / 450f;
-                                if (cost < minFloor) cost = minFloor;
-
-                                if (pather.nextCellCostLeft > cost + 0.01f)
+                                int nextIdx = map.cellIndices.CellToIndex(next);
+                                bool safeNextPawn = noCollide ||
+                                                    ((uint)nextIdx < (uint)data.PawnCountPerCell.Length &&
+                                                     (data.PawnCountPerCell[nextIdx] == 0 || HasNoCollidingPawnAtFast(pawn, curJob, curDriver, nextIdx, map, ticksGame)));
+                                if (safeNextPawn && IsSafeNextEdifice(map.edificeGrid[nextIdx]))
                                 {
-                                    FieldAccess.PatherCachedCollideNext(pather) = false;
-                                    FieldAccess.PatherLastBlocker(pather) = null;
-                                    pather.curPathJobIsStale = false;
-                                    pather.nextCellCostLeft -= cost;
-                                    FieldAccess.PatherLastMovedTick(pather) = ticksGame;
-                                    FieldAccess.PatherCachedMovePct(pather) = Mathf.Clamp01(1f - (pather.nextCellCostLeft / pather.nextCellCostTotal));
-                                    return;
+                                    float cost = 1f;
+                                    if (pawn.stances.stagger.Staggered) cost *= pawn.stances.stagger.StaggerMoveSpeedFactor;
+                                    if (pawn.Flying) cost *= pawn.RaceProps.flightSpeedFactor;
+                                    float minFloor = pather.nextCellCostTotal / 450f;
+                                    if (cost < minFloor) cost = minFloor;
+
+                                    if (pather.nextCellCostLeft > cost + 0.01f)
+                                    {
+                                        FieldAccess.PatherCachedCollideNext(pather) = false;
+                                        FieldAccess.PatherLastBlocker(pather) = null;
+                                        pather.curPathJobIsStale = false;
+                                        pather.nextCellCostLeft -= cost;
+                                        FieldAccess.PatherLastMovedTick(pather) = ticksGame;
+                                        FieldAccess.PatherCachedMovePct(pather) = Mathf.Clamp01(1f - (pather.nextCellCostLeft / pather.nextCellCostTotal));
+                                        return;
+                                    }
+
+                                    // Fast inline cell transition (TryEnterNextPathCell + SetupMoveIntoNextCell) — eliminates 3x redundant blocker/door/collision checks!
+                                    if (pather.GetType() == typeof(Pawn_PathFollower) &&
+                                        pather.nextCellCostLeft > 0f &&
+                                        pather.nextCellCostLeft <= cost &&
+                                        map.edificeGrid[cellIdx] == null &&
+                                        (pawn.roping == null || pawn.roping.Ropees.Count == 0) &&
+                                        pather.curPath.NodesLeftCount > 2 &&
+                                        (next - dest.Cell).LengthHorizontalSquared > minSafeDistSq)
+                                    {
+                                        FieldAccess.PatherCachedCollideNext(pather) = false;
+                                        FieldAccess.PatherLastBlocker(pather) = null;
+                                        pather.curPathJobIsStale = false;
+                                        pather.nextCellCostLeft -= cost;
+
+                                        FieldAccess.PatherLastCell(pather) = pos;
+                                        pawn.Position = next;
+                                        if (pawn.Destroyed || !pawn.Spawned) return;
+                                        pather.lastMoveDirection = (next - pos).AngleFlat;
+                                        FieldAccess.PatherLastEnteredCellTick(pather) = ticksGame;
+                                        if (pawn.RaceProps.Humanlike)
+                                        {
+                                            ref int clamor = ref FieldAccess.PatherCellsUntilClamor(pather);
+                                            clamor--;
+                                            if (clamor <= 0)
+                                            {
+                                                GenClamor.DoClamor(pawn, 7f, ClamorDefOf.Movement);
+                                                clamor = 12;
+                                                if (pawn.Destroyed || !pawn.Spawned) return;
+                                            }
+                                        }
+                                        pawn.filth.Notify_EnteredNewCell();
+                                        if (data.HasAnySnow && pawn.BodySize > 0.9f)
+                                        {
+                                            map.snowGrid.AddDepth(next, -0.001f);
+                                        }
+
+                                        IntVec3 peekNext = pather.curPath.Peek(1);
+                                        if (peekNext != next && (uint)peekNext.x < (uint)map.Size.x && (uint)peekNext.z < (uint)map.Size.z)
+                                        {
+                                            int peekIdx = map.cellIndices.CellToIndex(peekNext);
+                                            if (map.edificeGrid[peekIdx] == null && map.pathing.For(pawn).pathGrid.WalkableFast(peekIdx))
+                                            {
+                                                pather.curPath.ConsumeNextNode();
+                                                pather.nextCell = peekNext;
+                                                float moveCost = FieldAccess.CallPatherCostToMoveIntoCell(pather, peekNext);
+                                                pather.nextCellCostTotal = moveCost;
+                                                pather.nextCellCostLeft = Mathf.Max(moveCost + Mathf.Min(pather.nextCellCostLeft, 0f), 1f);
+                                                FieldAccess.PatherCachedCollideNext(pather) = !noCollide &&
+                                                    (uint)peekIdx < (uint)data.PawnCountPerCell.Length &&
+                                                    data.PawnCountPerCell[peekIdx] > 0 &&
+                                                    !HasNoCollidingPawnAtFast(pawn, curJob, curDriver, peekIdx, map, ticksGame);
+                                                FieldAccess.PatherLastMovedTick(pather) = ticksGame;
+                                                FieldAccess.PatherCachedMovePct(pather) = Mathf.Clamp01(1f - (pather.nextCellCostLeft / moveCost));
+                                                return;
+                                            }
+                                        }
+
+                                        FieldAccess.CallPatherSetupMoveIntoNextCell(pather);
+                                        FieldAccess.PatherLastMovedTick(pather) = ticksGame;
+                                        IntVec3 afterNext = pather.nextCell;
+                                        if (FieldAccess.PatherMoving(pather) && pawn.Spawned &&
+                                            (uint)afterNext.x < (uint)map.Size.x && (uint)afterNext.z < (uint)map.Size.z &&
+                                            IsSafeNextEdifice(map.edificeGrid[map.cellIndices.CellToIndex(afterNext)]))
+                                        {
+                                            FieldAccess.PatherCachedMovePct(pather) = Mathf.Clamp01(1f - (pather.nextCellCostLeft / pather.nextCellCostTotal));
+                                        }
+                                        return;
+                                    }
                                 }
                             }
                         }
@@ -1918,6 +3620,66 @@ public static class FastPawnTickPatches
         }
 
         pather.PatherTick();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StanceTrackerTickInline(Pawn_StanceTracker stances, int ticksGame)
+    {
+        StunHandler stunner = stances.stunner;
+        bool stunTicksActive = FieldAccess.StunTicksLeftField(stunner) > 0;
+        if (!stunTicksActive && FieldAccess.StunAdaptationTicksLeft(stunner).Count == 0 && FieldAccess.StunEmpEffecter(stunner) == null)
+        {
+            FieldAccess.StunDisableRotation(stunner) = false;
+        }
+        else
+        {
+            stunner.StunHandlerTick();
+        }
+
+        StaggerHandler stagger = stances.stagger;
+        if (FieldAccess.StaggerEffectTicksLeftField(stagger) <= 0)
+        {
+            ref int stagTicks = ref FieldAccess.StaggerTicksLeftField(stagger);
+            if (stagTicks > 0)
+            {
+                stagTicks--;
+                if (stagTicks <= 0)
+                {
+                    FieldAccess.StaggerMoveSpeedFactorField(stagger) = 0.17f;
+                }
+            }
+        }
+        else
+        {
+            stagger.StaggerHandlerTick();
+        }
+
+        Stance curStance = stances.curStance;
+        Type stType = curStance.GetType();
+        if (stType == typeof(Stance_Mobile))
+        {
+            // No-op StanceTick; only update lastTickFullBodyBusy if stunned/hypnotized
+            if (FieldAccess.StunTicksLeftField(stunner) > 0 || (ModsConfig.AnomalyActive && stunner.Hypnotized))
+            {
+                stances.lastTickFullBodyBusy = ticksGame;
+            }
+            return;
+        }
+        if (stType == typeof(Stance_Cooldown))
+        {
+            Stance_Cooldown cd = (Stance_Cooldown)curStance;
+            if (cd.ticksLeft > 1)
+            {
+                cd.ticksLeft--;
+                stances.lastTickFullBodyBusy = ticksGame;
+                return;
+            }
+        }
+        curStance.StanceTick();
+        if (stances.FullBodyBusy)
+        {
+            stances.lastTickFullBodyBusy = ticksGame;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2121,7 +3883,7 @@ public static class FastPawnTickPatches
 
         int slotIdx = SlotOf(pawn.thingIDNumber);
         int ver = FastStatCache.GetThingVersion(pawn);
-        if (TryReadCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, count, ticksGame, out bool needsPerTick, out bool hasPureCounter, out _) &&
+        if (TryReadCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, count, ticksGame, out bool needsPerTick, out bool hasPureCounter, out _, out _) &&
             !needsPerTick)
         {
             if (hasPureCounter)
@@ -2135,6 +3897,7 @@ public static class FastPawnTickPatches
         bool anyRemovable = false;
         bool anyCounterOnly = false;
         bool anyNon60Interval = false;
+        bool anyIntervalCounter = false;
         for (int i = 0; i < count; i++)
         {
             Hediff h = hediffs[i];
@@ -2148,9 +3911,11 @@ public static class FastPawnTickPatches
             {
                 anyCounterOnly = true;
             }
-            if (!anyNon60Interval && DoesHediffNeedNon60Interval(h))
+            if (!anyNon60Interval)
             {
-                anyNon60Interval = true;
+                byte intCls = ClassifyHediffInterval(h);
+                if (intCls == 2) anyNon60Interval = true;
+                else if (intCls == 1) anyIntervalCounter = true;
             }
             if (h.ShouldRemove)
             {
@@ -2160,7 +3925,7 @@ public static class FastPawnTickPatches
 
         if (toTick == null && !anyRemovable)
         {
-            WriteCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, count, ticksGame + 15, needsPerTick: false, hasPureCounter: anyCounterOnly, needsInterval: anyNon60Interval);
+            WriteCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, count, ticksGame + 15, needsPerTick: false, hasPureCounter: anyCounterOnly, needsInterval: anyNon60Interval, hasIntervalCounter: !anyNon60Interval && anyIntervalCounter);
             if (anyCounterOnly)
             {
                 TickPureCounterHediffsInline(hediffs);
@@ -2168,7 +3933,7 @@ public static class FastPawnTickPatches
             return;
         }
 
-        WriteCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, count, ticksGame + 15, needsPerTick: true, hasPureCounter: false, needsInterval: true);
+        WriteCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, count, ticksGame + 15, needsPerTick: true, hasPureCounter: false, needsInterval: true, hasIntervalCounter: false);
 
         if (anyCounterOnly)
         {
@@ -2519,11 +4284,12 @@ public static class FastPawnTickPatches
         int hCount = hediffs.Count;
         if (hCount > 0)
         {
-            if (!TryReadCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, hCount, ticksGame, out bool needsPerTick, out bool hasPureCounter, out _))
+            if (!TryReadCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, hCount, ticksGame, out bool needsPerTick, out bool hasPureCounter, out _, out _))
             {
                 bool needs = false;
                 bool pureCounter = false;
                 bool anyNon60Interval = false;
+                bool anyIntervalCounter = false;
                 for (int i = 0; i < hCount; i++)
                 {
                     Hediff h = hediffs[i];
@@ -2531,11 +4297,16 @@ public static class FastPawnTickPatches
                     byte kind = ClassifyHediffPerTick(h);
                     if (kind == 2) { needs = true; break; }
                     if (kind == 1) pureCounter = true;
-                    if (!anyNon60Interval && DoesHediffNeedNon60Interval(h)) anyNon60Interval = true;
+                    if (!anyNon60Interval)
+                    {
+                        byte intCls = ClassifyHediffInterval(h);
+                        if (intCls == 2) anyNon60Interval = true;
+                        else if (intCls == 1) anyIntervalCounter = true;
+                    }
                 }
                 needsPerTick = needs;
                 hasPureCounter = !needs && pureCounter;
-                WriteCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, hCount, ticksGame + 15, needsPerTick, hasPureCounter, needsInterval: needs || anyNon60Interval);
+                WriteCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, hCount, ticksGame + 15, needsPerTick, hasPureCounter, needsInterval: needs || anyNon60Interval, hasIntervalCounter: !needs && !anyNon60Interval && anyIntervalCounter);
             }
             if (needsPerTick) return false;
             if (hasPureCounter) workerSpecialsMask |= 1;
@@ -2802,18 +4573,26 @@ public static class FastPawnTickPatches
         });
     }
 
-    private static bool DoesHediffNeedNon60Interval(Hediff h)
+    /// <summary>
+    /// Returns 0 = pure ageTicks += delta, 1 = ageTicks += delta + HediffComp_Infecter countdown (ticksUntilInfect &gt; 30), 2 = full HealthTickInterval required.
+    /// </summary>
+    private static byte ClassifyHediffInterval(Hediff h)
     {
         HediffDef def = h.def;
-        if (def.PossibleToDevelopImmunityNaturally() || def.taleOnVisible != null) return true;
+        if (def.PossibleToDevelopImmunityNaturally() || def.taleOnVisible != null) return 2;
         HediffStage stage = h.CurStage;
         if (stage != null && (stage.makeImmuneTo != null || stage.forgetMemoryThoughtMtbDays > 0f || stage.deathMtbDays > 0f || stage.tale != null || stage.destroyPart))
         {
-            return true;
+            return 2;
         }
 
         Type ht = h.GetType();
-        if (ht != typeof(Hediff) && ht != typeof(HediffWithComps) && ht != typeof(Hediff_Injury) && ht != typeof(Hediff_MissingPart) && ht != typeof(Hediff_Implant) && ht != typeof(Hediff_AddedPart))
+        if (ht == typeof(Hediff_Injury))
+        {
+            // Preserve exact BleedingStoppedDueToAge (90,000..180,000 ticks) Notify_HediffChanged transition!
+            if (h.ageTicks >= 89900 && h.ageTicks < 180000) return 2;
+        }
+        else if (ht != typeof(Hediff) && ht != typeof(HediffWithComps) && ht != typeof(Hediff_MissingPart) && ht != typeof(Hediff_Implant) && ht != typeof(Hediff_AddedPart))
         {
             bool overridesInterval = HediffOverridesTickInterval.GetOrAdd(ht, static type =>
             {
@@ -2822,24 +4601,39 @@ public static class FastPawnTickPatches
                 MethodInfo m2 = type.GetMethod(nameof(Hediff.PostTickInterval), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(int) }, null);
                 return m2 != null && m2.DeclaringType != typeof(Hediff) && m2.DeclaringType != typeof(HediffWithComps);
             });
-            if (overridesInterval) return true;
+            if (overridesInterval) return 2;
         }
 
+        byte result = 0;
         if (h is HediffWithComps hwc && hwc.comps != null)
         {
             List<HediffComp> comps = hwc.comps;
             for (int i = 0; i < comps.Count; i++)
             {
-                Type ct = comps[i].GetType();
+                HediffComp comp = comps[i];
+                if (comp is HediffComp_Infecter inf && comp.GetType() == typeof(HediffComp_Infecter))
+                {
+                    int t = FieldAccess.InfecterTicksUntil(inf);
+                    if (t <= 0) continue; // -2/-3/-4: pure no-op
+                    if (t > 30) { result = 1; continue; } // safe countdown across 15-tick TTL window
+                    return 2;
+                }
+                if (comp is HediffComp_TendDuration td && comp.GetType() == typeof(HediffComp_TendDuration))
+                {
+                    // HediffComp_TendDuration only modifies severity on 200-tick intervals when IsTended && severityPerDayTended != 0
+                    if (!td.IsTended || td.TProps.severityPerDayTended == 0f) continue;
+                    return 2;
+                }
+                Type ct = comp.GetType();
                 bool compInterval = HediffCompOverridesPostTickInterval.GetOrAdd(ct, static type =>
                 {
                     MethodInfo m = type.GetMethod(nameof(HediffComp.CompPostTickInterval), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
                     return m != null && m.DeclaringType != typeof(HediffComp);
                 });
-                if (compInterval) return true;
+                if (compInterval) return 2;
             }
         }
-        return false;
+        return result;
     }
 
     // --- CombinedDisabledWorkTags Cache ---
@@ -3440,6 +5234,7 @@ public static class FastPawnTickPatches
         int contextKey = ComputeApplicableThoughtsContextKey(pawn);
 
         ref ApplicableThoughtsSlot slot = ref ApplicableThoughtsCache[slotIdx];
+        ThoughtDef[] prevDefs = null;
         uint seq1 = Volatile.Read(ref slot.Seq);
         if ((seq1 & 1u) == 0u)
         {
@@ -3451,21 +5246,23 @@ public static class FastPawnTickPatches
             int exp = slot.ExpireTick;
             ThoughtDef[] cachedDefs = slot.Defs;
             Thread.MemoryBarrier();
-            if (Volatile.Read(ref slot.Seq) == seq1 &&
-                pid == pawn.thingIDNumber &&
-                sv == ver &&
-                iid == ideoId &&
-                re == roleEpoch &&
-                ck == contextKey &&
-                FieldAccess.IsTickValid(ticksGame, exp, 1200) &&
-                cachedDefs != null)
+            if (Volatile.Read(ref slot.Seq) == seq1 && pid == pawn.thingIDNumber && cachedDefs != null)
             {
-                return cachedDefs;
+                if (sv == ver &&
+                    iid == ideoId &&
+                    re == roleEpoch &&
+                    ck == contextKey &&
+                    FieldAccess.IsTickValid(ticksGame, exp, 1200))
+                {
+                    return cachedDefs;
+                }
+                prevDefs = cachedDefs;
             }
         }
 
         HashSet<ThoughtDef> ideoPossible = ideo?.cachedPossibleSituationalThoughts;
-        List<ThoughtDef> filtered = new(32);
+        List<ThoughtDef> filtered = _tFilteredThoughts ??= new List<ThoughtDef>(48);
+        filtered.Clear();
         int count = allDefs.Count;
         for (int i = 0; i < count; i++)
         {
@@ -3480,7 +5277,24 @@ public static class FastPawnTickPatches
             }
         }
 
-        ThoughtDef[] arr = filtered.ToArray();
+        ThoughtDef[] arr = null;
+        int fCount = filtered.Count;
+        if (prevDefs != null && prevDefs.Length == fCount)
+        {
+            bool identical = true;
+            for (int i = 0; i < fCount; i++)
+            {
+                if (!ReferenceEquals(prevDefs[i], filtered[i]))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical) arr = prevDefs;
+        }
+        arr ??= (fCount == 0 ? Array.Empty<ThoughtDef>() : filtered.ToArray());
+        filtered.Clear();
+
         uint cur = Volatile.Read(ref slot.Seq);
         if ((cur & 1u) == 0u && Interlocked.CompareExchange(ref slot.Seq, cur + 1u, cur) == cur)
         {

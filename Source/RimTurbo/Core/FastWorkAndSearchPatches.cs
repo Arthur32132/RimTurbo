@@ -59,8 +59,90 @@ public static class FastWorkAndSearchPatches
     private static MethodInfo _miTryFindCastPosition;
     private static MethodInfo _miTryFindBestBillIngredients;
     private static MethodInfo _miTryFindBestBillIngredientsInSet;
+    private static MethodInfo _miTryRebuildDirtyRegions;
+    private static MethodInfo _miBestAttackTarget;
+    private static MethodInfo _miShouldIgnoreNoncombatant;
+    private static MethodInfo _miFriendlyFireCone;
+    private static MethodInfo _miAttackTargetCanSee;
+    private static MethodInfo _miGetShootingTargetScore;
     private static volatile bool _extTryFindCastPosition;
     private static volatile bool _extTryFindBestBillIngredients;
+    private static volatile bool _extTryRebuildDirtyRegions;
+    private static volatile bool _extBestAttackTargetFull;
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ThingDef, byte> DefCombatCompFlagsCache = new();
+
+    [ThreadStatic]
+    private static int _tBestTargetFastDepth;
+    [ThreadStatic]
+    private static List<IAttackTarget> _tBestPotentialTargets;
+    [ThreadStatic]
+    private static List<IAttackTarget> _tBestShootableTargets;
+    [ThreadStatic]
+    private static List<float> _tBestShootableScores;
+    [ThreadStatic]
+    private static ulong[] _tBestDistSortKeys;
+
+    private struct MeleeTargetSearchContext
+    {
+        public IAttackTargetSearcher Searcher;
+        public Thing SearcherThing;
+        public Pawn SearcherPawn;
+        public Faction SearcherFac;
+        public Verse.AI.Group.Lord SearcherLord;
+        public Verb Verb;
+        public Map Map;
+        public MapSpatialCache.MapData MapData;
+        public FogGrid FogGrid;
+        public RoofGrid RoofGrid;
+        public CellIndices CellIndices;
+        public IntVec3 SearcherPos;
+        public int MapSizeX;
+        public int MapSizeZ;
+        public TargetScanFlags Flags;
+        public Predicate<Thing> Validator;
+        public float MinDistSq;
+        public IntVec3 Locus;
+        public bool CheckLocus;
+        public float MaxLocusDistSq;
+        public bool CanTakeCloserThanMinRange;
+        public bool OnlyTargetMachines;
+        public bool CheckExplosive;
+        public bool CheckFogged;
+        public bool CheckGasLos;
+        public bool SearcherInSmoke;
+        public Func<IntVec3, bool> LosValidator;
+        public bool CanBashDoors;
+        public bool CanBashFences;
+        public bool HasDutyRadius;
+        public IntVec3 DutyFocus;
+        public float DutyRadiusSq;
+        public float MaxMeleeDistSq;
+        public IAttackTarget FloodResult;
+    }
+
+    [ThreadStatic]
+    private static MeleeTargetSearchContext _tMeleeCtx;
+    private static readonly Predicate<Thing> _meleeClosestValidator = MeleeClosestValidatorCore;
+    private static readonly Predicate<IntVec3> _meleeFloodPassCheck = MeleeFloodPassCheckCore;
+    private static readonly Func<IntVec3, bool> _meleeFloodProcessor = MeleeFloodProcessorCore;
+
+    private struct EnemiesNearbyBfsContext
+    {
+        public Pawn Pawn;
+        public IntVec3 PawnPos;
+        public TraverseParms Tp;
+        public float MaxDistSq;
+        public int MaxCount;
+        public int Count;
+        public bool HasMaxDist;
+        public bool Invisible;
+    }
+
+    [ThreadStatic]
+    private static EnemiesNearbyBfsContext _tEnemiesCtx;
+    private static readonly RegionEntryPredicate _enemiesEntryPred = EnemiesNearbyEntryCore;
+    private static readonly RegionProcessor _enemiesRegionProc = EnemiesNearbyProcCore;
 
     public static void RefreshExternalPatchFlags()
     {
@@ -68,6 +150,13 @@ public static class FastWorkAndSearchPatches
         _extTryFindBestBillIngredients =
             ModCompatibility.HasExternalHarmonyPatch(_miTryFindBestBillIngredients) ||
             ModCompatibility.HasExternalHarmonyPatch(_miTryFindBestBillIngredientsInSet);
+        _extTryRebuildDirtyRegions = ModCompatibility.HasExternalHarmonyPatch(_miTryRebuildDirtyRegions);
+        _extBestAttackTargetFull =
+            ModCompatibility.HasExternalHarmonyPatch(_miBestAttackTarget) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miShouldIgnoreNoncombatant) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miFriendlyFireCone) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miAttackTargetCanSee) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miGetShootingTargetScore);
     }
 
     // Region-level EnemiesAreNearby cache + lock-free Seq-guarded Verb.CanHitTargetFrom aiming cache
@@ -384,10 +473,10 @@ public static class FastWorkAndSearchPatches
         {
             harmony.Patch(regDangerFor, prefix: deferToMainPrefix);
         }
-        var tryRebuildRegions = AccessTools.Method(typeof(RegionAndRoomUpdater), nameof(RegionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms));
-        if (tryRebuildRegions != null)
+        _miTryRebuildDirtyRegions = AccessTools.Method(typeof(RegionAndRoomUpdater), nameof(RegionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms));
+        if (_miTryRebuildDirtyRegions != null)
         {
-            harmony.Patch(tryRebuildRegions, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(TryRebuildDirtyRegionsPrefix)));
+            harmony.Patch(_miTryRebuildDirtyRegions, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(TryRebuildDirtyRegionsPrefix)));
         }
         var roomUpdateStats = AccessTools.Method(typeof(Room), "UpdateRoomStatsAndRole");
         if (roomUpdateStats != null)
@@ -572,25 +661,27 @@ public static class FastWorkAndSearchPatches
             harmony.Patch(hostResp, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(HostilityResponseTryGiveJobPrefix)) { priority = Priority.Last });
         }
 
-        var bestTarget = AccessTools.Method(typeof(AttackTargetFinder), nameof(AttackTargetFinder.BestAttackTarget));
-        if (bestTarget != null)
+        _miBestAttackTarget = AccessTools.Method(typeof(AttackTargetFinder), nameof(AttackTargetFinder.BestAttackTarget));
+        if (_miBestAttackTarget != null)
         {
-            harmony.Patch(bestTarget,
+            harmony.Patch(_miBestAttackTarget,
                 prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(BestAttackTargetPrefix)) { priority = Priority.Last },
                 finalizer: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(BestAttackTargetFinalizer)));
         }
 
-        var ignoreNonCombatant = AccessTools.Method(typeof(AttackTargetFinder), "ShouldIgnoreNoncombatant");
-        if (ignoreNonCombatant != null)
+        _miShouldIgnoreNoncombatant = AccessTools.Method(typeof(AttackTargetFinder), "ShouldIgnoreNoncombatant");
+        if (_miShouldIgnoreNoncombatant != null)
         {
-            harmony.Patch(ignoreNonCombatant, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ShouldIgnoreNoncombatantPrefix)) { priority = Priority.Last });
+            harmony.Patch(_miShouldIgnoreNoncombatant, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ShouldIgnoreNoncombatantPrefix)) { priority = Priority.Last });
         }
 
-        var friendlyFireCone = AccessTools.Method(typeof(AttackTargetFinder), "FriendlyFireConeTargetScoreOffset");
-        if (friendlyFireCone != null)
+        _miFriendlyFireCone = AccessTools.Method(typeof(AttackTargetFinder), "FriendlyFireConeTargetScoreOffset");
+        if (_miFriendlyFireCone != null)
         {
-            harmony.Patch(friendlyFireCone, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(FriendlyFireConeTargetScoreOffsetPrefix)) { priority = Priority.Last });
+            harmony.Patch(_miFriendlyFireCone, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(FriendlyFireConeTargetScoreOffsetPrefix)) { priority = Priority.Last });
         }
+
+        _miGetShootingTargetScore = AccessTools.Method(typeof(AttackTargetFinder), "GetShootingTargetScore");
 
         // 13. JobDriver_Wait.CheckForAutoAttack O(1) spatial fast-skip (eliminates 9-cell GetThingList loops every 4 ticks on idle/waiting pawns & animals!)
         var checkAutoAttack = AccessTools.Method(typeof(JobDriver_Wait), "CheckForAutoAttack");
@@ -607,10 +698,10 @@ public static class FastWorkAndSearchPatches
         }
 
         // 15. AttackTargetFinder.CanSee ObstacleEpoch-invalidated cache + BlindSmoke zero-gas fast-path
-        var canSee = AccessTools.Method(typeof(AttackTargetFinder), nameof(AttackTargetFinder.CanSee));
-        if (canSee != null)
+        _miAttackTargetCanSee = AccessTools.Method(typeof(AttackTargetFinder), nameof(AttackTargetFinder.CanSee));
+        if (_miAttackTargetCanSee != null)
         {
-            harmony.Patch(canSee,
+            harmony.Patch(_miAttackTargetCanSee,
                 prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(AttackTargetCanSeePrefix)) { priority = Priority.Last },
                 postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(AttackTargetCanSeePostfix)) { priority = Priority.Last });
         }
@@ -1402,9 +1493,277 @@ public static class FastWorkAndSearchPatches
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static byte GetCombatCompFlags(Thing thing)
+    {
+        if (thing is not ThingWithComps twc) return 0;
+        ThingDef def = twc.def;
+        int defCount = def.comps?.Count ?? 0;
+        List<ThingComp> comps = twc.AllComps;
+        if (comps == null || comps.Count == 0) return 0;
+        if (comps.Count != defCount) return 7; // Dynamic comp added by mod: check all 3 comps via TryGetComp
+        return DefCombatCompFlagsCache.GetOrAdd(def, static d =>
+        {
+            byte mask = 0;
+            if (d.HasComp(typeof(CompExplosive))) mask |= 1;
+            if (d.HasComp(typeof(CompCanBeDormant))) mask |= 2;
+            if (d.HasComp(typeof(CompInitiatable))) mask |= 4;
+            return mask;
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsAutoTargetableFast(IAttackTarget target, Thing thing, byte compFlags)
+    {
+        if ((compFlags & 2) != 0)
+        {
+            CompCanBeDormant cbd = thing.TryGetComp<CompCanBeDormant>();
+            if (cbd != null && !cbd.Awake) return false;
+        }
+        if ((compFlags & 4) != 0)
+        {
+            CompInitiatable ci = thing.TryGetComp<CompInitiatable>();
+            if (ci != null && !ci.Initiated) return false;
+        }
+        if (thing is Pawn p && p.RaceProps.IsMechanoid && !p.Awake()) return false;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CanReachAttackTargetFast(Thing searcherThing, Pawn searcherPawn, Thing target, Map map, bool canBashDoors, bool canBashFences)
+    {
+        if (searcherPawn != null)
+        {
+            return searcherPawn.CanReach(target, PathEndMode.Touch, Danger.Some, canBashDoors, canBashFences);
+        }
+        TraverseMode mode = canBashDoors ? TraverseMode.PassDoors : TraverseMode.NoPassClosedDoors;
+        return map.reachability.CanReach(searcherThing.Position, target, PathEndMode.Touch, TraverseParms.For(mode));
+    }
+
+    private static float ComputeFriendlyFireBlastOffsetFast(IAttackTarget target, IAttackTargetSearcher searcher, Verb verb, Map map)
+    {
+        float ffRadius = verb.verbProps.ai_AvoidFriendlyFireRadius;
+        if (ffRadius <= 0f) return 0f;
+        Thing searcherThing = searcher.Thing;
+        Thing targetThing = target.Thing;
+        IntVec3 pos = targetThing.Position;
+        int num = GenRadial.NumCellsInRadius(ffRadius);
+        IntVec3[] radial = GenRadial.RadialPattern;
+        int sizeX = map.Size.x;
+        int sizeZ = map.Size.z;
+        ThingGrid thingGrid = map.thingGrid;
+        float score = 0f;
+        for (int i = 0; i < num; i++)
+        {
+            IntVec3 c = pos + radial[i];
+            if ((uint)c.x >= (uint)sizeX || (uint)c.z >= (uint)sizeZ) continue;
+            bool needLos = true;
+            List<Thing> list = thingGrid.ThingsListAtFast(c.z * sizeX + c.x);
+            int lCount = list.Count;
+            for (int j = 0; j < lCount; j++)
+            {
+                Thing item = list[j];
+                if (item is not IAttackTarget || item == targetThing) continue;
+                if (needLos)
+                {
+                    if (!GenSight.LineOfSight(pos, c, map, skipFirstCell: true)) break;
+                    needLos = false;
+                }
+                float pts = (item == searcherThing) ? 40f : ((item is not Pawn) ? 10f : (item.def.race.Animal ? 7f : 18f));
+                score = (!searcherThing.HostileTo(item)) ? (score - pts) : (score + pts * 0.6f);
+            }
+        }
+        return score;
+    }
+
+    private static float ComputeShootingTargetScoreFast(IAttackTarget target, Thing targetThing, IAttackTargetSearcher searcher, Thing searcherThing, Verb verb, Map map, int ticksGame)
+    {
+        IntVec3 tPos = targetThing.Position;
+        IntVec3 sPos = searcherThing.Position;
+        float score = 60f;
+        score -= UnityEngine.Mathf.Min((tPos - sPos).LengthHorizontal, 40f);
+        if (target.TargetCurrentlyAimingAt == searcherThing)
+        {
+            score += 10f;
+        }
+        if (searcher.LastAttackedTarget == targetThing && ticksGame - searcher.LastAttackTargetTick <= 300)
+        {
+            score += 40f;
+        }
+        score -= CoverUtility.CalculateOverallBlockChance(tPos, sPos, map) * 10f;
+        if (targetThing is Pawn pawn)
+        {
+            if (!pawn.IsCombatant()) score -= 50f;
+            else if (pawn.DevelopmentalStage.Juvenile()) score -= 25f;
+            if (verb.verbProps.ai_TargetHasRangedAttackScoreOffset != 0f && pawn.CurrentEffectiveVerb != null && pawn.CurrentEffectiveVerb.verbProps.Ranged)
+            {
+                score += verb.verbProps.ai_TargetHasRangedAttackScoreOffset;
+            }
+            if (pawn.Downed)
+            {
+                score -= 50f;
+            }
+        }
+        if (verb.verbProps.ai_AvoidFriendlyFireRadius > 0f)
+        {
+            score += ComputeFriendlyFireBlastOffsetFast(target, searcher, verb, map);
+        }
+        float coneOffset = 0f;
+        if (FriendlyFireConeTargetScoreOffsetPrefix(target, searcher, verb, ref coneOffset))
+        {
+            // Should not happen when optimizations are enabled, fallback defensively
+            coneOffset = 0f;
+        }
+        score += coneOffset;
+        return score * target.TargetPriorityFactor;
+    }
+
+    private static bool ValidateAttackTargetFast(
+        IAttackTarget t,
+        Thing thing,
+        float distSq,
+        IAttackTargetSearcher searcher,
+        Thing searcherThing,
+        Pawn searcherPawn,
+        Faction searcherFac,
+        Verse.AI.Group.Lord searcherLord,
+        Verb verb,
+        Map map,
+        FogGrid fogGrid,
+        RoofGrid roofGrid,
+        TargetScanFlags flags,
+        Predicate<Thing> validator,
+        float minDistSq,
+        IntVec3 locus,
+        bool checkLocus,
+        float maxLocusDistSq,
+        bool canTakeCloserThanMinRange,
+        bool onlyTargetMachines,
+        bool checkExplosive,
+        bool checkFogged,
+        bool checkGasLos,
+        bool searcherInSmoke,
+        Func<IntVec3, bool> losValidator,
+        bool checkIgnoreNonCombatant,
+        bool needReachable,
+        bool canBashDoors,
+        bool canBashFences)
+    {
+        if (t == searcher || thing == null) return false;
+        IntVec3 tPos = thing.Position;
+        if (minDistSq > 0f && distSq < minDistSq) return false;
+        if (!canTakeCloserThanMinRange)
+        {
+            float minR = verb.verbProps.EffectiveMinRange(thing, searcherThing);
+            if (minR > 0f && distSq < minR * minR) return false;
+        }
+        if (checkLocus)
+        {
+            int ldx = tPos.x - locus.x;
+            int ldz = tPos.z - locus.z;
+            if ((float)(ldx * ldx + ldz * ldz) > maxLocusDistSq) return false;
+        }
+
+        Pawn tPawn = t as Pawn;
+        if (onlyTargetMachines && tPawn != null && tPawn.RaceProps.IsFlesh) return false;
+        if ((flags & TargetScanFlags.NeedNonBurning) != TargetScanFlags.None && thing.IsBurning()) return false;
+
+        if (checkFogged)
+        {
+            if (thing.def.size.x == 1 && thing.def.size.z == 1)
+            {
+                if (fogGrid.IsFogged(tPos)) return false;
+            }
+            else
+            {
+                bool anyUnfogged = false;
+                CellRect occ = thing.OccupiedRect();
+                for (int z = occ.minZ; z <= occ.maxZ && !anyUnfogged; z++)
+                {
+                    for (int x = occ.minX; x <= occ.maxX; x++)
+                    {
+                        if (!fogGrid.IsFogged(new IntVec3(x, 0, z)))
+                        {
+                            anyUnfogged = true;
+                            break;
+                        }
+                    }
+                }
+                if (!anyUnfogged) return false;
+            }
+        }
+
+        if ((flags & TargetScanFlags.NeedNotUnderThickRoof) != TargetScanFlags.None)
+        {
+            RoofDef roof = roofGrid.RoofAt(tPos);
+            if (roof != null && roof.isThickRoof) return false;
+        }
+
+        if (!searcherThing.HostileTo(thing)) return false;
+
+        bool needThreat = (flags & TargetScanFlags.NeedThreat) != TargetScanFlags.None;
+        bool needAuto = (flags & TargetScanFlags.NeedAutoTargetable) != TargetScanFlags.None;
+        if ((needThreat || needAuto) && t.ThreatDisabled(searcher)) return false;
+
+        byte compFlags = (needAuto || checkExplosive) ? GetCombatCompFlags(thing) : (byte)0;
+        if (needAuto && !IsAutoTargetableFast(t, thing, compFlags)) return false;
+        if ((flags & TargetScanFlags.NeedActiveThreat) != TargetScanFlags.None && !GenHostility.IsActiveThreatTo(t, searcherFac)) return false;
+
+        if (checkExplosive && (compFlags & 1) != 0)
+        {
+            CompExplosive compExp = thing.TryGetComp<CompExplosive>();
+            if (compExp != null && compExp.wickStarted) return false;
+        }
+
+        if (searcherLord != null && !searcherLord.LordJob.ValidateAttackTarget(searcherPawn, thing)) return false;
+
+        if (checkIgnoreNonCombatant && tPawn != null && !tPawn.IsCombatant())
+        {
+            if ((flags & TargetScanFlags.IgnoreNonCombatants) != TargetScanFlags.None) return false;
+            if (!GenSight.LineOfSightToThing(searcherThing.Position, tPawn, map)) return false;
+        }
+
+        if (validator != null && !validator(thing)) return false;
+
+        if ((flags & TargetScanFlags.NeedLOSToAll) != TargetScanFlags.None)
+        {
+            if (checkGasLos && (searcherInSmoke || map.gasGrid.DensityAt(tPos, GasType.BlindSmoke) > 0))
+            {
+                return false;
+            }
+            if (!AttackTargetFinder.CanSee(searcherThing, thing, losValidator))
+            {
+                if (tPawn != null)
+                {
+                    if ((flags & TargetScanFlags.NeedLOSToPawns) != TargetScanFlags.None) return false;
+                }
+                else if ((flags & TargetScanFlags.NeedLOSToNonPawns) != TargetScanFlags.None)
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (needReachable && !CanReachAttackTargetFast(searcherThing, searcherPawn, thing, map, canBashDoors, canBashFences))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
     public static bool BestAttackTargetPrefix(
         IAttackTargetSearcher searcher,
+        TargetScanFlags flags,
+        Predicate<Thing> validator,
+        float minDist,
         float maxDist,
+        IntVec3 locus,
+        float maxTravelRadiusFromLocus,
+        bool canBashDoors,
+        bool canTakeTargetsCloserThanEffectiveMinRange,
+        bool canBashFences,
+        bool onlyRanged,
         ref IAttackTarget __result,
         out (Thing prevSearcher, float prevMaxDistSq) __state)
     {
@@ -1412,7 +1771,6 @@ public static class FastWorkAndSearchPatches
         if (!RimTurboMod.Settings.enableOptimizations ||
             !RimTurboMod.Settings.enableCombatTargetCaching ||
             ModCompatibility.MultiFloorSingleMapActive ||
-            maxDist >= 500f ||
             searcher == null)
         {
             return true;
@@ -1424,86 +1782,567 @@ public static class FastWorkAndSearchPatches
             return true;
         }
 
-        _tBestTargetSearcher = searcherThing;
-        _tBestTargetMaxDistSq = maxDist * maxDist + 0.01f;
-
-        Pawn searcherPawn = searcher as Pawn;
-        if (searcherPawn != null &&
-            (searcherPawn.InAggroMentalState ||
-             PrisonBreakUtility.IsPrisonBreaking(searcherPawn) ||
-             (ModsConfig.IdeologyActive && SlaveRebellionUtility.IsRebelling(searcherPawn))))
+        if (ParallelPreTickEngine.InParallelPhase)
         {
-            return true;
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+
+        if (maxDist < 500f)
+        {
+            _tBestTargetSearcher = searcherThing;
+            _tBestTargetMaxDistSq = maxDist * maxDist + 0.01f;
         }
 
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
-            if (ParallelPreTickEngine.InParallelPhase)
-            {
-                throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            }
             return true;
         }
+
         Map map = searcherThing.Map;
         MapSpatialCache.MapData data = MapSpatialCache.GetOrCreate(map);
-        if (data == null || data.PreparedTick != ticksGame) return true;
-
+        Pawn searcherPawn = searcher as Pawn;
         Faction fac = searcherThing.Faction;
-        if (fac == Faction.OfPlayer)
+
+        // 1. O(1) spatial bounding-box early-out for short-range scans (player & raiders)
+        if (maxDist < 500f && data != null && data.PreparedTick == ticksGame)
         {
-            if (data.PlayerHasZeroHostiles)
-            {
-                __result = null;
-                return false;
-            }
+            bool specialAggro = searcherPawn != null &&
+                (searcherPawn.InAggroMentalState ||
+                 PrisonBreakUtility.IsPrisonBreaking(searcherPawn) ||
+                 (ModsConfig.IdeologyActive && SlaveRebellionUtility.IsRebelling(searcherPawn)));
 
-            int pad = (int)Math.Ceiling(maxDist) + 2;
-            IntVec3 pos = searcherThing.Position;
-            if (pos.x < data.HostileMinX - pad || pos.x > data.HostileMaxX + pad ||
-                pos.z < data.HostileMinZ - pad || pos.z > data.HostileMaxZ + pad)
+            if (!specialAggro)
             {
-                __result = null;
-                return false;
-            }
-
-            float maxAllowedSq = (maxDist + 1.5f) * (maxDist + 1.5f);
-            MapSpatialCache.HostileEntry[] hArr = data.PlayerHostiles;
-            int hCount = data.PlayerHostileCount;
-            for (int i = 0; i < hCount; i++)
-            {
-                if ((hArr[i].Pos - pos).LengthHorizontalSquared <= maxAllowedSq)
+                if (fac == Faction.OfPlayer)
                 {
+                    if (data.PlayerHasZeroHostiles)
+                    {
+                        __result = null;
+                        return false;
+                    }
+                    int pad = (int)Math.Ceiling(maxDist) + 2;
+                    IntVec3 pos = searcherThing.Position;
+                    if (pos.x < data.HostileMinX - pad || pos.x > data.HostileMaxX + pad ||
+                        pos.z < data.HostileMinZ - pad || pos.z > data.HostileMaxZ + pad)
+                    {
+                        __result = null;
+                        return false;
+                    }
+                    float maxAllowedSq = (maxDist + 1.5f) * (maxDist + 1.5f);
+                    MapSpatialCache.HostileEntry[] hArr = data.PlayerHostiles;
+                    int hCount = data.PlayerHostileCount;
+                    bool anyInDist = false;
+                    for (int i = 0; i < hCount; i++)
+                    {
+                        if ((hArr[i].Pos - pos).LengthHorizontalSquared <= maxAllowedSq)
+                        {
+                            anyInDist = true;
+                            break;
+                        }
+                    }
+                    if (!anyInDist)
+                    {
+                        __result = null;
+                        return false;
+                    }
+                }
+                else if (fac != null && maxDist < 65f && fac.HostileTo(Faction.OfPlayer))
+                {
+                    AttackTargetsCache atc = map.attackTargetsCache;
+                    if (atc != null && AttackCacheAggroPawns(atc).Count == 0 && AttackCacheFactionless(atc).Count == 0 && map.listerBuildings.allBuildingsNonColonist.Count == 0)
+                    {
+                        if (!data.HasAnyPlayerTargets)
+                        {
+                            __result = null;
+                            return false;
+                        }
+                        int pad = (int)Math.Ceiling(maxDist) + 2;
+                        IntVec3 pos = searcherThing.Position;
+                        if (pos.x < data.ColonistMinX - pad || pos.x > data.ColonistMaxX + pad ||
+                            pos.z < data.ColonistMinZ - pad || pos.z > data.ColonistMaxZ + pad)
+                        {
+                            __result = null;
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Full zero-allocation single-pass Ranged BestAttackTarget (eliminates 4-6 closures/call, duplicate innerValidator/CanSee/CanReach/CanHitTargetFrom & out-of-range scans!)
+        if (_extBestAttackTargetFull || _tBestTargetFastDepth > 0)
+        {
+            return true;
+        }
+
+        Verb verb = searcher.CurrentEffectiveVerb;
+        if (verb == null)
+        {
+            return true; // Let vanilla log the exact error
+        }
+
+        bool isRangedBranch = (!verb.verbProps.IsMeleeAttack || onlyRanged) && (searcherPawn == null || !searcherPawn.InAggroMentalState);
+        if (!isRangedBranch)
+        {
+            return ExecuteZeroAllocMeleeBestAttackTarget(
+                searcher, searcherThing, searcherPawn, fac, verb, map, data, ticksGame,
+                flags, validator, minDist, maxDist, locus, maxTravelRadiusFromLocus,
+                canBashDoors, canTakeTargetsCloserThanEffectiveMinRange, canBashFences,
+                ref __result);
+        }
+
+        _tBestTargetFastDepth++;
+        try
+        {
+            List<IAttackTarget> rawPotential = map.attackTargetsCache.GetPotentialTargetsFor(searcher);
+            int rawCount = rawPotential.Count;
+            if (rawCount == 0)
+            {
+                __result = null;
+                return false;
+            }
+
+            List<IAttackTarget> candidates = _tBestPotentialTargets ??= new List<IAttackTarget>(256);
+            candidates.Clear();
+            for (int i = 0; i < rawCount; i++)
+            {
+                candidates.Add(rawPotential[i]);
+            }
+
+            bool onlyTargetMachines = verb.IsEMP();
+            float minDistSq = minDist * minDist;
+            float maxDistSq = maxDist >= 9999f ? float.MaxValue : (maxDist * maxDist);
+            float effRange = verb.EffectiveRange;
+            float maxLocusDist = maxTravelRadiusFromLocus + effRange;
+            float maxLocusDistSq = maxLocusDist * maxLocusDist;
+            bool checkLocus = maxTravelRadiusFromLocus < 9999f;
+
+            bool hasGas = data == null || data.PreparedTick != ticksGame || data.HasActiveGas;
+            bool checkGasLos = hasGas &&
+                               (flags & TargetScanFlags.LOSBlockableByGas) != TargetScanFlags.None &&
+                               (verb.EquipmentSource == null || !verb.EquipmentSource.TryGetComp<CompUniqueWeapon>(out CompUniqueWeapon uw) || !uw.IgnoreAccuracyMaluses);
+            Func<IntVec3, bool> losValidator = null;
+            bool searcherInSmoke = false;
+            if (checkGasLos)
+            {
+                if (data != null)
+                {
+                    losValidator = data.BlindSmokeLosValidator ??= (IntVec3 c) => !c.AnyGas(map, GasType.BlindSmoke);
+                }
+                else
+                {
+                    losValidator = (IntVec3 c) => !c.AnyGas(map, GasType.BlindSmoke);
+                }
+                searcherInSmoke = map.gasGrid.DensityAt(searcherThing.Position, GasType.BlindSmoke) > 0;
+            }
+
+            IntVec3 sPos = searcherThing.Position;
+            int searcherSizePad = (searcherThing.def.size.x == 1 && searcherThing.def.size.z == 1)
+                ? 0
+                : Math.Max(searcherThing.def.size.x, searcherThing.def.size.z);
+            float baseShootRange = effRange < 1.5f ? 2.5f : effRange;
+            float baseShootRangeSq = (baseShootRange + searcherSizePad + 0.01f) * (baseShootRange + searcherSizePad + 0.01f);
+
+            bool needReachable = (flags & TargetScanFlags.NeedReachable) != TargetScanFlags.None;
+            bool needReachIfCantHit = (flags & TargetScanFlags.NeedReachableIfCantHitFromMyPos) != TargetScanFlags.None;
+            bool checkExplosive = searcherThing.def.race != null && (int)searcherThing.def.race.intelligence >= 2;
+            bool checkFogged = (searcherPawn != null && searcherPawn.IsColonist) || fac == Faction.OfPlayer;
+            Verse.AI.Group.Lord searcherLord = searcherPawn?.GetLord();
+            FogGrid fogGrid = map.fogGrid;
+            RoofGrid roofGrid = map.roofGrid;
+
+            // Pass 1: Check ONLY targets within weapon shooting range — validate, test CanHitTargetFrom, and score in ONE single pass!
+            List<IAttackTarget> shootTargets = _tBestShootableTargets ??= new List<IAttackTarget>(32);
+            List<float> shootScores = _tBestShootableScores ??= new List<float>(32);
+            shootTargets.Clear();
+            shootScores.Clear();
+            float bestScore = 0f;
+            IAttackTarget bestScoreTarget = null;
+
+            ulong[] sortKeys = _tBestDistSortKeys;
+            if (sortKeys == null || sortKeys.Length < rawCount)
+            {
+                sortKeys = _tBestDistSortKeys = new ulong[Math.Max(rawCount * 2, 256)];
+            }
+            int pass2Count = 0;
+
+            for (int i = 0; i < rawCount; i++)
+            {
+                IAttackTarget t = candidates[i];
+                if (t == searcher) continue;
+                Thing thing = t.Thing;
+                if (thing == null) continue;
+                IntVec3 tPos = thing.Position;
+                int dx = tPos.x - sPos.x;
+                int dz = tPos.z - sPos.z;
+                int distSqInt = dx * dx + dz * dz;
+                float distSq = (float)distSqInt;
+                if (distSq > maxDistSq) continue;
+
+                float rangeLimSq = (thing.def.size.x == 1 && thing.def.size.z == 1)
+                    ? baseShootRangeSq
+                    : (baseShootRange + searcherSizePad + Math.Max(thing.def.size.x, thing.def.size.z) + 1f) *
+                      (baseShootRange + searcherSizePad + Math.Max(thing.def.size.x, thing.def.size.z) + 1f);
+
+                if (distSq <= rangeLimSq)
+                {
+                    if (ValidateAttackTargetFast(
+                            t, thing, distSq, searcher, searcherThing, searcherPawn, fac, searcherLord,
+                            verb, map, fogGrid, roofGrid, flags, validator, minDistSq, locus, checkLocus,
+                            maxLocusDistSq, canTakeTargetsCloserThanEffectiveMinRange, onlyTargetMachines,
+                            checkExplosive, checkFogged, checkGasLos, searcherInSmoke, losValidator,
+                            checkIgnoreNonCombatant: true, needReachable, canBashDoors, canBashFences))
+                    {
+                        if (verb.CanHitTargetFrom(sPos, thing))
+                        {
+                            float score = ComputeShootingTargetScoreFast(t, thing, searcher, searcherThing, verb, map, ticksGame);
+                            shootTargets.Add(t);
+                            shootScores.Add(score);
+                            if (bestScoreTarget == null || score > bestScore)
+                            {
+                                bestScoreTarget = t;
+                                bestScore = score;
+                            }
+                        }
+                        else if (shootTargets.Count == 0)
+                        {
+                            // Valid target in range that we cannot shoot from current pos -> candidate for Pass 2 (mark high bit = already validated!)
+                            sortKeys[pass2Count++] = ((ulong)(uint)distSqInt << 20) | 0x80000UL | (uint)i;
+                        }
+                    }
+                }
+                else if (shootTargets.Count == 0)
+                {
+                    // Out of shooting range -> defer full validation to Pass 2 only if no shootable target exists!
+                    sortKeys[pass2Count++] = ((ulong)(uint)distSqInt << 20) | (uint)i;
+                }
+            }
+
+            int shootCount = shootTargets.Count;
+            if (shootCount > 0)
+            {
+                if (bestScore < 1f || shootCount == 1)
+                {
+                    __result = bestScoreTarget;
+                }
+                else
+                {
+                    float cutoff = bestScore - 30f;
+                    float totalWeight = 0f;
+                    for (int i = 0; i < shootCount; i++)
+                    {
+                        float s = shootScores[i];
+                        if (s >= cutoff)
+                        {
+                            totalWeight += UnityEngine.Mathf.InverseLerp(cutoff, bestScore, s);
+                        }
+                    }
+                    if (totalWeight <= 0f)
+                    {
+                        __result = bestScoreTarget;
+                    }
+                    else
+                    {
+                        float pick = Rand.Value * totalWeight;
+                        float acc = 0f;
+                        IAttackTarget chosen = bestScoreTarget;
+                        for (int i = 0; i < shootCount; i++)
+                        {
+                            float s = shootScores[i];
+                            if (s >= cutoff)
+                            {
+                                acc += UnityEngine.Mathf.InverseLerp(cutoff, bestScore, s);
+                                if (acc >= pick)
+                                {
+                                    chosen = shootTargets[i];
+                                    break;
+                                }
+                            }
+                        }
+                        __result = chosen;
+                    }
+                }
+                shootTargets.Clear();
+                shootScores.Clear();
+                candidates.Clear();
+                return false;
+            }
+
+            // Pass 2: Zero shootable targets from current position -> exact closest valid target with ascending distance sort & O(1) early stop!
+            if (pass2Count == 0)
+            {
+                __result = null;
+                candidates.Clear();
+                return false;
+            }
+
+            Array.Sort(sortKeys, 0, pass2Count);
+            IAttackTarget closest = null;
+            bool extraReachCheck = needReachIfCantHit && !needReachable;
+
+            for (int k = 0; k < pass2Count; k++)
+            {
+                ulong packed = sortKeys[k];
+                int origIdx = (int)(packed & 0x7FFFFUL);
+                bool alreadyValidated = (packed & 0x80000UL) != 0UL;
+                IAttackTarget t = candidates[origIdx];
+                Thing thing = t.Thing;
+                if (alreadyValidated)
+                {
+                    if (!extraReachCheck || CanReachAttackTargetFast(searcherThing, searcherPawn, thing, map, canBashDoors, canBashFences))
+                    {
+                        closest = t;
+                        break;
+                    }
+                }
+                else
+                {
+                    float distSq = (float)(packed >> 20);
+                    if (ValidateAttackTargetFast(
+                            t, thing, distSq, searcher, searcherThing, searcherPawn, fac, searcherLord,
+                            verb, map, fogGrid, roofGrid, flags, validator, minDistSq, locus, checkLocus,
+                            maxLocusDistSq, canTakeTargetsCloserThanEffectiveMinRange, onlyTargetMachines,
+                            checkExplosive, checkFogged, checkGasLos, searcherInSmoke, losValidator,
+                            checkIgnoreNonCombatant: true, needReachable || extraReachCheck, canBashDoors, canBashFences))
+                    {
+                        closest = t;
+                        break;
+                    }
+                }
+            }
+
+            candidates.Clear();
+            __result = closest;
+            return false;
+        }
+        finally
+        {
+            _tBestTargetFastDepth--;
+        }
+    }
+
+    private static bool ValidateMeleeTargetCore(ref MeleeTargetSearchContext ctx, IAttackTarget t, Thing thing)
+    {
+        if (t == ctx.Searcher || thing == null) return false;
+        if (!ctx.SearcherThing.HostileTo(thing)) return false;
+
+        IntVec3 tPos = thing.Position;
+        if (ctx.HasDutyRadius)
+        {
+            int ddx = tPos.x - ctx.DutyFocus.x;
+            int ddz = tPos.z - ctx.DutyFocus.z;
+            if ((float)(ddx * ddx + ddz * ddz) > ctx.DutyRadiusSq) return false;
+        }
+
+        int dx = tPos.x - ctx.SearcherPos.x;
+        int dz = tPos.z - ctx.SearcherPos.z;
+        float distSq = (float)(dx * dx + dz * dz);
+
+        return ValidateAttackTargetFast(
+            t, thing, distSq, ctx.Searcher, ctx.SearcherThing, ctx.SearcherPawn, ctx.SearcherFac, ctx.SearcherLord,
+            ctx.Verb, ctx.Map, ctx.FogGrid, ctx.RoofGrid, ctx.Flags, ctx.Validator, ctx.MinDistSq, ctx.Locus, ctx.CheckLocus,
+            ctx.MaxLocusDistSq, ctx.CanTakeCloserThanMinRange, ctx.OnlyTargetMachines,
+            ctx.CheckExplosive, ctx.CheckFogged, ctx.CheckGasLos, ctx.SearcherInSmoke, ctx.LosValidator,
+            checkIgnoreNonCombatant: true, needReachable: false, ctx.CanBashDoors, ctx.CanBashFences);
+    }
+
+    private static bool MeleeClosestValidatorCore(Thing x)
+    {
+        if (x is not IAttackTarget t) return false;
+        return ValidateMeleeTargetCore(ref _tMeleeCtx, t, x);
+    }
+
+    private static bool MeleeFloodPassCheckCore(IntVec3 x)
+    {
+        ref MeleeTargetSearchContext ctx = ref _tMeleeCtx;
+        int dx = x.x - ctx.SearcherPos.x;
+        int dz = x.z - ctx.SearcherPos.z;
+        if ((float)(dx * dx + dz * dz) > ctx.MaxMeleeDistSq) return false;
+        if (!x.WalkableBy(ctx.Map, ctx.SearcherPawn)) return false;
+
+        int cellIdx = ctx.CellIndices.CellToIndex(x);
+        Building edifice = ctx.Map.edificeGrid[cellIdx];
+        if (edifice != null)
+        {
+            if (!ctx.CanBashDoors && edifice is Building_Door door && !door.CanPhysicallyPass(ctx.SearcherPawn))
+            {
+                return false;
+            }
+            if (!ctx.CanBashFences && edifice.def.IsFence && ctx.SearcherPawn.FenceBlocked)
+            {
+                return false;
+            }
+        }
+        if ((ctx.MapData == null || (uint)cellIdx >= (uint)ctx.MapData.PawnCountPerCell.Length || ctx.MapData.PawnCountPerCell[cellIdx] != 0) &&
+            PawnUtility.AnyPawnBlockingPathAt(x, ctx.SearcherPawn, actAsIfHadCollideWithPawnsJob: true))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private static bool MeleeFloodProcessorCore(IntVec3 x)
+    {
+        ref MeleeTargetSearchContext ctx = ref _tMeleeCtx;
+        Map map = ctx.Map;
+        Pawn searcherPawn = ctx.SearcherPawn;
+        IntVec3[] adj = GenAdj.AdjacentCells;
+        int sx = ctx.MapSizeX;
+        int sz = ctx.MapSizeZ;
+        CellIndices ci = ctx.CellIndices;
+        ThingGrid tg = map.thingGrid;
+
+        for (int i = 0; i < 8; i++)
+        {
+            IntVec3 c = x + adj[i];
+            if ((uint)c.x >= (uint)sx || (uint)c.z >= (uint)sz) continue;
+            if (!ReachabilityImmediate.CanReachImmediate(x, c, map, PathEndMode.Touch, searcherPawn)) continue;
+
+            List<Thing> things = tg.ThingsListAtFast(ci.CellToIndex(c));
+            int tCount = things.Count;
+            for (int j = 0; j < tCount; j++)
+            {
+                Thing thing = things[j];
+                if (thing is IAttackTarget at &&
+                    ValidateMeleeTargetCore(ref ctx, at, thing) &&
+                    ReachabilityImmediate.CanReachImmediate(c, thing, map, PathEndMode.Touch, searcherPawn) &&
+                    (searcherPawn.CanReachImmediate(thing, PathEndMode.Touch) || map.attackTargetReservationManager.CanReserve(searcherPawn, at)))
+                {
+                    ctx.FloodResult = at;
                     return true;
                 }
             }
-
-            __result = null;
-            return false;
         }
+        return false;
+    }
 
-        // Fast spatial bound for hostile raiders scanning short weapon range (e.g. BestShootTargetFromCurrentPosition) when only hostile to Player!
-        if (fac != null && maxDist < 65f && fac.HostileTo(Faction.OfPlayer))
+    private static bool ExecuteZeroAllocMeleeBestAttackTarget(
+        IAttackTargetSearcher searcher,
+        Thing searcherThing,
+        Pawn searcherPawn,
+        Faction fac,
+        Verb verb,
+        Map map,
+        MapSpatialCache.MapData data,
+        int ticksGame,
+        TargetScanFlags flags,
+        Predicate<Thing> validator,
+        float minDist,
+        float maxDist,
+        IntVec3 locus,
+        float maxTravelRadiusFromLocus,
+        bool canBashDoors,
+        bool canTakeTargetsCloserThanEffectiveMinRange,
+        bool canBashFences,
+        ref IAttackTarget __result)
+    {
+        if (searcherPawn == null) return true;
+
+        _tBestTargetFastDepth++;
+        MeleeTargetSearchContext prevCtx = _tMeleeCtx;
+        try
         {
-            AttackTargetsCache atc = map.attackTargetsCache;
-            if (atc != null && AttackCacheAggroPawns(atc).Count == 0 && AttackCacheFactionless(atc).Count == 0 && map.listerBuildings.allBuildingsNonColonist.Count == 0)
+            bool hasGas = data == null || data.PreparedTick != ticksGame || data.HasActiveGas;
+            bool checkGasLos = hasGas &&
+                               (flags & TargetScanFlags.LOSBlockableByGas) != TargetScanFlags.None &&
+                               (verb.EquipmentSource == null || !verb.EquipmentSource.TryGetComp<CompUniqueWeapon>(out CompUniqueWeapon uw) || !uw.IgnoreAccuracyMaluses);
+            Func<IntVec3, bool> losValidator = null;
+            bool searcherInSmoke = false;
+            if (checkGasLos)
             {
-                if (!data.HasAnyPlayerTargets)
+                losValidator = data != null
+                    ? (data.BlindSmokeLosValidator ??= (IntVec3 c) => !c.AnyGas(map, GasType.BlindSmoke))
+                    : (IntVec3 c) => !c.AnyGas(map, GasType.BlindSmoke);
+                searcherInSmoke = map.gasGrid.DensityAt(searcherThing.Position, GasType.BlindSmoke) > 0;
+            }
+
+            float effRange = verb.EffectiveRange;
+            float maxLocusDist = maxTravelRadiusFromLocus + effRange;
+            PawnDuty duty = searcherPawn.mindState?.duty;
+            bool hasDutyRadius = duty != null && duty.radius > 0f && !searcherPawn.InMentalState;
+            float maxMeleeDist = UnityEngine.Mathf.Min(maxDist, 30f);
+
+            _tMeleeCtx = new MeleeTargetSearchContext
+            {
+                Searcher = searcher,
+                SearcherThing = searcherThing,
+                SearcherPawn = searcherPawn,
+                SearcherFac = fac,
+                SearcherLord = searcherPawn.GetLord(),
+                Verb = verb,
+                Map = map,
+                MapData = (data != null && data.PreparedTick == ticksGame) ? data : null,
+                FogGrid = map.fogGrid,
+                RoofGrid = map.roofGrid,
+                CellIndices = map.cellIndices,
+                SearcherPos = searcherThing.Position,
+                MapSizeX = map.Size.x,
+                MapSizeZ = map.Size.z,
+                Flags = flags,
+                Validator = validator,
+                MinDistSq = minDist * minDist,
+                Locus = locus,
+                CheckLocus = maxTravelRadiusFromLocus < 9999f,
+                MaxLocusDistSq = maxLocusDist * maxLocusDist,
+                CanTakeCloserThanMinRange = canTakeTargetsCloserThanEffectiveMinRange,
+                OnlyTargetMachines = verb.IsEMP(),
+                CheckExplosive = searcherThing.def.race != null && (int)searcherThing.def.race.intelligence >= 2,
+                CheckFogged = searcherPawn.IsColonist || fac == Faction.OfPlayer,
+                CheckGasLos = checkGasLos,
+                SearcherInSmoke = searcherInSmoke,
+                LosValidator = losValidator,
+                CanBashDoors = canBashDoors,
+                CanBashFences = canBashFences,
+                HasDutyRadius = hasDutyRadius,
+                DutyFocus = hasDutyRadius ? duty.focus.Cell : default,
+                DutyRadiusSq = hasDutyRadius ? (duty.radius * duty.radius) : 0f,
+                MaxMeleeDistSq = maxMeleeDist * maxMeleeDist,
+                FloodResult = null
+            };
+
+            IAttackTarget attackTarget2 = (IAttackTarget)GenClosest.ClosestThingReachable(
+                searcherThing.Position,
+                map,
+                ThingRequest.ForGroup(ThingRequestGroup.AttackTarget),
+                PathEndMode.Touch,
+                TraverseParms.For(searcherPawn, Danger.Deadly, TraverseMode.ByPawn, canBashDoors, alwaysUseAvoidGrid: false, canBashFences),
+                maxDist,
+                _meleeClosestValidator,
+                null,
+                0,
+                (maxDist > 800f) ? (-1) : 40);
+
+            if (attackTarget2 != null && PawnUtility.ShouldCollideWithPawns(searcherPawn))
+            {
+                // When ClosestThingReachable searched all regions (maxDist > 800f), attackTarget2 is provably the globally closest reachable valid target.
+                // If even attackTarget2 is > (maxMeleeDist + 6) tiles away, no valid target can exist within FindBestReachableMeleeTarget's 30-tile radius!
+                float target2DistSq = (searcherPawn.Position - attackTarget2.Thing.Position).LengthHorizontalSquared;
+                float skipFloodThresh = maxMeleeDist + 6f;
+                if (maxDist <= 800f || target2DistSq <= skipFloodThresh * skipFloodThresh)
                 {
-                    __result = null;
-                    return false;
-                }
-                int pad = (int)Math.Ceiling(maxDist) + 2;
-                IntVec3 pos = searcherThing.Position;
-                if (pos.x < data.ColonistMinX - pad || pos.x > data.ColonistMaxX + pad ||
-                    pos.z < data.ColonistMinZ - pad || pos.z > data.ColonistMaxZ + pad)
-                {
-                    __result = null;
-                    return false;
+                    _tMeleeCtx.FloodResult = null;
+                    map.floodFiller.FloodFill(searcherPawn.Position, _meleeFloodPassCheck, _meleeFloodProcessor, int.MaxValue, rememberParents: false, null);
+                    IAttackTarget attackTarget3 = _tMeleeCtx.FloodResult;
+                    if (attackTarget3 != null)
+                    {
+                        float d2 = UnityEngine.Mathf.Sqrt(target2DistSq);
+                        float d3 = (searcherPawn.Position - attackTarget3.Thing.Position).LengthHorizontal;
+                        if (UnityEngine.Mathf.Abs(d2 - d3) < 50f)
+                        {
+                            attackTarget2 = attackTarget3;
+                        }
+                    }
                 }
             }
-        }
 
-        return true;
+            __result = attackTarget2;
+            return false;
+        }
+        finally
+        {
+            _tMeleeCtx = prevCtx;
+            _tBestTargetFastDepth--;
+        }
     }
 
     public static void BestAttackTargetFinalizer((Thing prevSearcher, float prevMaxDistSq) __state)
@@ -1525,6 +2364,7 @@ public static class FastWorkAndSearchPatches
         if (player == null || atc == null)
         {
             data.PlayerHasZeroHostiles = false;
+            data.HasActiveThreatToPlayer = false;
             data.PlayerHostileCount = 0;
             return;
         }
@@ -1536,6 +2376,7 @@ public static class FastWorkAndSearchPatches
         if (maxPossible == 0)
         {
             data.PlayerHasZeroHostiles = true;
+            data.HasActiveThreatToPlayer = false;
             data.PlayerHostileCount = 0;
             return;
         }
@@ -1549,11 +2390,16 @@ public static class FastWorkAndSearchPatches
         MapSpatialCache.HostileEntry[] arr = data.PlayerHostiles;
         int n = 0;
         int minX = int.MaxValue, maxX = int.MinValue, minZ = int.MaxValue, maxZ = int.MinValue;
+        bool anyActiveThreat = false;
 
         foreach (IAttackTarget t in facHostiles)
         {
             Thing th = t?.Thing;
             if (th == null || !th.Spawned) continue;
+            if (!anyActiveThreat && GenHostility.IsActiveThreatToPlayer(t))
+            {
+                anyActiveThreat = true;
+            }
             IntVec3 p = th.Position;
             if (p.x < minX) minX = p.x;
             if (p.x > maxX) maxX = p.x;
@@ -1564,6 +2410,10 @@ public static class FastWorkAndSearchPatches
         foreach (Pawn pwn in aggro)
         {
             if (pwn == null || !pwn.Spawned) continue;
+            if (!anyActiveThreat && GenHostility.IsActiveThreatToPlayer(pwn))
+            {
+                anyActiveThreat = true;
+            }
             IntVec3 p = pwn.Position;
             if (p.x < minX) minX = p.x;
             if (p.x > maxX) maxX = p.x;
@@ -1574,6 +2424,10 @@ public static class FastWorkAndSearchPatches
         foreach (Pawn pwn in factionless)
         {
             if (pwn == null || !pwn.Spawned) continue;
+            if (!anyActiveThreat && GenHostility.IsActiveThreatToPlayer(pwn))
+            {
+                anyActiveThreat = true;
+            }
             IntVec3 p = pwn.Position;
             if (p.x < minX) minX = p.x;
             if (p.x > maxX) maxX = p.x;
@@ -1583,6 +2437,7 @@ public static class FastWorkAndSearchPatches
         }
 
         data.PlayerHostileCount = n;
+        data.HasActiveThreatToPlayer = anyActiveThreat;
         if (n == 0)
         {
             data.PlayerHasZeroHostiles = true;
@@ -2494,6 +3349,10 @@ public static class FastWorkAndSearchPatches
         }
 
         List<Zone> zones = map.zoneManager.AllZones;
+        if (zones.Count > 0)
+        {
+            map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+        }
         for (int i = 0; i < zones.Count; i++)
         {
             if (zones[i] is not Zone_Growing growZone) continue;
@@ -2574,9 +3433,22 @@ public static class FastWorkAndSearchPatches
                     return false;
                 }
             }
-            if (checkSeasonPerCell && !PlantUtility.GrowthSeasonNow(c, map, wanted))
+            if (checkSeasonPerCell)
             {
-                return false;
+                Room room = map.regionGrid.GetValidRegionAt_NoRebuild(c)?.Room;
+                if (room != null)
+                {
+                    float temp = room.Temperature;
+                    PlantProperties pp = wanted.plant;
+                    if (!(temp > pp.minGrowthTemperature && temp < pp.maxGrowthTemperature))
+                    {
+                        return false;
+                    }
+                }
+                else if (!PlantUtility.GrowthSeasonNow(c, map, wanted))
+                {
+                    return false;
+                }
             }
         }
         return true;
@@ -3527,7 +4399,68 @@ public static class FastWorkAndSearchPatches
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
-        return true;
+
+        // Zero-allocation BFS fallback (eliminates 2 closures + display class per EnemiesAreNearby cache miss!)
+        EnemiesNearbyBfsContext prevEnemiesCtx = _tEnemiesCtx;
+        try
+        {
+            _tEnemiesCtx = new EnemiesNearbyBfsContext
+            {
+                Pawn = pawn,
+                PawnPos = pawn.Position,
+                Tp = passDoors ? TraverseParms.For(TraverseMode.PassDoors) : TraverseParms.For(pawn),
+                MaxDistSq = maxDistance > 0f ? (maxDistance * maxDistance) : 0f,
+                MaxCount = maxCount,
+                Count = 0,
+                HasMaxDist = maxDistance > 0f,
+                Invisible = invisible
+            };
+            RegionTraverser.BreadthFirstTraverse(pawn.Position, map, _enemiesEntryPred, _enemiesRegionProc, regionsToScan);
+            __result = _tEnemiesCtx.Count >= maxCount;
+            if (__state != 0UL)
+            {
+                int eIdx = (int)(((__state * 0x9E3779B97F4A7C15UL) >> 52) & EnemiesCacheMask);
+                ref ReachSlot eSlot = ref EnemiesNearbyCache[eIdx];
+                eSlot.Key = __state;
+                eSlot.Epoch = _reachEpoch;
+                eSlot.ExpireTick = ticksGame + 45;
+                eSlot.Result = __result;
+                __state = 0UL;
+            }
+            return false;
+        }
+        finally
+        {
+            _tEnemiesCtx = prevEnemiesCtx;
+        }
+    }
+
+    private static bool EnemiesNearbyEntryCore(Region from, Region to)
+    {
+        return to.Allows(_tEnemiesCtx.Tp, isDestination: false);
+    }
+
+    private static bool EnemiesNearbyProcCore(Region r)
+    {
+        ref EnemiesNearbyBfsContext ctx = ref _tEnemiesCtx;
+        List<Thing> list = r.ListerThings.ThingsInGroup(ThingRequestGroup.AttackTarget);
+        int len = list.Count;
+        Pawn pawn = ctx.Pawn;
+        IntVec3 pPos = ctx.PawnPos;
+        bool hasMaxDist = ctx.HasMaxDist;
+        float maxDistSq = ctx.MaxDistSq;
+        bool invisible = ctx.Invisible;
+        for (int i = 0; i < len; i++)
+        {
+            Thing thing = list[i];
+            if ((!hasMaxDist || (thing.Position - pPos).LengthHorizontalSquared <= maxDistSq) &&
+                thing.HostileTo(pawn) &&
+                (invisible || thing is not Pawn pawn2 || !pawn2.IsPsychologicallyInvisible()))
+            {
+                ctx.Count++;
+            }
+        }
+        return ctx.Count >= ctx.MaxCount;
     }
 
     public static void EnemiesAreNearbyPostfix(bool __result, ulong __state)
@@ -3600,12 +4533,25 @@ public static class FastWorkAndSearchPatches
         }
     }
 
-    public static void TryRebuildDirtyRegionsPrefix(RegionAndRoomUpdater __instance)
+    public static bool TryRebuildDirtyRegionsPrefix(RegionAndRoomUpdater __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null && __instance.AnythingToRebuild)
+        if (__instance == null) return true;
+        Map map = FieldAccess.RegionUpdaterMap(__instance);
+        bool initialized = FieldAccess.RegionUpdaterInitialized(__instance);
+        bool anyDirty = map != null && map.regionDirtyer.AnyDirty;
+        if (initialized && !anyDirty)
+        {
+            if (RimTurboMod.Settings.enableOptimizations && !_extTryRebuildDirtyRegions)
+            {
+                return false;
+            }
+            return true;
+        }
+        if (ParallelPreTickEngine.InParallelPhase)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
+        return true;
     }
 
     // --- 5b. Ranged Verb.CanHitTargetFrom Aiming Cache (Eliminates per-tick duplicate ShootLine raycasts during Stance_Warmup!) ---

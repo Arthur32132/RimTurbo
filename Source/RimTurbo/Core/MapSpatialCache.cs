@@ -29,11 +29,21 @@ public static class MapSpatialCache
         // Per-cell style dominance cache: packed atomically as ((ulong)styleValBits << 32) | (uint)wantTag
         public ulong[] CellStylePacked;
         public int StyleEpoch = 1;
+        public bool StyleIndexBuilt;
+        public bool StyleIndexDirty = true;
+        public int[] StyledCellIndices = new int[64];
+        public int[] StyledCellPos;
+        public int StyledCellCount;
 
         // Ritual lord, BloodRain, camera rect & constant-think-tree O(1) map flags
         public bool HasActiveRitualLord;
         public bool HasAutoJoinableCaravan;
         public bool HasActiveBloodRain;
+        public bool HasSkullspikes;
+        public bool SkullspikesDirty = true;
+        public bool HasAnySnow;
+        public bool HasChimera;
+        public Func<IntVec3, bool> BlindSmokeLosValidator;
         public bool IsCurrentDrawnMap;
         public bool IsUltrafastSpeed;
         public CellRect PaddedCameraRect;
@@ -41,21 +51,27 @@ public static class MapSpatialCache
         public bool HasVacuum;
         public bool HasAnyVacuumExposedPawn;
         public bool HasGravEngine;
+        public bool GravEngineDirty = true;
         public bool HasActiveGravEngineOrders;
         public bool HasAlwaysFlee;
         public bool HasActiveGas;
         public bool HasAnyPollution;
         public bool HasAnyHaulSource;
         public int FireCount;
+        public bool FireCountDirty = true;
         public int CachedDayTick;
+        public int CachedHourInteger;
         public int CachedExpectationIndex;
+        public bool HasAnyExtraFactionQuestParts;
         public bool HasAnyPlayerTargets;
         public int ColonistMinX, ColonistMaxX, ColonistMinZ, ColonistMaxZ;
         public bool PlayerHasZeroHostiles;
+        public bool HasActiveThreatToPlayer;
         public int PlayerHostileCount;
         public int HostileMinX, HostileMaxX, HostileMinZ, HostileMaxZ;
         public HostileEntry[] PlayerHostiles = new HostileEntry[64];
         public int ObstacleEpoch = 1;
+        public int ObserveEpoch = 1;
         public int MedicalCheckTick = -1;
         public int DownedOrInBedCount;
         public int DownedUnbeddedCount;
@@ -80,6 +96,20 @@ public static class MapSpatialCache
 
     private static MapData[] _byMapIndex = new MapData[32];
     private static int _epochSeed = 1000;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ThingDef, bool> DefHasRelicContainerCache = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<TerrainDef, bool> TerrainHasStyleDomCache = new();
+    private static System.Reflection.MethodInfo _miGetStyleDomCells;
+    private static System.Reflection.MethodInfo _miGetStyleDomThing;
+    private static volatile bool _extStyleDominance;
+
+    internal static bool HasExternalStyleDominancePatch => _extStyleDominance;
+
+    public static void RefreshExternalPatchFlags()
+    {
+        _extStyleDominance =
+            ModCompatibility.HasExternalHarmonyPatch(_miGetStyleDomCells) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miGetStyleDomThing);
+    }
 
     private static int NextMapEpochBase()
     {
@@ -166,6 +196,7 @@ public static class MapSpatialCache
                         Map = map,
                         Area = area,
                         ObstacleEpoch = epochBase,
+                        ObserveEpoch = epochBase,
                         ItemChangeEpoch = epochBase,
                         PawnCountPerCell = new byte[area],
                         CellBeautyPacked = new ulong[area],
@@ -266,7 +297,9 @@ public static class MapSpatialCache
         CellIndices cellIndices = map.cellIndices;
         Faction playerFac = Faction.OfPlayerSilentFail;
         bool checkVacExp = ModsConfig.OdysseyActive && map.Biome?.inVacuum == true && HediffDefOf.VacuumExposure != null;
+        bool anomalyActive = ModsConfig.AnomalyActive;
         bool anyVacExposed = false;
+        bool anyChimera = false;
         int cMinX = int.MaxValue, cMaxX = int.MinValue, cMinZ = int.MaxValue, cMaxZ = int.MinValue;
         bool anyPlayer = false;
         int dCount = 0;
@@ -288,6 +321,10 @@ public static class MapSpatialCache
             {
                 anyVacExposed = true;
             }
+            if (anomalyActive && !anyChimera && p.RaceProps.IsAnomalyEntity && !p.Downed && p.mindState?.duty?.def == DutyDefOf.ChimeraAttack)
+            {
+                anyChimera = true;
+            }
             if (playerFac != null && p.Faction == playerFac)
             {
                 anyPlayer = true;
@@ -298,6 +335,7 @@ public static class MapSpatialCache
             }
         }
         data.HasAnyVacuumExposedPawn = anyVacExposed;
+        data.HasChimera = anyChimera;
         data.DirtyPawnCellCount = dCount;
         if (playerFac != null && map.listerBuildings?.allBuildingsColonistCombatTargets != null)
         {
@@ -339,8 +377,13 @@ public static class MapSpatialCache
                 {
                     hasAutoCaravan = true;
                 }
+                if (anomalyActive && !anyChimera && lt is LordToil_ChimeraAttack)
+                {
+                    anyChimera = true;
+                }
             }
         }
+        data.HasChimera = anyChimera;
         data.HasActiveRitualLord = hasRitual;
         data.HasAutoJoinableCaravan = hasAutoCaravan;
         data.HasActiveBloodRain = ModsConfig.AnomalyActive &&
@@ -364,32 +407,65 @@ public static class MapSpatialCache
 
         // 5. Precompute O(1) ConstantThinkTree & PawnTickInterval map flags once per tick
         data.HasVacuum = ModsConfig.OdysseyActive && map.Biome?.inVacuum == true;
-        bool hasGrav = false;
         bool hasGravOrders = false;
         if (ModsConfig.OdysseyActive && ThingDefOf.GravEngine != null)
         {
-            List<Thing> gravs = map.listerThings.ThingsOfDef(ThingDefOf.GravEngine);
-            hasGrav = gravs.Count > 0;
-            for (int g = 0; g < gravs.Count; g++)
+            if (data.GravEngineDirty)
             {
-                if (gravs[g] is Building_GravEngine bge &&
-                    ((bge.pawnsToBoard != null && bge.pawnsToBoard.Count > 0) ||
-                     (bge.pawnsToLeave != null && bge.pawnsToLeave.Count > 0)))
+                data.HasGravEngine = map.listerThings.ThingsOfDef(ThingDefOf.GravEngine).Count > 0;
+                data.GravEngineDirty = false;
+            }
+            if (data.HasGravEngine)
+            {
+                List<Thing> gravs = map.listerThings.ThingsOfDef(ThingDefOf.GravEngine);
+                for (int g = 0; g < gravs.Count; g++)
                 {
-                    hasGravOrders = true;
-                    break;
+                    if (gravs[g] is Building_GravEngine bge &&
+                        ((bge.pawnsToBoard != null && bge.pawnsToBoard.Count > 0) ||
+                         (bge.pawnsToLeave != null && bge.pawnsToLeave.Count > 0)))
+                    {
+                        hasGravOrders = true;
+                        break;
+                    }
                 }
             }
         }
-        data.HasGravEngine = hasGrav;
+        else
+        {
+            data.HasGravEngine = false;
+        }
         data.HasActiveGravEngineOrders = hasGravOrders;
         data.HasAlwaysFlee = map.listerThings.ThingsInGroup(ThingRequestGroup.AlwaysFlee).Count > 0;
         data.HasActiveGas = map.gasGrid?.CalculateGasEffects == true;
         data.HasAnyPollution = ModsConfig.BiotechActive && map.pollutionGrid?.TotalPollution > 0;
         data.HasAnyHaulSource = map.haulDestinationManager?.AllHaulSourcesListInPriorityOrder.Count > 0;
-        data.FireCount = map.listerThings.ThingsOfDef(ThingDefOf.Fire).Count;
+        if (ModsConfig.IdeologyActive && ThingDefOf.Skullspike != null)
+        {
+            if (data.SkullspikesDirty)
+            {
+                data.HasSkullspikes = map.listerThings.ThingsOfDef(ThingDefOf.Skullspike).Count > 0;
+                data.SkullspikesDirty = false;
+            }
+        }
+        else
+        {
+            data.HasSkullspikes = false;
+        }
+        data.HasAnySnow = map.snowGrid != null && map.snowGrid.TotalDepth > 0.0001f;
+        if (data.FireCountDirty)
+        {
+            data.FireCount = map.listerThings.ThingsOfDef(ThingDefOf.Fire).Count;
+            data.FireCountDirty = false;
+        }
         data.CachedDayTick = GenLocalDate.DayTick(map);
+        data.CachedHourInteger = GenLocalDate.HourInteger(map);
+        data.HasAnyExtraFactionQuestParts = (Find.QuestManager?.ExtraFactionQuestParts?.Count ?? 0) > 0;
         FastWorkAndSearchPatches.PopulatePlayerHostilesForTick(map, data);
+
+        if (ModsConfig.IdeologyActive && (!data.StyleIndexBuilt || data.StyleIndexDirty))
+        {
+            RebuildStyleIndex(data);
+        }
 
         // 6. Refresh PlantGrower building cache every 120 ticks (unsigned handles rollback safely)
         if ((uint)(ticksGame - data.PlantGrowersSyncTick) >= 120u)
@@ -480,10 +556,21 @@ public static class MapSpatialCache
             AccessTools.Method(typeof(BeautyUtility), nameof(BeautyUtility.AverageBeautyPerceptible)),
             prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(AverageBeautyPerceptiblePrefix)) { priority = Priority.Last });
 
-        // Replace IdeoUtility.GetStyleDominanceFromCellsCenteredOn with our fast room/thread-safe implementation
-        harmony.Patch(
-            AccessTools.Method(typeof(IdeoUtility), nameof(IdeoUtility.GetStyleDominanceFromCellsCenteredOn)),
-            prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(GetStyleDominancePrefix)) { priority = Priority.Last });
+        // Replace IdeoUtility.GetStyleDominanceFromCellsCenteredOn with our fast room/sparse-index thread-safe implementation
+        _miGetStyleDomCells = AccessTools.Method(typeof(IdeoUtility), nameof(IdeoUtility.GetStyleDominanceFromCellsCenteredOn));
+        _miGetStyleDomThing = AccessTools.Method(typeof(IdeoUtility), "GetStyleDominance", new[] { typeof(Thing), typeof(Ideo) });
+        if (_miGetStyleDomCells != null)
+        {
+            harmony.Patch(
+                _miGetStyleDomCells,
+                prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(GetStyleDominancePrefix)) { priority = Priority.Last });
+        }
+
+        var setStyleDef = AccessTools.Method(typeof(ThingStyleHelper), nameof(ThingStyleHelper.SetStyleDef));
+        if (setStyleDef != null)
+        {
+            harmony.Patch(setStyleDef, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnThingStyleChanged)));
+        }
 
         // Replace GenTicks.GetCameraUpdateRate with O(1) precomputed camera CellRect lookup
         harmony.Patch(
@@ -499,6 +586,8 @@ public static class MapSpatialCache
         // Fast SteadyEnvironmentEffectsTick (eliminates ~38x/tick redundant TryRebuildDirtyRegionsAndRooms, TerrainAt, empty sandGrid/snowGrid/gasGrid ops!)
         var steadyTick = AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.SteadyEnvironmentEffectsTick));
         if (steadyTick != null) harmony.Patch(steadyTick, prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(SteadyEnvironmentEffectsTickPrefix)) { priority = Priority.Last });
+
+        RefreshExternalPatchFlags();
     }
 
     public static void OnThingStackChanged(Thing t)
@@ -847,15 +936,88 @@ public static class MapSpatialCache
                 {
                     data.ObstacleEpoch++;
                     if (data.ObstacleEpoch <= 0) data.ObstacleEpoch = 1;
-                    data.RoomStyleCache.Clear();
-                    data.StyleEpoch = (data.StyleEpoch + 1) & 0xFFFFF;
-                    if (data.StyleEpoch == 0) data.StyleEpoch = 1;
                     if (t is Building_PlantGrower)
                     {
                         data.PlantGrowersSyncTick = -999;
                     }
                 }
             }
+        }
+        if (map != null)
+        {
+            if (t is Fire)
+            {
+                MapData fData = GetOrCreate(map);
+                if (fData != null) fData.FireCountDirty = true;
+            }
+            if (ModsConfig.OdysseyActive && ThingDefOf.GravEngine != null && t.def == ThingDefOf.GravEngine)
+            {
+                MapData gData = GetOrCreate(map);
+                if (gData != null) gData.GravEngineDirty = true;
+            }
+            if (t is Corpse || t is IObservedThoughtGiver || (t.def.building != null && !t.def.building.isNaturalRock && t.def.StatBaseDefined(StatDefOf.TerrorSource)))
+            {
+                MapData obsData = GetOrCreate(map);
+                if (obsData != null)
+                {
+                    obsData.ObserveEpoch++;
+                    if (obsData.ObserveEpoch <= 0) obsData.ObserveEpoch = 1;
+                }
+            }
+            if (ModsConfig.IdeologyActive)
+            {
+                if (ThingDefOf.Skullspike != null && t.def == ThingDefOf.Skullspike)
+                {
+                    MapData skData = GetOrCreate(map);
+                    if (skData != null)
+                    {
+                        skData.SkullspikesDirty = true;
+                        if (!isDeregister) skData.HasSkullspikes = true;
+                    }
+                }
+                if (ThingHasActiveStylePotential(t))
+                {
+                    MapData stData = GetOrCreate(map);
+                    if (stData != null)
+                    {
+                        UpdateStyledCellIncremental(stData, c);
+                        stData.RoomStyleCache.Clear();
+                        stData.StyleEpoch = (stData.StyleEpoch + 1) & 0xFFFFF;
+                        if (stData.StyleEpoch == 0) stData.StyleEpoch = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    public static void OnThingStyleChanged(Thing thing)
+    {
+        Map map = thing?.Map;
+        if (map == null) return;
+        MapData data = GetOrCreate(map);
+        if (data != null)
+        {
+            if (data.StyleIndexBuilt && !data.StyleIndexDirty)
+            {
+                if (thing.Spawned)
+                {
+                    CellRect rect = thing.OccupiedRect();
+                    for (int z = rect.minZ; z <= rect.maxZ; z++)
+                    {
+                        for (int x = rect.minX; x <= rect.maxX; x++)
+                        {
+                            UpdateStyledCellIncremental(data, new IntVec3(x, 0, z));
+                        }
+                    }
+                }
+            }
+            else
+            {
+                data.StyleIndexDirty = true;
+            }
+            data.RoomStyleCache.Clear();
+            data.StyleEpoch = (data.StyleEpoch + 1) & 0xFFFFF;
+            if (data.StyleEpoch == 0) data.StyleEpoch = 1;
         }
     }
 
@@ -866,6 +1028,21 @@ public static class MapSpatialCache
         MapData data = GetOrCreate(map);
         if (data != null)
         {
+            if (ModsConfig.IdeologyActive)
+            {
+                if (data.StyleIndexBuilt && !data.StyleIndexDirty)
+                {
+                    UpdateStyledCellIncremental(data, c);
+                }
+                else
+                {
+                    TerrainDef td = c.InBounds(map) ? __instance.TerrainAt(c) : null;
+                    if (data.StyledCellCount > 0 || !data.StyleIndexBuilt || TerrainHasStyleDominance(td))
+                    {
+                        data.StyleIndexDirty = true;
+                    }
+                }
+            }
             data.RoomStyleCache.Clear();
             data.StyleEpoch = (data.StyleEpoch + 1) & 0xFFFFF;
             if (data.StyleEpoch == 0) data.StyleEpoch = 1;
@@ -1126,13 +1303,169 @@ public static class MapSpatialCache
         return result;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool DefHasRelicContainer(ThingDef def)
+    {
+        if (def == null || def.comps == null || def.comps.Count == 0) return false;
+        return DefHasRelicContainerCache.GetOrAdd(def, static d => d.HasComp(typeof(CompRelicContainer)));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TerrainHasStyleDominance(TerrainDef td)
+    {
+        if (td == null) return false;
+        return TerrainHasStyleDomCache.GetOrAdd(td, static t => t.GetStatValueAbstract(StatDefOf.StyleDominance) != 0f);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ThingHasActiveStylePotential(Thing t)
+    {
+        if (t == null) return false;
+        ThingDef def = t.def;
+        if (!def.canGenerateDefaultDesignator) return true;
+        if (t is ThingWithComps twc)
+        {
+            if (twc.compStyleable?.styleDef != null) return true;
+            if (DefHasRelicContainer(def)) return true;
+        }
+        return false;
+    }
+
+    internal static void EnsureStyleIndexCleanOnMainThread(MapData data)
+    {
+        if (data != null && (!data.StyleIndexBuilt || data.StyleIndexDirty))
+        {
+            RebuildStyleIndex(data);
+        }
+    }
+
+    private static void UpdateStyledCellIncremental(MapData data, IntVec3 c)
+    {
+        if (!data.StyleIndexBuilt || data.StyleIndexDirty) return;
+        Map map = data.Map;
+        if (map == null || !c.InBounds(map)) return;
+        int[] posArr = data.StyledCellPos;
+        if (posArr == null || posArr.Length < data.Area)
+        {
+            data.StyleIndexDirty = true;
+            return;
+        }
+
+        int cellIdx = map.cellIndices.CellToIndex(c);
+        if ((uint)cellIdx >= (uint)posArr.Length) return;
+
+        bool styled = TerrainHasStyleDominance(map.terrainGrid.TerrainAt(cellIdx));
+        if (!styled)
+        {
+            List<Thing> things = map.thingGrid.ThingsListAtFast(cellIdx);
+            int tCount = things.Count;
+            for (int j = 0; j < tCount; j++)
+            {
+                if (ThingHasActiveStylePotential(things[j]))
+                {
+                    styled = true;
+                    break;
+                }
+            }
+        }
+
+        int curPos = posArr[cellIdx];
+        if (styled)
+        {
+            if (curPos < 0)
+            {
+                int count = data.StyledCellCount;
+                int[] indices = data.StyledCellIndices;
+                if (count >= indices.Length)
+                {
+                    Array.Resize(ref indices, Math.Max(indices.Length * 2, 128));
+                    data.StyledCellIndices = indices;
+                }
+                indices[count] = cellIdx;
+                posArr[cellIdx] = count;
+                data.StyledCellCount = count + 1;
+            }
+        }
+        else if (curPos >= 0)
+        {
+            int newCount = data.StyledCellCount - 1;
+            int[] indices = data.StyledCellIndices;
+            if (curPos != newCount && newCount >= 0)
+            {
+                int movedCell = indices[newCount];
+                indices[curPos] = movedCell;
+                posArr[movedCell] = curPos;
+            }
+            posArr[cellIdx] = -1;
+            data.StyledCellCount = newCount < 0 ? 0 : newCount;
+        }
+    }
+
+    private static void RebuildStyleIndex(MapData data)
+    {
+        Map map = data.Map;
+        if (map == null) return;
+        int area = data.Area;
+        TerrainGrid terrGrid = map.terrainGrid;
+        ThingGrid thingGrid = map.thingGrid;
+        int[] indices = data.StyledCellIndices;
+        int[] posArr = data.StyledCellPos;
+        if (posArr == null || posArr.Length != area)
+        {
+            posArr = data.StyledCellPos = new int[area];
+        }
+        Array.Fill(posArr, -1);
+        int count = 0;
+
+        for (int i = 0; i < area; i++)
+        {
+            bool styled = TerrainHasStyleDominance(terrGrid.TerrainAt(i));
+            if (!styled)
+            {
+                List<Thing> things = thingGrid.ThingsListAtFast(i);
+                int tCount = things.Count;
+                for (int j = 0; j < tCount; j++)
+                {
+                    if (ThingHasActiveStylePotential(things[j]))
+                    {
+                        styled = true;
+                        break;
+                    }
+                }
+            }
+            if (styled)
+            {
+                if (count >= indices.Length)
+                {
+                    Array.Resize(ref indices, Math.Max(indices.Length * 2, 128));
+                    data.StyledCellIndices = indices;
+                }
+                posArr[i] = count;
+                indices[count++] = i;
+            }
+        }
+
+        data.StyledCellCount = count;
+        data.StyleIndexBuilt = true;
+        data.StyleIndexDirty = false;
+    }
+
     public static bool GetStyleDominancePrefix(IntVec3 center, IntVec3 rootCell, Map map, Ideo ideo, ref float __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableRoomAndGlowFastPath || ModCompatibility.MultiFloorSingleMapActive || map == null || ideo == null)
+        if (!RimTurboMod.Settings.enableOptimizations ||
+            !RimTurboMod.Settings.enableRoomAndGlowFastPath ||
+            ModCompatibility.MultiFloorSingleMapActive ||
+            _extStyleDominance ||
+            map == null ||
+            ideo == null)
         {
             return true;
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
+        if (!ParallelPreTickEngine.InParallelPhase)
+        {
+            map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+        }
         __result = ComputeStyleDominanceFast(center, rootCell, map, ideo, ticksGame);
         return false;
     }
@@ -1144,6 +1477,17 @@ public static class MapSpatialCache
         if (rootRoom == null) return 0f;
 
         MapData data = GetOrCreate(map);
+        if (data != null)
+        {
+            if (!ParallelPreTickEngine.InParallelPhase && (!data.StyleIndexBuilt || data.StyleIndexDirty))
+            {
+                RebuildStyleIndex(data);
+            }
+            if (data.StyleIndexBuilt && !data.StyleIndexDirty && data.StyledCellCount == 0)
+            {
+                return 0f;
+            }
+        }
 
         // Fast exact cache when single indoor room fits completely inside the 24.9-radius check circle!
         if (data != null && !rootRoom.PsychologicallyOutdoors && !rootRoom.IsDoorway && rootRoom.CellCount <= 900)
@@ -1167,6 +1511,49 @@ public static class MapSpatialCache
         if (checkRooms.Count == 0) return 0f;
 
         float score = 0f;
+        RegionGrid regGrid = map.regionGrid;
+        FogGrid fogGrid = map.fogGrid;
+        int sizeX = map.Size.x;
+        int sizeZ = map.Size.z;
+
+        // Ultra-fast sparse scan when map has fewer styled cells than a full 1,949-cell radial sweep!
+        if (data != null && data.StyleIndexBuilt && !data.StyleIndexDirty && data.StyledCellCount < 600)
+        {
+            int[] styledCells = data.StyledCellIndices;
+            int sCount = data.StyledCellCount;
+            int cx = center.x;
+            int cz = center.z;
+            for (int i = 0; i < sCount; i++)
+            {
+                int cellIdx = styledCells[i];
+                int z = cellIdx / sizeX;
+                int x = cellIdx - z * sizeX;
+                int dx = x - cx;
+                int dz = z - cz;
+                if (dx * dx + dz * dz > 620) continue; // exact GenRadial.NumCellsInRadius(24.9f) integer radius^2 = 620.01
+                IntVec3 c = new IntVec3(x, 0, z);
+                if (fogGrid.IsFogged(c)) continue;
+                Room cr = regGrid.GetValidRegionAt_NoRebuild(c)?.Room;
+                if (cr != null && checkRooms.Contains(cr))
+                {
+                    score += EvalCellStyleCached(c, cellIdx, map, data, ideo);
+                }
+            }
+            if (checkRooms.Count == 1 && !rootRoom.PsychologicallyOutdoors && !rootRoom.IsDoorway && rootRoom.CellCount <= 900)
+            {
+                CellRect ext = rootRoom.ExtentsClose;
+                int maxDx = Math.Max(Math.Abs(ext.minX - center.x), Math.Abs(ext.maxX - center.x));
+                int maxDz = Math.Max(Math.Abs(ext.minZ - center.z), Math.Abs(ext.maxZ - center.z));
+                if (maxDx * maxDx + maxDz * maxDz <= 615)
+                {
+                    long cacheKey = ((long)rootRoom.ID << 32) | (uint)ideo.id;
+                    data.RoomStyleCache[cacheKey] = (score, ticksGame + 900);
+                }
+            }
+            checkRooms.Clear();
+            return score;
+        }
+
         int totalRoomCells = 0;
         bool allBoundedRooms = true;
         foreach (Room r in checkRooms)
@@ -1179,11 +1566,7 @@ public static class MapSpatialCache
             totalRoomCells += r.CellCount;
         }
 
-        RegionGrid regGrid = map.regionGrid;
-        FogGrid fogGrid = map.fogGrid;
-        int sizeX = map.Size.x;
-        int sizeZ = map.Size.z;
-
+        CellIndices cellIndices = map.cellIndices;
         // If the joined indoor rooms have far fewer cells than 1,949 radial cells, iterate room cells directly!
         if (allBoundedRooms && totalRoomCells < 900)
         {
@@ -1193,7 +1576,7 @@ public static class MapSpatialCache
                 {
                     if ((c - center).LengthHorizontalSquared <= 620.01f && !fogGrid.IsFogged(c))
                     {
-                        score += EvalCellStyleCached(c, map, data, ideo);
+                        score += EvalCellStyleCached(c, cellIndices.CellToIndex(c), map, data, ideo);
                     }
                 }
             }
@@ -1223,7 +1606,7 @@ public static class MapSpatialCache
                 Room cr = regGrid.GetValidRegionAt_NoRebuild(c)?.Room;
                 if (cr != null && checkRooms.Contains(cr))
                 {
-                    score += EvalCellStyleCached(c, map, data, ideo);
+                    score += EvalCellStyleCached(c, cellIndices.CellToIndex(c), map, data, ideo);
                 }
             }
         }
@@ -1233,9 +1616,48 @@ public static class MapSpatialCache
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static float EvalCellStyleCached(IntVec3 c, Map map, MapData data, Ideo ideo)
+    private static float GetThingStyleDominanceFast(Thing t, Ideo ideo)
     {
-        int cellIdx = map.cellIndices.CellToIndex(c);
+        if (t == null) return 0f;
+        ThingDef def = t.def;
+        if (t is ThingWithComps twc)
+        {
+            if (DefHasRelicContainer(def))
+            {
+                CompRelicContainer relic = twc.TryGetComp<CompRelicContainer>();
+                if (relic != null && relic.Full)
+                {
+                    CompStyleable cs = (relic.ContainedThing as ThingWithComps)?.compStyleable;
+                    if (cs?.SourcePrecept?.ideo != null)
+                    {
+                        float statVal = t.GetStatValue(StatDefOf.StyleDominance);
+                        return cs.SourcePrecept.ideo == ideo ? statVal : (0f - statVal);
+                    }
+                }
+            }
+            ThingStyleDef styleDef = twc.compStyleable?.styleDef;
+            if (styleDef != null)
+            {
+                float statVal = t.GetStatValue(StatDefOf.StyleDominance);
+                return ideo.GetStyleFor(def) == styleDef ? statVal : (0f - statVal);
+            }
+        }
+        if (!def.canGenerateDefaultDesignator)
+        {
+            float statVal = t.GetStatValue(StatDefOf.StyleDominance);
+            if (ideo.cachedPossibleBuildables.Contains(def) ||
+                (t.StyleSourcePrecept != null && ideo.PreceptsListForReading.Contains(t.StyleSourcePrecept)))
+            {
+                return statVal;
+            }
+            return 0f - statVal;
+        }
+        return 0f;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float EvalCellStyleCached(IntVec3 c, int cellIdx, Map map, MapData data, Ideo ideo)
+    {
         int wantTag = 0;
         if (data != null && (uint)cellIdx < (uint)data.CellStylePacked.Length)
         {
@@ -1250,18 +1672,22 @@ public static class MapSpatialCache
 
         float val = 0f;
         TerrainDef terrain = map.terrainGrid.TerrainAt(cellIdx);
-        if (ideo.cachedPossibleBuildables.Contains(terrain))
+        if (TerrainHasStyleDominance(terrain))
         {
-            val += terrain.GetStatValueAbstract(StatDefOf.StyleDominance);
-        }
-        else if (!terrain.canGenerateDefaultDesignator)
-        {
-            val -= terrain.GetStatValueAbstract(StatDefOf.StyleDominance);
+            if (ideo.cachedPossibleBuildables.Contains(terrain))
+            {
+                val += terrain.GetStatValueAbstract(StatDefOf.StyleDominance);
+            }
+            else if (!terrain.canGenerateDefaultDesignator)
+            {
+                val -= terrain.GetStatValueAbstract(StatDefOf.StyleDominance);
+            }
         }
         List<Thing> things = map.thingGrid.ThingsListAtFast(cellIdx);
-        for (int i = 0; i < things.Count; i++)
+        int tCount = things.Count;
+        for (int i = 0; i < tCount; i++)
         {
-            val += GetThingStyleDominanceDelegate(things[i], ideo);
+            val += GetThingStyleDominanceFast(things[i], ideo);
         }
 
         if (wantTag != 0)
@@ -1271,10 +1697,6 @@ public static class MapSpatialCache
         }
         return val;
     }
-
-    private static readonly Func<Thing, Ideo, float> GetThingStyleDominanceDelegate =
-        AccessTools.Method(typeof(IdeoUtility), "GetStyleDominance", new[] { typeof(Thing), typeof(Ideo) })
-            .CreateDelegate<Func<Thing, Ideo, float>>();
 
     private static void FillJoinedRoomsThreadSafe(Room rootRoom, Map map, HashSet<Room> rooms)
     {

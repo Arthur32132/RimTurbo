@@ -5048,6 +5048,466 @@ public static class BenchmarkRunner
                 postLandingTicksCleanOk,
                 $"StatInstant={statInstantSwapOk}, CompHolderStat={compHolderStatSwapOk}, ThoughtsContext={thoughtsContextInstantOk}, SetFoundationSpatial={foundationSpatialInvalidatedOk}, EpochsAndReindex={epochsAndReindexOk}, SameTickPathWallDetour={sameTickPathFinderWallDetourOk}, SameTickPathDoorDetour={sameTickPathFinderDoorDetourOk}, ColonistBar70AutoCollapse={colonistBarAutoCollapseOk}, PostTicksClean={postLandingTicksCleanOk}, ErrorsDelta={_errorCount - errBefore37}");
 
+            // Test 38: Wave 1 & Wave 2 Incremental StyleIndex, Zero-Alloc Ranged/Melee BestAttackTarget, Reentrancy, EnemiesAreNearby & Harmony Fallback Parity
+            int errBefore38 = _errorCount;
+            bool styleIncParityOk = false;
+            bool styleExtPatchOk = false;
+            bool rangedNearParityOk = false;
+            bool rangedFarParityOk = false;
+            bool meleeNearParityOk = false;
+            bool meleeFarParityOk = false;
+            bool reentrantSearchOk = false;
+            bool enemiesNearbyParityOk = false;
+            bool bestTargetExtPatchOk = false;
+            {
+                bool prevOpt38 = RimTurboMod.Settings.enableOptimizations;
+                bool prevCombat38 = RimTurboMod.Settings.enableCombatTargetCaching;
+                bool prevNeeds38 = RimTurboMod.Settings.enableNeedsAndSocialFastPath;
+                Thing styledThing38 = null;
+                Pawn tester38 = null;
+                Pawn nearHostile38 = null;
+                Pawn farHostile38 = null;
+                Harmony extHarm38 = new Harmony("test.ext.wave12.t38");
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    RimTurboMod.Settings.enableCombatTargetCaching = true;
+                    RimTurboMod.Settings.enableNeedsAndSocialFastPath = true;
+                    MapSpatialCache.PrepareMapForTick(map, Find.TickManager.TicksGame);
+
+                    // 38a. Incremental StyledCellIndices parity + external Harmony yield
+                    if (ModsConfig.IdeologyActive)
+                    {
+                        Ideo ideo38 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p.Ideo != null)?.Ideo
+                                      ?? Faction.OfPlayer?.ideos?.PrimaryIdeo;
+                        ThingDef styleDefThing = DefDatabase<ThingDef>.AllDefsListForReading.FirstOrDefault(
+                            d => d.category == ThingCategory.Building && d.size == IntVec2.One && d.Minifiable && d.HasComp(typeof(CompStyleable)) && d.MadeFromStuff);
+                        ThingStyleDef anyStyle38 = DefDatabase<ThingStyleDef>.AllDefsListForReading.FirstOrDefault();
+                        IntVec3 styleCell38 = IntVec3.Invalid;
+                        for (int x = map.Size.x / 2 - 20; x <= map.Size.x / 2 + 20 && !styleCell38.IsValid; x++)
+                        {
+                            for (int z = map.Size.z / 2 - 20; z <= map.Size.z / 2 + 20; z++)
+                            {
+                                IntVec3 c = new IntVec3(x, 0, z);
+                                if (c.InBounds(map) && c.Standable(map) && !c.Fogged(map) && c.GetEdifice(map) == null && c.GetFirstItem(map) == null)
+                                {
+                                    styleCell38 = c;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (ideo38 != null && styleDefThing != null && anyStyle38 != null && styleCell38.IsValid)
+                        {
+                            MapSpatialCache.MapData mData38 = MapSpatialCache.GetOrCreate(map);
+                            MapSpatialCache.EnsureStyleIndexCleanOnMainThread(mData38);
+                            int styledBefore = mData38.StyledCellCount;
+                            styledThing38 = ThingMaker.MakeThing(styleDefThing, GenStuff.DefaultStuffFor(styleDefThing));
+                            styledThing38.SetStyleDef(anyStyle38);
+                            GenSpawn.Spawn(styledThing38, styleCell38, map);
+                            bool noDirtyRebuild = !mData38.StyleIndexDirty && mData38.StyledCellCount >= styledBefore;
+
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            float optDom1 = IdeoUtility.GetStyleDominanceFromCellsCenteredOn(styleCell38, styleCell38, map, ideo38);
+                            RimTurboMod.Settings.enableOptimizations = false;
+                            float vanDom1 = IdeoUtility.GetStyleDominanceFromCellsCenteredOn(styleCell38, styleCell38, map, ideo38);
+
+                            // External Harmony patch fallback check
+                            _extStyleDomHits38 = 0;
+                            extHarm38.Patch(
+                                AccessTools.Method(typeof(IdeoUtility), nameof(IdeoUtility.GetStyleDominanceFromCellsCenteredOn)),
+                                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtStyleDomPrefix38)));
+                            MapSpatialCache.RefreshExternalPatchFlags();
+                            bool flagSet = MapSpatialCache.HasExternalStyleDominancePatch;
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            _ = IdeoUtility.GetStyleDominanceFromCellsCenteredOn(styleCell38, styleCell38, map, ideo38);
+                            extHarm38.UnpatchAll("test.ext.wave12.t38");
+                            MapSpatialCache.RefreshExternalPatchFlags();
+                            styleExtPatchOk = flagSet && _extStyleDomHits38 > 0 && !MapSpatialCache.HasExternalStyleDominancePatch;
+
+                            styledThing38.Destroy();
+                            styledThing38 = null;
+                            bool countRestored = !mData38.StyleIndexDirty && mData38.StyledCellCount == styledBefore;
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            float optDom2 = IdeoUtility.GetStyleDominanceFromCellsCenteredOn(styleCell38, styleCell38, map, ideo38);
+                            RimTurboMod.Settings.enableOptimizations = false;
+                            float vanDom2 = IdeoUtility.GetStyleDominanceFromCellsCenteredOn(styleCell38, styleCell38, map, ideo38);
+                            RimTurboMod.Settings.enableOptimizations = true;
+
+                            styleIncParityOk = noDirtyRebuild && countRestored &&
+                                               Mathf.Abs(optDom1 - vanDom1) < 0.001f &&
+                                               Mathf.Abs(optDom2 - vanDom2) < 0.001f;
+                        }
+                        else
+                        {
+                            styleIncParityOk = true;
+                            styleExtPatchOk = true;
+                        }
+                    }
+                    else
+                    {
+                        styleIncParityOk = true;
+                        styleExtPatchOk = true;
+                    }
+
+                    // 38b. Zero-Alloc Ranged & Melee BestAttackTarget + Reentrancy + EnemiesAreNearby + External Harmony Fallback
+                    Faction hostileFac38 = Find.FactionManager.AllFactionsListForReading.FirstOrDefault(
+                        f => f != null && !f.IsPlayer && f.HostileTo(Faction.OfPlayer) && f.def.humanlikeFaction);
+                    PawnKindDef colKind38 = PawnKindDefOf.Colonist;
+                    ThingDef rifleDef38 = DefDatabase<ThingDef>.GetNamedSilentFail("Gun_BoltActionRifle")
+                                          ?? DefDatabase<ThingDef>.AllDefsListForReading.FirstOrDefault(d => d.IsRangedWeapon && d.Verbs?.Count > 0 && d.Verbs[0].range >= 20f && d.Verbs[0].range <= 40f);
+                    IntVec3 sCell38 = IntVec3.Invalid;
+                    IntVec3 nearCell38 = IntVec3.Invalid;
+                    IntVec3 farCell38 = IntVec3.Invalid;
+
+                    for (int x = 25; x < map.Size.x - 75 && !sCell38.IsValid; x += 3)
+                    {
+                        for (int z = 25; z < map.Size.z - 25 && !sCell38.IsValid; z += 3)
+                        {
+                            IntVec3 c0 = new IntVec3(x, 0, z);
+                            IntVec3 cNear = new IntVec3(x + 10, 0, z);
+                            IntVec3 cFar = new IntVec3(x + 50, 0, z);
+                            if (c0.Standable(map) && !c0.Fogged(map) &&
+                                cNear.Standable(map) && !cNear.Fogged(map) &&
+                                cFar.Standable(map) && !cFar.Fogged(map) &&
+                                GenSight.LineOfSight(c0, cNear, map, skipFirstCell: true) &&
+                                map.reachability.CanReach(c0, cNear, PathEndMode.Touch, TraverseParms.For(TraverseMode.PassDoors)) &&
+                                map.reachability.CanReach(c0, cFar, PathEndMode.Touch, TraverseParms.For(TraverseMode.PassDoors)))
+                            {
+                                sCell38 = c0;
+                                nearCell38 = cNear;
+                                farCell38 = cFar;
+                            }
+                        }
+                    }
+
+                    if (hostileFac38 != null && colKind38 != null && rifleDef38 != null && sCell38.IsValid)
+                    {
+                        tester38 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(colKind38, Faction.OfPlayer, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, canGeneratePawnRelations: false, allowFood: false, allowAddictions: false));
+                        nearHostile38 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(colKind38, hostileFac38, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, canGeneratePawnRelations: false, allowFood: false, allowAddictions: false));
+                        farHostile38 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(colKind38, hostileFac38, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, canGeneratePawnRelations: false, allowFood: false, allowAddictions: false));
+
+                        GenSpawn.Spawn(tester38, sCell38, map);
+                        GenSpawn.Spawn(nearHostile38, nearCell38, map);
+                        GenSpawn.Spawn(farHostile38, farCell38, map);
+                        tester38.equipment?.DestroyAllEquipment();
+                        ThingWithComps rifle38 = (ThingWithComps)ThingMaker.MakeThing(rifleDef38);
+                        tester38.equipment?.AddEquipment(rifle38);
+
+                        // Advance 1 tick so MapSpatialCache & AttackTargetsCache are freshly prepared
+                        Find.TickManager.DoSingleTick();
+                        MapSpatialCache.PrepareMapForTick(map, Find.TickManager.TicksGame);
+
+                        TargetScanFlags rFlags38 = TargetScanFlags.NeedLOSToPawns | TargetScanFlags.NeedThreat | TargetScanFlags.NeedAutoTargetable | TargetScanFlags.NeedReachableIfCantHitFromMyPos;
+
+                        // Ranged in-range shootable
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        IAttackTarget rNearOpt = AttackTargetFinder.BestAttackTarget(tester38, rFlags38, maxDist: 9999f);
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        IAttackTarget rNearVan = AttackTargetFinder.BestAttackTarget(tester38, rFlags38, maxDist: 9999f);
+                        rangedNearParityOk = ReferenceEquals(rNearOpt, nearHostile38) && ReferenceEquals(rNearVan, nearHostile38);
+
+                        // Ranged out-of-range closest fallback (Pass 2)
+                        Predicate<Thing> onlyFar38 = x => x == farHostile38;
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        IAttackTarget rFarOpt = AttackTargetFinder.BestAttackTarget(tester38, rFlags38, validator: onlyFar38, maxDist: 9999f);
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        IAttackTarget rFarVan = AttackTargetFinder.BestAttackTarget(tester38, rFlags38, validator: onlyFar38, maxDist: 9999f);
+                        rangedFarParityOk = ReferenceEquals(rFarOpt, farHostile38) && ReferenceEquals(rFarVan, farHostile38);
+
+                        // Melee near (<30 tiles) & far (>40 tiles, exercises 36-tile floodfill skip!)
+                        tester38.equipment?.DestroyAllEquipment();
+                        TargetScanFlags mFlags38 = TargetScanFlags.NeedThreat | TargetScanFlags.NeedAutoTargetable;
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        IAttackTarget mNearOpt = AttackTargetFinder.BestAttackTarget(tester38, mFlags38, maxDist: 9999f);
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        IAttackTarget mNearVan = AttackTargetFinder.BestAttackTarget(tester38, mFlags38, maxDist: 9999f);
+                        meleeNearParityOk = ReferenceEquals(mNearOpt, nearHostile38) && ReferenceEquals(mNearVan, nearHostile38);
+
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        IAttackTarget mFarOpt = AttackTargetFinder.BestAttackTarget(tester38, mFlags38, validator: onlyFar38, maxDist: 9999f);
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        IAttackTarget mFarVan = AttackTargetFinder.BestAttackTarget(tester38, mFlags38, validator: onlyFar38, maxDist: 9999f);
+                        meleeFarParityOk = ReferenceEquals(mFarOpt, farHostile38) && ReferenceEquals(mFarVan, farHostile38);
+
+                        // Reentrant validator test (nested BestAttackTarget inside validator for both melee & ranged!)
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        bool nestedHit38 = false;
+                        IAttackTarget reentMelee = AttackTargetFinder.BestAttackTarget(tester38, mFlags38, validator: x =>
+                        {
+                            if (!nestedHit38 && x == nearHostile38)
+                            {
+                                nestedHit38 = true;
+                                _ = AttackTargetFinder.BestAttackTarget(tester38, mFlags38, validator: y => y == farHostile38, maxDist: 9999f);
+                            }
+                            return x == nearHostile38;
+                        }, maxDist: 9999f);
+                        reentrantSearchOk = nestedHit38 && ReferenceEquals(reentMelee, nearHostile38);
+
+                        // Zero-alloc EnemiesAreNearby parity (with hostiles present, then after despawning)
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        bool enOpt1 = PawnUtility.EnemiesAreNearby(tester38, 24, passDoors: true);
+                        bool enOpt2 = PawnUtility.EnemiesAreNearby(tester38, 18, passDoors: false, maxDistance: 20f);
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        bool enVan1 = PawnUtility.EnemiesAreNearby(tester38, 24, passDoors: true);
+                        bool enVan2 = PawnUtility.EnemiesAreNearby(tester38, 18, passDoors: false, maxDistance: 20f);
+
+                        // External Harmony patch on BestAttackTarget must fire and cleanly restore
+                        _extBestTargetHits38 = 0;
+                        extHarm38.Patch(
+                            AccessTools.Method(typeof(AttackTargetFinder), nameof(AttackTargetFinder.BestAttackTarget)),
+                            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtBestTargetPrefix38)));
+                        FastWorkAndSearchPatches.RefreshExternalPatchFlags();
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        _ = AttackTargetFinder.BestAttackTarget(tester38, mFlags38, maxDist: 9999f);
+                        extHarm38.UnpatchAll("test.ext.wave12.t38");
+                        FastWorkAndSearchPatches.RefreshExternalPatchFlags();
+                        bestTargetExtPatchOk = _extBestTargetHits38 > 0;
+
+                        // Destroy hostiles and re-verify EnemiesAreNearby == false
+                        nearHostile38.Destroy();
+                        nearHostile38 = null;
+                        farHostile38.Destroy();
+                        farHostile38 = null;
+                        Find.TickManager.DoSingleTick();
+                        MapSpatialCache.PrepareMapForTick(map, Find.TickManager.TicksGame);
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        bool enOptEmpty = PawnUtility.EnemiesAreNearby(tester38, 24, passDoors: true);
+                        RimTurboMod.Settings.enableOptimizations = false;
+                        bool enVanEmpty = PawnUtility.EnemiesAreNearby(tester38, 24, passDoors: true);
+                        enemiesNearbyParityOk = enOpt1 == enVan1 && enOpt2 == enVan2 && enOpt1 && !enOptEmpty && enOptEmpty == enVanEmpty;
+                    }
+                }
+                finally
+                {
+                    extHarm38.UnpatchAll("test.ext.wave12.t38");
+                    MapSpatialCache.RefreshExternalPatchFlags();
+                    FastWorkAndSearchPatches.RefreshExternalPatchFlags();
+                    if (styledThing38 != null && !styledThing38.Destroyed) styledThing38.Destroy();
+                    if (tester38 != null && !tester38.Destroyed) tester38.Destroy();
+                    if (nearHostile38 != null && !nearHostile38.Destroyed) nearHostile38.Destroy();
+                    if (farHostile38 != null && !farHostile38.Destroyed) farHostile38.Destroy();
+                    RimTurboMod.Settings.enableOptimizations = prevOpt38;
+                    RimTurboMod.Settings.enableCombatTargetCaching = prevCombat38;
+                    RimTurboMod.Settings.enableNeedsAndSocialFastPath = prevNeeds38;
+                    FastWorkAndSearchPatches.ResetAll();
+                }
+            }
+            RecordTest("38_Wave1And2BestAttackTargetMeleeRangedAndStyleIndexParity",
+                _errorCount == errBefore38 &&
+                styleIncParityOk &&
+                styleExtPatchOk &&
+                rangedNearParityOk &&
+                rangedFarParityOk &&
+                meleeNearParityOk &&
+                meleeFarParityOk &&
+                reentrantSearchOk &&
+                enemiesNearbyParityOk &&
+                bestTargetExtPatchOk,
+                $"StyleInc={styleIncParityOk}, StyleExt={styleExtPatchOk}, RangedNear={rangedNearParityOk}, RangedFar={rangedFarParityOk}, MeleeNear={meleeNearParityOk}, MeleeFar={meleeFarParityOk}, Reentrant={reentrantSearchOk}, EnemiesNearby={enemiesNearbyParityOk}, BestTargetExt={bestTargetExtPatchOk}, ErrorsDelta={_errorCount - errBefore38}");
+
+            // Test 39: Wave 1 & Wave 2 PatherTickInline Open-Door/Wall-Repath, Infecter Threshold, Worker Interval & Region/TickInterval Harmony Fallback
+            int errBefore39 = _errorCount;
+            bool patherOpenDoorOk = false;
+            bool patherWallRepathOk = false;
+            bool infecterThresholdOk = false;
+            bool draftedWaitRecordsOk = false;
+            bool extRegionAndIntervalOk = false;
+            {
+                bool prevOpt39 = RimTurboMod.Settings.enableOptimizations;
+                bool prevParallel39 = RimTurboMod.Settings.enableParallelTicking;
+                Building_Door openDoor39 = null;
+                Building blockWall39 = null;
+                Pawn walker39 = null;
+                IntVec3 walkerOrigPos39 = IntVec3.Invalid;
+                bool walkerOrigDraft39 = false;
+                Hediff addedWound39 = null;
+                Harmony extHarm39 = new Harmony("test.ext.wave12.t39");
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    RimTurboMod.Settings.enableParallelTicking = true;
+
+                    // 39a. PatherTickInline fast cell transition across open Building_Door + NeedNewPathReadOnly wall detour
+                    walker39 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p != null && !p.Downed && !p.Dead && p.pather != null && p.drafter != null && p.records != null);
+                    IntVec3 start39 = IntVec3.Invalid;
+                    for (int x = 20; x < map.Size.x - 30 && !start39.IsValid; x += 2)
+                    {
+                        for (int z = 20; z < map.Size.z - 20 && !start39.IsValid; z += 2)
+                        {
+                            bool clearCorridor = true;
+                            for (int dx = 0; dx <= 7; dx++)
+                            {
+                                IntVec3 c = new IntVec3(x + dx, 0, z);
+                                if (!c.Standable(map) || c.Fogged(map) || c.GetEdifice(map) != null)
+                                {
+                                    clearCorridor = false;
+                                    break;
+                                }
+                            }
+                            if (clearCorridor && new IntVec3(x + 4, 0, z + 1).Standable(map) && new IntVec3(x + 4, 0, z - 1).Standable(map))
+                            {
+                                start39 = new IntVec3(x, 0, z);
+                            }
+                        }
+                    }
+
+                    if (walker39 != null && start39.IsValid)
+                    {
+                        walkerOrigPos39 = walker39.Position;
+                        walkerOrigDraft39 = walker39.Drafted;
+                        walker39.drafter.Drafted = true;
+                        walker39.Position = start39;
+                        walker39.pather.StopDead();
+                        walker39.jobs.StopAll();
+
+                        IntVec3 doorCell39 = new IntVec3(start39.x + 3, 0, start39.z);
+                        IntVec3 endCell39 = new IntVec3(start39.x + 7, 0, start39.z);
+                        openDoor39 = (Building_Door)ThingMaker.MakeThing(ThingDefOf.Door, ThingDefOf.WoodLog);
+                        openDoor39.SetFaction(Faction.OfPlayer);
+                        GenSpawn.Spawn(openDoor39, doorCell39, map);
+                        AccessTools.Method(typeof(Building_Door), "DoorOpen")?.Invoke(openDoor39, new object[] { 240 });
+                        FieldAccess.DoorOpenInt(openDoor39) = true;
+                        FieldAccess.DoorTicksSinceOpen(openDoor39) = 240;
+                        map.reachability.ClearCache();
+
+                        walker39.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, endCell39));
+                        for (int t = 0; t < 220; t++)
+                        {
+                            Find.TickManager.DoSingleTick();
+                            if (walker39.Position == endCell39) break;
+                        }
+                        patherOpenDoorOk = walker39.Position == endCell39;
+
+                        openDoor39.Destroy();
+                        openDoor39 = null;
+
+                        // Mid-path wall placement -> NeedNewPathReadOnly must detect blocked cell at IsHashIntervalTick(30) and repath around!
+                        walker39.Position = start39;
+                        walker39.pather.StopDead();
+                        walker39.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, endCell39));
+                        for (int t = 0; t < 4; t++) Find.TickManager.DoSingleTick();
+
+                        IntVec3 wallCell39 = new IntVec3(start39.x + 5, 0, start39.z);
+                        if (walker39.Position != wallCell39)
+                        {
+                            blockWall39 = (Building)ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.WoodLog);
+                            blockWall39.SetFaction(Faction.OfPlayer);
+                            GenSpawn.Spawn(blockWall39, wallCell39, map);
+                            bool walkedThroughWall = false;
+                            for (int t = 0; t < 180; t++)
+                            {
+                                Find.TickManager.DoSingleTick();
+                                if (walker39.Position == wallCell39)
+                                {
+                                    walkedThroughWall = true;
+                                    break;
+                                }
+                                if (walker39.Position == endCell39) break;
+                            }
+                            patherWallRepathOk = !walkedThroughWall && walker39.Position == endCell39;
+                        }
+                        if (blockWall39 != null && !blockWall39.Destroyed)
+                        {
+                            blockWall39.Destroy();
+                            blockWall39 = null;
+                        }
+
+                        // 39b. HediffComp_Infecter countdown threshold (ticksUntilInfect <= delta MUST NOT skip CheckMakeInfection!)
+                        BodyPartRecord handPart39 = walker39.health.hediffSet.GetNotMissingParts().FirstOrDefault(p => p.def == BodyPartDefOf.Arm || p.def == BodyPartDefOf.Leg || p.def == BodyPartDefOf.Hand);
+                        HediffDef cutDef39 = HediffDefOf.Cut;
+                        if (handPart39 != null && cutDef39 != null)
+                        {
+                            addedWound39 = HediffMaker.MakeHediff(cutDef39, walker39, handPart39);
+                            addedWound39.Severity = 1f;
+                            walker39.health.AddHediff(addedWound39);
+                            HediffComp_Infecter infComp39 = (addedWound39 as HediffWithComps)?.TryGetComp<HediffComp_Infecter>();
+                            if (infComp39 != null)
+                            {
+                                FieldAccess.InfecterTicksUntil(infComp39) = 5;
+                                FastStatCache.BumpThingVersion(walker39);
+                                for (int t = 0; t < 30; t++)
+                                {
+                                    Find.TickManager.DoSingleTick();
+                                }
+                                // CheckMakeInfection sets ticksUntilInfect = -1 (NeverInfect / AlreadyMade) when it fires!
+                                infecterThresholdOk = FieldAccess.InfecterTicksUntil(infComp39) < 0;
+                            }
+                            else
+                            {
+                                infecterThresholdOk = true;
+                            }
+                        }
+
+                        // 39c. Drafted Wait_Combat + Records + AutoUndrafter + Worker Pure-Local Interval execution
+                        walker39.drafter.Drafted = true;
+                        walker39.jobs.StopAll();
+                        walker39.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Wait_Combat));
+                        RecordDef timeDraftedDef39 = DefDatabase<RecordDef>.GetNamed("TimeDrafted");
+                        float draftedRecBefore = walker39.records.GetValue(timeDraftedDef39);
+                        for (int t = 0; t < 95; t++)
+                        {
+                            Find.TickManager.DoSingleTick();
+                        }
+                        float draftedRecAfter = walker39.records.GetValue(timeDraftedDef39);
+                        draftedWaitRecordsOk = walker39.Drafted && draftedRecAfter > draftedRecBefore;
+                    }
+
+                    // 39d. External Harmony patch fallback for RegionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms & Pawn.TickInterval
+                    _extRegionRebuildHits39 = 0;
+                    _extPawnTickIntervalHits39 = 0;
+                    extHarm39.Patch(
+                        AccessTools.Method(typeof(RegionAndRoomUpdater), nameof(RegionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms)),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtRegionRebuildPrefix39)));
+                    extHarm39.Patch(
+                        AccessTools.Method(typeof(Pawn), "TickInterval", new[] { typeof(int) }),
+                        prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtPawnTickIntervalPrefix39)));
+                    FastWorkAndSearchPatches.RefreshExternalPatchFlags();
+                    FastPawnTickPatches.RefreshExternalPatchFlags();
+
+                    for (int t = 0; t < 20; t++)
+                    {
+                        Find.TickManager.DoSingleTick();
+                    }
+
+                    extHarm39.UnpatchAll("test.ext.wave12.t39");
+                    FastWorkAndSearchPatches.RefreshExternalPatchFlags();
+                    FastPawnTickPatches.RefreshExternalPatchFlags();
+                    extRegionAndIntervalOk = _extRegionRebuildHits39 > 0 && _extPawnTickIntervalHits39 > 0;
+                }
+                finally
+                {
+                    extHarm39.UnpatchAll("test.ext.wave12.t39");
+                    FastWorkAndSearchPatches.RefreshExternalPatchFlags();
+                    FastPawnTickPatches.RefreshExternalPatchFlags();
+                    if (openDoor39 != null && !openDoor39.Destroyed) openDoor39.Destroy();
+                    if (blockWall39 != null && !blockWall39.Destroyed) blockWall39.Destroy();
+                    if (walker39 != null && !walker39.Destroyed)
+                    {
+                        if (addedWound39 != null && walker39.health.hediffSet.hediffs.Contains(addedWound39))
+                        {
+                            walker39.health.RemoveHediff(addedWound39);
+                        }
+                        Hediff inf39 = walker39.health.hediffSet.GetFirstHediffOfDef(HediffDefOf.WoundInfection);
+                        if (inf39 != null) walker39.health.RemoveHediff(inf39);
+                        walker39.jobs.StopAll();
+                        walker39.pather.StopDead();
+                        if (walkerOrigPos39.IsValid) walker39.Position = walkerOrigPos39;
+                        if (walker39.drafter != null) walker39.drafter.Drafted = walkerOrigDraft39;
+                    }
+                    RimTurboMod.Settings.enableOptimizations = prevOpt39;
+                    RimTurboMod.Settings.enableParallelTicking = prevParallel39;
+                }
+            }
+            RecordTest("39_Wave1And2WorkerIntervalPatherTransitionInfecterAndRegionParity",
+                _errorCount == errBefore39 &&
+                patherOpenDoorOk &&
+                patherWallRepathOk &&
+                infecterThresholdOk &&
+                draftedWaitRecordsOk &&
+                extRegionAndIntervalOk,
+                $"OpenDoor={patherOpenDoorOk}, WallRepath={patherWallRepathOk}, InfecterThreshold={infecterThresholdOk}, DraftedWaitRecords={draftedWaitRecordsOk}, ExtRegionAndInterval={extRegionAndIntervalOk}, ErrorsDelta={_errorCount - errBefore39}");
+
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
             List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();
@@ -5838,6 +6298,16 @@ public static class BenchmarkRunner
             LanguageDatabase.activeLanguage = _liveOrigLang;
         }
     }
+
+    private static int _extStyleDomHits38;
+    private static int _extBestTargetHits38;
+    private static int _extRegionRebuildHits39;
+    private static int _extPawnTickIntervalHits39;
+
+    private static void ExtStyleDomPrefix38() => _extStyleDomHits38++;
+    private static void ExtBestTargetPrefix38() => _extBestTargetHits38++;
+    private static void ExtRegionRebuildPrefix39() => _extRegionRebuildHits39++;
+    private static void ExtPawnTickIntervalPrefix39() => _extPawnTickIntervalHits39++;
 
     private static void ReadLanguageDataElementNames(string path, HashSet<string> target)
     {

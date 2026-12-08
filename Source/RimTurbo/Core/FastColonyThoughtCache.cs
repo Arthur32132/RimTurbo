@@ -35,17 +35,45 @@ public static class FastColonyThoughtCache
         public ulong Key;
     }
 
+    private struct PreObserveSlot
+    {
+        public int PawnId;
+        public int ValidTick;
+        public int MapIndex;
+        public IntVec3 Pos;
+        public int ObserveEpoch;
+        public int ObstacleEpoch;
+        public int CandidateCount;
+        public bool Overflow;
+        public Thing[] Candidates;
+    }
+
+    private const int ObserveSlotMask = 0xFFFF;
     private static MapColonyStats[] _mapStats = new MapColonyStats[32];
     private static readonly ConcurrentDictionary<long, (float density, int expireTick)> VeneratedCache = new();
     private static readonly SeqRoomSpaceSlot[] RoomSpaceCache = new SeqRoomSpaceSlot[4096];
+    private static readonly PreObserveSlot[] PreObserveCache = new PreObserveSlot[ObserveSlotMask + 1];
+    private static PreObserveSlot[] _workerPreObserveSlots = new PreObserveSlot[512];
+    private static System.Reflection.MethodInfo _miObserveSurrounding;
+    private static volatile bool _extObserveSurrounding;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int ObserveSlotOf(int id) => (int)(((uint)id * 2654435761u) >> 16);
 
     [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "RoomCellCountSpaceCurve")]
     private static extern ref SimpleCurve GetRoomSpaceCurve(Need_RoomSize dummy);
+
+    public static void RefreshExternalPatchFlags()
+    {
+        _extObserveSurrounding = ModCompatibility.HasExternalHarmonyPatch(_miObserveSurrounding);
+    }
 
     public static void ResetAll()
     {
         System.Array.Clear(_mapStats, 0, _mapStats.Length);
         System.Array.Clear(RoomSpaceCache, 0, RoomSpaceCache.Length);
+        System.Array.Clear(PreObserveCache, 0, PreObserveCache.Length);
+        System.Array.Clear(_workerPreObserveSlots, 0, _workerPreObserveSlots.Length);
         VeneratedCache.Clear();
     }
 
@@ -96,10 +124,10 @@ public static class FastColonyThoughtCache
         }
 
         // 5. PawnObserver.ObserveSurroundingThings fast 89-cell radial scan (eliminates RegionTraverser + LOS/TerrorSource on walls/beds/normal pawns!)
-        var observeMethod = AccessTools.Method(typeof(PawnObserver), "ObserveSurroundingThings");
-        if (observeMethod != null)
+        _miObserveSurrounding = AccessTools.Method(typeof(PawnObserver), "ObserveSurroundingThings");
+        if (_miObserveSurrounding != null)
         {
-            harmony.Patch(observeMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(ObserveSurroundingThingsPrefix)) { priority = Priority.Last });
+            harmony.Patch(_miObserveSurrounding, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(ObserveSurroundingThingsPrefix)) { priority = Priority.Last });
         }
 
         // 6. ThoughtWorker_MusicalInstrumentListening O(1) skip when map has 0 spawned musical instruments (eliminates 3 ClosestThingReachable calls per pawn!)
@@ -116,6 +144,8 @@ public static class FastColonyThoughtCache
         {
             harmony.Patch(spaceMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(SpacePerceptibleNowPrefix)) { priority = Priority.Last });
         }
+
+        RefreshExternalPatchFlags();
     }
 
     public static bool SpacePerceptibleNowPrefix(Need_RoomSize __instance, ref float __result)
@@ -281,9 +311,98 @@ public static class FastColonyThoughtCache
 
     private static readonly int NumCellsObserve = GenRadial.NumCellsInRadius(5f);
 
+    internal static void EnsureWorkerPreObserveCapacity(int count)
+    {
+        if (_workerPreObserveSlots.Length < count)
+        {
+            System.Array.Resize(ref _workerPreObserveSlots, System.Math.Max(count * 2, 1024));
+        }
+    }
+
+    internal static void PublishWorkerPreObserve(int count, int ticksGame)
+    {
+        PreObserveSlot[] src = _workerPreObserveSlots;
+        int limit = System.Math.Min(count, src.Length);
+        for (int i = 0; i < limit; i++)
+        {
+            ref PreObserveSlot wSlot = ref src[i];
+            if (wSlot.ValidTick == ticksGame && wSlot.PawnId != 0)
+            {
+                PreObserveCache[ObserveSlotOf(wSlot.PawnId)] = wSlot;
+                wSlot.PawnId = 0;
+                wSlot.ValidTick = -1;
+            }
+        }
+    }
+
+    internal static void PreObserveOnWorker(Pawn pawn, int ticksGame, int workerItemIndex)
+    {
+        if (_extObserveSurrounding || ModCompatibility.MultiFloorSingleMapActive || pawn == null || !pawn.Spawned || pawn.IsSlave) return;
+        PawnObserver obs = pawn.needs?.mood?.observer;
+        if (obs == null || FieldAccess.ObserverIntervalsUntilObserve(obs) > 1) return;
+        if (!pawn.Awake() || PawnUtility.IsBiologicallyOrArtificiallyBlind(pawn)) return;
+
+        Map map = pawn.Map;
+        if (map == null || map.regionAndRoomUpdater.AnythingToRebuild) return;
+        MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
+        if (mData == null || mData.PreparedTick != ticksGame || mData.HasChimera) return;
+        if ((uint)workerItemIndex >= (uint)_workerPreObserveSlots.Length) return;
+
+        IntVec3 root = pawn.Position;
+        IntVec3[] radial = GenRadial.RadialPattern;
+        CellIndices cellIndices = map.cellIndices;
+        ThingGrid thingGrid = map.thingGrid;
+        int sizeX = map.Size.x;
+        int sizeZ = map.Size.z;
+
+        ref PreObserveSlot slot = ref _workerPreObserveSlots[workerItemIndex];
+        int candCount = 0;
+        bool overflow = false;
+
+        for (int i = 0; i < NumCellsObserve; i++)
+        {
+            IntVec3 c = root + radial[i];
+            if ((uint)c.x >= (uint)sizeX || (uint)c.z >= (uint)sizeZ) continue;
+
+            List<Thing> list = thingGrid.ThingsListAtFast(cellIndices.CellToIndex(c));
+            int lCount = list.Count;
+            for (int j = 0; j < lCount; j++)
+            {
+                Thing item = list[j];
+                if (item == null || item.Position != c) continue;
+                if (item is not Corpse && !(item.def.building != null && !item.def.building.isNaturalRock && item is IObservedThoughtGiver))
+                {
+                    continue;
+                }
+                if (!GenSight.LineOfSight(c, root, map, skipFirstCell: true)) continue;
+
+                if (slot.Candidates == null) slot.Candidates = new Thing[16];
+                if (candCount < slot.Candidates.Length)
+                {
+                    slot.Candidates[candCount++] = item;
+                }
+                else
+                {
+                    overflow = true;
+                    break;
+                }
+            }
+            if (overflow) break;
+        }
+
+        slot.PawnId = pawn.thingIDNumber;
+        slot.MapIndex = map.Index;
+        slot.Pos = root;
+        slot.ObserveEpoch = mData.ObserveEpoch;
+        slot.ObstacleEpoch = mData.ObstacleEpoch;
+        slot.CandidateCount = candCount;
+        slot.Overflow = overflow;
+        slot.ValidTick = ticksGame;
+    }
+
     public static bool ObserveSurroundingThingsPrefix(PawnObserver __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || ModCompatibility.MultiFloorSingleMapActive || __instance == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || ModCompatibility.MultiFloorSingleMapActive || _extObserveSurrounding || __instance == null)
         {
             return true;
         }
@@ -308,8 +427,66 @@ public static class FastColonyThoughtCache
 
         Map map = pawn.Map;
         IntVec3 root = pawn.Position;
-        Room pawnRoom = root.GetRoom(map);
         bool checkTerror = ModsConfig.IdeologyActive && pawn.IsSlave;
+
+        // Consume worker-core pre-scanned observation candidates in O(1) when valid!
+        if (!checkTerror && FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
+            if (mData != null && !mData.HasChimera)
+            {
+                ref PreObserveSlot pre = ref PreObserveCache[ObserveSlotOf(pawn.thingIDNumber)];
+                if (pre.PawnId == pawn.thingIDNumber &&
+                    pre.ValidTick == ticksGame &&
+                    pre.MapIndex == map.Index &&
+                    pre.Pos == root &&
+                    pre.ObserveEpoch == mData.ObserveEpoch &&
+                    pre.ObstacleEpoch == mData.ObstacleEpoch &&
+                    !pre.Overflow)
+                {
+                    int cCount = pre.CandidateCount;
+                    if (cCount == 0)
+                    {
+                        return false;
+                    }
+                    map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                    RegionGrid rGridPre = map.regionGrid;
+                    Room pawnRoomPre = rGridPre.GetValidRegionAt_NoRebuild(root)?.Room;
+                    Thing[] cands = pre.Candidates;
+                    for (int i = 0; i < cCount; i++)
+                    {
+                        Thing item = cands[i];
+                        if (item == null || !item.Spawned || item.Map != map) continue;
+                        IntVec3 c = item.Position;
+                        Room itemRoom = rGridPre.GetValidRegionAt_NoRebuild(c)?.Room;
+                        if (itemRoom != pawnRoomPre &&
+                            !map.reachability.CanReach(root, c, Verse.AI.PathEndMode.Touch, TraverseParms.For(TraverseMode.PassDoors)))
+                        {
+                            continue;
+                        }
+                        if (item is IObservedThoughtGiver giver)
+                        {
+                            Thought_Memory mem = giver.GiveObservedThought(pawn);
+                            if (mem != null)
+                            {
+                                pawn.needs.mood.thoughts.memories.TryGainMemory(mem);
+                            }
+                            HistoryEventDef hevDef = giver.GiveObservedHistoryEvent(pawn);
+                            if (hevDef != null)
+                            {
+                                HistoryEvent historyEvent = new HistoryEvent(hevDef, pawn.Named(HistoryEventArgsNames.Doer), item.Named(HistoryEventArgsNames.Subject));
+                                Find.HistoryEventsManager.RecordEvent(historyEvent);
+                            }
+                        }
+                    }
+                    return false;
+                }
+            }
+        }
+
+        map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+        RegionGrid regionGrid = map.regionGrid;
+        Room pawnRoom = regionGrid.GetValidRegionAt_NoRebuild(root)?.Room;
         bool anomalyActive = ModsConfig.AnomalyActive;
 
         IntVec3[] radial = GenRadial.RadialPattern;
@@ -357,7 +534,7 @@ public static class FastColonyThoughtCache
 
                 // Exact visibility check matching vanilla PawnObserver.PossibleToObserve (skipFirstCell handles impassable graves/cages/platforms!)
                 if (!GenSight.LineOfSight(c, root, map, skipFirstCell: true)) continue;
-                Room itemRoom = c.GetRoom(map);
+                Room itemRoom = regionGrid.GetValidRegionAt_NoRebuild(c)?.Room;
                 if (itemRoom != pawnRoom &&
                     !map.reachability.CanReach(root, c, Verse.AI.PathEndMode.Touch, TraverseParms.For(TraverseMode.PassDoors)))
                 {

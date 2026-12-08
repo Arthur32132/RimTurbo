@@ -63,6 +63,7 @@ public static class ParallelPreTickEngine
         public bool NeedsHoldersCommit;
         public bool NeedsWarmupSustainerMaintain;
         public bool IsOffscreenEffecter;
+        public bool UpdateMovePctOnly;
         public byte WorkerSpecialsMask; // bit 0 = pure-counter hediffs, bit 1 = gatherable body-resource comp
     }
 
@@ -92,11 +93,26 @@ public static class ParallelPreTickEngine
     private static readonly ConcurrentDictionary<MethodInfo, bool> MethodWorkerSafeCache = new();
     private static readonly Assembly VanillaAsm = typeof(JobDriver).Assembly;
 
+    private struct ToilSafeSlot
+    {
+        public uint Seq;
+        public int PawnId;
+        public JobDriver Driver;
+        public Toil CurToil;
+        public int GlobalFailCount;
+        public int EndCondCount;
+        public bool IsSafe;
+    }
+
     private const int PawnSlotMask = 0xFFFF;
     private static readonly int[] EndCheckPassedTick = new int[PawnSlotMask + 1];
     private static readonly int[] EndCheckPawnId = new int[PawnSlotMask + 1];
+    private static readonly ToilSafeSlot[] ToilSafeCache = new ToilSafeSlot[PawnSlotMask + 1];
 
     private static ParallelPawnWork[] _parallelItems = new ParallelPawnWork[512];
+    private static int[] _dispatchOrder = new int[512];
+    private static int[] _heavyDispatchTmp = new int[512];
+    private static int[] _lightDispatchTmp = new int[512];
     private static Thing[] _mainThreadThings = new Thing[4096];
     private static int _currentParallelTick = -1;
     private static bool _parallelAnySelected;
@@ -119,6 +135,7 @@ public static class ParallelPreTickEngine
     public static void RefreshExternalPatchFlags()
     {
         _hasExtMoteTick = ModCompatibility.HasExternalHarmonyPatch(MiMoteTick);
+        Array.Clear(ToilSafeCache, 0, ToilSafeCache.Length);
     }
 
     // WorldPawns fast mothball state
@@ -139,6 +156,7 @@ public static class ParallelPreTickEngine
         _lastMothballSyncedGame = null;
         Array.Clear(EndCheckPassedTick, 0, EndCheckPassedTick.Length);
         Array.Clear(EndCheckPawnId, 0, EndCheckPawnId.Length);
+        Array.Clear(ToilSafeCache, 0, ToilSafeCache.Length);
         Array.Clear(_parallelItems, 0, _parallelItems.Length);
         Array.Clear(_mainThreadThings, 0, _mainThreadThings.Length);
         TmpWorldPawns.Clear();
@@ -357,17 +375,29 @@ public static class ParallelPreTickEngine
         }
 
         FastStatCache.EnsureMetadataInitialized();
+        FastPawnTickPatches.EnsureTimeRecordDefsInitialized();
         if (RimTurboMod.Settings.enableNeedsAndSocialFastPath)
         {
             FastPawnTickPatches.EnsureThoughtMetadataInitialized();
         }
 
-        if (_parallelItems.Length < count) _parallelItems = new ParallelPawnWork[Math.Max(count * 2, 1024)];
+        if (_parallelItems.Length < count)
+        {
+            int newCap = Math.Max(count * 2, 1024);
+            _parallelItems = new ParallelPawnWork[newCap];
+            _dispatchOrder = new int[newCap];
+            _heavyDispatchTmp = new int[newCap];
+            _lightDispatchTmp = new int[newCap];
+        }
         if (_mainThreadThings.Length < count) _mainThreadThings = new Thing[Math.Max(count * 2, 4096)];
 
         ParallelPawnWork[] pItems = _parallelItems;
+        int[] heavyTmp = _heavyDispatchTmp;
+        int[] lightTmp = _lightDispatchTmp;
         Thing[] mItems = _mainThreadThings;
         int pCount = 0;
+        int heavyCount = 0;
+        int lightCount = 0;
         int mCount = 0;
 
         _parallelEnableStats = RimTurboMod.Settings.enableStatCaching;
@@ -379,7 +409,7 @@ public static class ParallelPreTickEngine
         bool recording = TurboSpinPool.RecordProfileTimings;
         long tPart0 = recording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
 
-        // 1. O(1) Partition on Main Thread — all expensive classification & stat/specials checks run in parallel on Worker Cores!
+        // 1. O(1) Partition on Main Thread — Heavy-first dispatch eliminates straggler tail stalls while PostCommit preserves exact original TickList order!
         for (int i = 0; i < count; i++)
         {
             Thing t = normalList[i];
@@ -406,7 +436,24 @@ public static class ParallelPreTickEngine
                 continue;
             }
 
-            pItems[pCount++] = new ParallelPawnWork { Pawn = pawn };
+            int idx = pCount++;
+            pItems[idx] = new ParallelPawnWork { Pawn = pawn };
+            int nextDelta = FieldAccess.ThingTickDelta(pawn) + 1;
+            if (pawn.IsHashIntervalTick(150, nextDelta) || (nextDelta >= 15 && pawn.IsHashIntervalTick(60, nextDelta)))
+            {
+                heavyTmp[heavyCount++] = idx;
+            }
+            else
+            {
+                lightTmp[lightCount++] = idx;
+            }
+        }
+
+        if (pCount > 0)
+        {
+            int[] order = _dispatchOrder;
+            if (heavyCount > 0) Array.Copy(heavyTmp, 0, order, 0, heavyCount);
+            if (lightCount > 0) Array.Copy(lightTmp, 0, order, heavyCount, lightCount);
         }
 
         if (tPart0 != 0L) DiagPartitionSwTicks += System.Diagnostics.Stopwatch.GetTimestamp() - tPart0;
@@ -417,6 +464,7 @@ public static class ParallelPreTickEngine
             if (_parallelEnableNeeds)
             {
                 FastPawnTickPatches.EnsureWorkerPreEvalCapacity(pCount);
+                FastColonyThoughtCache.EnsureWorkerPreObserveCapacity(pCount);
             }
             int batch = 2;
             InParallelPhase = true;
@@ -433,6 +481,7 @@ public static class ParallelPreTickEngine
             if (_parallelEnableNeeds)
             {
                 FastPawnTickPatches.PublishWorkerPreEvalThoughts(pCount, ticksGame);
+                FastColonyThoughtCache.PublishWorkerPreObserve(pCount, ticksGame);
             }
 
             long tCommit0 = recording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
@@ -507,8 +556,9 @@ public static class ParallelPreTickEngine
         return false;
     }
 
-    private static void ExecuteAtIndex(int index)
+    private static void ExecuteAtIndex(int dispatchIndex)
     {
+        int index = _dispatchOrder[dispatchIndex];
         ref ParallelPawnWork item = ref _parallelItems[index];
         int ticksGame = _currentParallelTick;
         Pawn pawn = item.Pawn;
@@ -1096,6 +1146,53 @@ public static class ParallelPreTickEngine
         return true;
     }
 
+    private static bool AreToilConditionsWorkerSafe(Pawn pawn, JobDriver driver, Toil curToil)
+    {
+        if (driver.GetType().Assembly != VanillaAsm) return false;
+        int gCount = driver.globalFailConditions?.Count ?? 0;
+        int eCount = curToil.endConditions?.Count ?? 0;
+        if (gCount == 0 && eCount == 0) return true;
+
+        int slotIdx = SlotOf(pawn.thingIDNumber);
+        ref ToilSafeSlot slot = ref ToilSafeCache[slotIdx];
+        uint seq1 = Volatile.Read(ref slot.Seq);
+        if ((seq1 & 1u) == 0u)
+        {
+            int pid = slot.PawnId;
+            JobDriver cd = slot.Driver;
+            Toil ct = slot.CurToil;
+            int gc = slot.GlobalFailCount;
+            int ec = slot.EndCondCount;
+            bool safe = slot.IsSafe;
+            Thread.MemoryBarrier();
+            if (Volatile.Read(ref slot.Seq) == seq1 &&
+                pid == pawn.thingIDNumber &&
+                ReferenceEquals(cd, driver) &&
+                ReferenceEquals(ct, curToil) &&
+                gc == gCount &&
+                ec == eCount)
+            {
+                return safe;
+            }
+        }
+
+        bool computed = IsWorkerSafeConditionList(driver.globalFailConditions) &&
+                        IsWorkerSafeConditionList(curToil.endConditions);
+
+        uint cur = Volatile.Read(ref slot.Seq);
+        if ((cur & 1u) == 0u && Interlocked.CompareExchange(ref slot.Seq, cur + 1u, cur) == cur)
+        {
+            slot.PawnId = pawn.thingIDNumber;
+            slot.Driver = driver;
+            slot.CurToil = curToil;
+            slot.GlobalFailCount = gCount;
+            slot.EndCondCount = eCount;
+            slot.IsSafe = computed;
+            Volatile.Write(ref slot.Seq, cur + 2u);
+        }
+        return computed;
+    }
+
     private static bool IsWorkerSafeConditionList(List<Func<JobCondition>> conds)
     {
         if (conds == null || conds.Count == 0) return true;
@@ -1350,10 +1447,7 @@ public static class ParallelPreTickEngine
         Pawn_StanceTracker stances = pawn.stances;
         bool fullBodyBusy = stances != null && stances.FullBodyBusy;
         bool multiFloor = ModCompatibility.MultiFloorSingleMapActive;
-        bool endCondsWorkerSafe = validToil &&
-                                  driver.GetType().Assembly == VanillaAsm &&
-                                  IsWorkerSafeConditionList(driver.globalFailConditions) &&
-                                  IsWorkerSafeConditionList(curToil.endConditions);
+        bool endCondsWorkerSafe = validToil && AreToilConditionsWorkerSafe(pawn, driver, curToil);
 
         // Try Full Parallel Step or Light PreTickActions-Only Step when not on rare tick (even if runsInterval == true, Phase 1 runs on Worker Core!)
         if (validToil &&
@@ -1373,7 +1467,7 @@ public static class ParallelPreTickEngine
             bool noCollide = (!pawn.mindState.anyCloseHostilesRecently && !pawn.IsShambler) || pawn.Downed;
             bool safeOnCell = noCollide ||
                               ((uint)posIdx < (uint)mapData.PawnCountPerCell.Length &&
-                               (mapData.PawnCountPerCell[posIdx] <= 1 || FastPawnTickPatches.HasNoCollidingPawnAtFast(pawn, driver.job, driver, posIdx, map, standingOnlyAndUseId: true)));
+                               (mapData.PawnCountPerCell[posIdx] <= 1 || FastPawnTickPatches.HasNoCollidingPawnAtFast(pawn, driver.job, driver, posIdx, map, ticksGame, standingOnlyAndUseId: true)));
             if (safeOnCell)
             {
                 ParallelOpKind stepKind = 0;
@@ -1387,6 +1481,7 @@ public static class ParallelPreTickEngine
                                   curToil.defaultCompleteMode == ToilCompleteMode.Never ||
                                   (curToil.defaultCompleteMode == ToilCompleteMode.Delay && driver.ticksLeftThisToil > 1);
 
+                bool updateMovePctOnly = false;
                 if (!fullBodyBusy)
                 {
                     bool hasNoOpPreTick = noJobMote &&
@@ -1406,9 +1501,9 @@ public static class ParallelPreTickEngine
                                 }
                             }
                         }
-                        else if (walkModeOk && pather.curPath != null && pather.curPathRequest == null && !pawn.IsHashIntervalTick(30))
+                        else if (walkModeOk && pather.curPath != null && pather.curPathRequest == null)
                         {
-                            if (TryCheckMidCellWalkSafe(pawn, driver, pather, map, mapData, noCollide, out walkCost))
+                            if (TryCheckMidCellWalkSafe(pawn, driver, pather, map, mapData, ticksGame, noCollide, out walkCost))
                             {
                                 stepKind = ParallelOpKind.FullPawnStepWalk;
                             }
@@ -1439,43 +1534,56 @@ public static class ParallelPreTickEngine
                     else if (isMoving &&
                              walkModeOk &&
                              pather.curPath != null &&
-                             pather.curPathRequest == null &&
-                             !pawn.IsHashIntervalTick(30))
+                             pather.curPathRequest == null)
                     {
-                        if (TryCheckMidCellWalkSafe(pawn, driver, pather, map, mapData, noCollide, out walkCost))
+                        if (TryCheckMidCellWalkSafe(pawn, driver, pather, map, mapData, ticksGame, noCollide, out walkCost))
                         {
                             stepKind = ParallelOpKind.WalkWithPreTickActions;
                         }
                     }
                 }
-                else if (!isMoving &&
-                         stances.curStance != null &&
+                else if (stances.curStance != null &&
                          !stances.stunner.Stunned &&
                          ((curToil.defaultCompleteMode == ToilCompleteMode.Delay && driver.ticksLeftThisToil > 1) ||
                           curToil.defaultCompleteMode == ToilCompleteMode.Never ||
-                          curToil.defaultCompleteMode == ToilCompleteMode.FinishedBusy))
+                          curToil.defaultCompleteMode == ToilCompleteMode.FinishedBusy ||
+                          (isMoving && curToil.defaultCompleteMode == ToilCompleteMode.PatherArrival)))
                 {
-                    Type stType = stances.curStance.GetType();
-                    if (stType == typeof(Stance_Cooldown) && ((Stance_Cooldown)stances.curStance).ticksLeft > 1)
+                    bool busyPatherSafe = !isMoving;
+                    if (isMoving)
                     {
-                        stepKind = (curToil.preTickActions == null && curToil.tickAction == null && noJobMote)
-                            ? ParallelOpKind.FullPawnStepCooldown
-                            : ParallelOpKind.CooldownWithLightCommit;
-                    }
-                    else if (stType == typeof(Stance_Warmup))
-                    {
-                        Stance_Warmup sw = (Stance_Warmup)stances.curStance;
-                        if (sw.ticksLeft > 1 &&
-                            !FieldAccess.WarmupNeedsReInit(sw) &&
-                            FieldAccess.WarmupEffecter(sw) == null)
+                        IntVec3 busyNext = pather.nextCell;
+                        if ((uint)busyNext.x < (uint)map.Size.x && (uint)busyNext.z < (uint)map.Size.z &&
+                            FastPawnTickPatches.IsSafeNextEdifice(map.edificeGrid[map.cellIndices.CellToIndex(busyNext)]))
                         {
-                            hasWarmupSustainer = FieldAccess.WarmupSustainer(sw) != null ||
-                                                 FieldAccess.WarmupAimLineMote(sw) != null ||
-                                                 FieldAccess.WarmupAimTargetMote(sw) != null ||
-                                                 FieldAccess.WarmupAimChargeMote(sw) != null;
+                            busyPatherSafe = true;
+                            updateMovePctOnly = true;
+                        }
+                    }
+                    if (busyPatherSafe)
+                    {
+                        Type stType = stances.curStance.GetType();
+                        if (stType == typeof(Stance_Cooldown) && ((Stance_Cooldown)stances.curStance).ticksLeft > 1)
+                        {
                             stepKind = (curToil.preTickActions == null && curToil.tickAction == null && noJobMote)
-                                ? ParallelOpKind.FullPawnStepWarmup
-                                : ParallelOpKind.WarmupWithLightCommit;
+                                ? ParallelOpKind.FullPawnStepCooldown
+                                : ParallelOpKind.CooldownWithLightCommit;
+                        }
+                        else if (stType == typeof(Stance_Warmup))
+                        {
+                            Stance_Warmup sw = (Stance_Warmup)stances.curStance;
+                            if (sw.ticksLeft > 1 &&
+                                !FieldAccess.WarmupNeedsReInit(sw) &&
+                                FieldAccess.WarmupEffecter(sw) == null)
+                            {
+                                hasWarmupSustainer = FieldAccess.WarmupSustainer(sw) != null ||
+                                                     FieldAccess.WarmupAimLineMote(sw) != null ||
+                                                     FieldAccess.WarmupAimTargetMote(sw) != null ||
+                                                     FieldAccess.WarmupAimChargeMote(sw) != null;
+                                stepKind = (curToil.preTickActions == null && curToil.tickAction == null && noJobMote)
+                                    ? ParallelOpKind.FullPawnStepWarmup
+                                    : ParallelOpKind.WarmupWithLightCommit;
+                            }
                         }
                     }
                 }
@@ -1528,6 +1636,7 @@ public static class ParallelPreTickEngine
                         NeedsHoldersCommit = needsHolders,
                         NeedsWarmupSustainerMaintain = hasWarmupSustainer,
                         IsOffscreenEffecter = isOffscreenEff,
+                        UpdateMovePctOnly = updateMovePctOnly,
                         WorkerSpecialsMask = workerSpecialsMask
                     };
                     return true;
@@ -1659,7 +1768,7 @@ public static class ParallelPreTickEngine
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool TryCheckMidCellWalkSafe(Pawn pawn, JobDriver driver, Pawn_PathFollower pather, Map map, MapSpatialCache.MapData mapData, bool noCollide, out float walkCost)
+    private static bool TryCheckMidCellWalkSafe(Pawn pawn, JobDriver driver, Pawn_PathFollower pather, Map map, MapSpatialCache.MapData mapData, int ticksGame, bool noCollide, out float walkCost)
     {
         walkCost = 0f;
         LocalTargetInfo dest = FieldAccess.PatherDestination(pather);
@@ -1672,10 +1781,14 @@ public static class ParallelPreTickEngine
             ((pawn.Position - dest.Cell).LengthHorizontalSquared > minSafeDistSq ||
              !ReachabilityImmediate.CanReachImmediate(pawn.Position, dest, map, peMode, pawn)))
         {
+            if (pawn.IsHashIntervalTick(30) && FastPawnTickPatches.NeedNewPathReadOnly(pawn, driver.job, driver, pather, dest, peMode, map, mapData, ticksGame, noCollide))
+            {
+                return false;
+            }
             int nextIdx = map.cellIndices.CellToIndex(nextCell);
             bool safeNextPawn = noCollide ||
                                 ((uint)nextIdx < (uint)mapData.PawnCountPerCell.Length &&
-                                 (mapData.PawnCountPerCell[nextIdx] == 0 || FastPawnTickPatches.HasNoCollidingPawnAtFast(pawn, driver.job, driver, nextIdx, map)));
+                                 (mapData.PawnCountPerCell[nextIdx] == 0 || FastPawnTickPatches.HasNoCollidingPawnAtFast(pawn, driver.job, driver, nextIdx, map, ticksGame)));
             if (safeNextPawn && FastPawnTickPatches.IsSafeNextEdifice(map.edificeGrid[nextIdx]))
             {
                 walkCost = ComputeCostToPay(pawn, pather);
@@ -1753,6 +1866,7 @@ public static class ParallelPreTickEngine
                     if (pawn.RaceProps.Humanlike) WarmStatIfUncached(pawn, StatDefOf.MentalBreakThreshold, ticksGame);
                     if (pawn.needs?.rest != null) WarmStatIfUncached(pawn, StatDefOf.RestFallRateFactor, ticksGame);
                     if (pawn.needs?.joy != null) WarmStatIfUncached(pawn, StatDefOf.JoyFallRateFactor, ticksGame);
+                    if (pawn.health?.hediffSet?.hediffs.Count > 0) WarmStatIfUncached(pawn, StatDefOf.InjuryHealingFactor, ticksGame);
                 }
                 if ((warm & WarmFlags.Beauty) != 0)
                 {
@@ -1777,6 +1891,7 @@ public static class ParallelPreTickEngine
                 if ((warm & WarmFlags.SituationalThoughts) != 0)
                 {
                     FastPawnTickPatches.PreEvaluateThoughtsOnWorker(pawn, ticksGame, workIndex);
+                    FastColonyThoughtCache.PreObserveOnWorker(pawn, ticksGame, workIndex);
                 }
             }
             catch
@@ -1922,6 +2037,11 @@ public static class ParallelPreTickEngine
 
             if (item.Kind == ParallelOpKind.CooldownWithLightCommit)
             {
+                if (item.UpdateMovePctOnly)
+                {
+                    Pawn_PathFollower bp = pawn.pather;
+                    FieldAccess.PatherCachedMovePct(bp) = Mathf.Clamp01(1f - (bp.nextCellCostLeft / bp.nextCellCostTotal));
+                }
                 verifiedCd.ticksLeft--;
                 pawn.stances.lastTickFullBodyBusy = ticksGame;
                 if (FieldAccess.StaggerTicksLeftField(stagger) > 1) FieldAccess.StaggerTicksLeftField(stagger)--;
@@ -1932,6 +2052,11 @@ public static class ParallelPreTickEngine
 
             if (item.Kind == ParallelOpKind.WarmupWithLightCommit || item.Kind == ParallelOpKind.FullPawnStepWarmup)
             {
+                if (item.UpdateMovePctOnly)
+                {
+                    Pawn_PathFollower bp = pawn.pather;
+                    FieldAccess.PatherCachedMovePct(bp) = Mathf.Clamp01(1f - (bp.nextCellCostLeft / bp.nextCellCostTotal));
+                }
                 if (updateEngageTick)
                 {
                     pawn.mindState.lastEngageTargetTick = ticksGame;
@@ -1948,6 +2073,11 @@ public static class ParallelPreTickEngine
             }
             else if (item.Kind == ParallelOpKind.FullPawnStepCooldown)
             {
+                if (item.UpdateMovePctOnly)
+                {
+                    Pawn_PathFollower bp = pawn.pather;
+                    FieldAccess.PatherCachedMovePct(bp) = Mathf.Clamp01(1f - (bp.nextCellCostLeft / bp.nextCellCostTotal));
+                }
                 verifiedCd.ticksLeft--;
                 pawn.stances.lastTickFullBodyBusy = ticksGame;
             }
@@ -1977,6 +2107,23 @@ public static class ParallelPreTickEngine
             FieldAccess.JobsGivenThisTick(pawn.jobs) = 0;
             FieldAccess.JobsGivenThisTickTextual(pawn.jobs) = "";
             FieldAccess.ThingTickDelta(pawn)++;
+            if (item.NeedsIntervalCommit)
+            {
+                try
+                {
+                    int ivDelta = FieldAccess.ThingTickDelta(pawn);
+                    if (ivDelta < 1) ivDelta = 1;
+                    MapSpatialCache.MapData mData = pawn.Spawned && pawn.Map != null ? MapSpatialCache.GetOrCreate(pawn.Map) : null;
+                    if (FastPawnTickPatches.TryExecutePureLocalIntervalOnWorker(pawn, driver, curToil, ivDelta, ticksGame, mData))
+                    {
+                        item.NeedsIntervalCommit = false;
+                    }
+                }
+                catch
+                {
+                    // Phase B pawn-tick mutations already committed; leave NeedsIntervalCommit = true for Main Thread (never FallbackToMain!)
+                }
+            }
             if (TurboSpinPool.RecordProfileTimings) Interlocked.Increment(ref DiagFullStepDone);
         }
         catch (Exception ex)

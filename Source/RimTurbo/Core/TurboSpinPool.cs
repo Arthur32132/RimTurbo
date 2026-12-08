@@ -57,6 +57,7 @@ public static class TurboSpinPool
 
     private static ulong _pCoreAffinityMask;
     private static ulong _pCorePrimaryMask;
+    private static int _pCorePhysicalCount;
     private static int _pCoreLogicalCount;
     private static bool _mainThreadConfigured;
     private static bool _timerPeriodSet;
@@ -162,6 +163,7 @@ public static class TurboSpinPool
                 if (maxEfficiency > minEfficiency)
                 {
                     ulong pMask = 0UL;
+                    ulong pPrimaryMask = 0UL;
                     int pCoresPhysical = 0;
                     int pLogical = 0;
                     offset = 0;
@@ -181,6 +183,10 @@ public static class TurboSpinPool
                                 {
                                     ulong m = ga.Mask.ToUInt64();
                                     pMask |= m;
+                                    if (m != 0UL)
+                                    {
+                                        pPrimaryMask |= (m & (0UL - m)); // One dedicated primary thread per physical P-core (zero SMT contention!)
+                                    }
                                     pCoresPhysical++;
                                     pLogical += System.Numerics.BitOperations.PopCount(m);
                                 }
@@ -192,10 +198,11 @@ public static class TurboSpinPool
                     if (pMask != 0UL && pCoresPhysical >= 2)
                     {
                         _pCoreAffinityMask = pMask;
-                        _pCorePrimaryMask = pMask;
+                        _pCorePrimaryMask = pPrimaryMask != 0UL ? pPrimaryMask : pMask;
+                        _pCorePhysicalCount = pCoresPhysical;
                         _pCoreLogicalCount = pLogical;
-                        // 3 workers + 1 Main Thread across 6 physical P-cores (leaving 2 physical P-cores + 8 E-cores free for background jobs/OS)
-                        AutoWorkerCount = Math.Clamp(pCoresPhysical >= 6 ? 3 : Math.Max(1, pCoresPhysical - 1), 1, 4);
+                        // Use 4 workers + 1 Main Thread across 6+ physical P-cores (each pinned to its own primary P-core — zero SMT contention!)
+                        AutoWorkerCount = Math.Clamp(pCoresPhysical >= 6 ? 4 : Math.Max(1, pCoresPhysical - 1), 1, 5);
                     }
                 }
             }
@@ -246,7 +253,7 @@ public static class TurboSpinPool
         }
     }
 
-    private static void TryConfigureSimThread(bool pinToPCores, ThreadPriority targetPriority, bool isMainThread = false)
+    private static void TryConfigureSimThread(bool pinToPCores, ThreadPriority targetPriority, bool isMainThread = false, bool preferPrimaryPCore = true)
     {
         try
         {
@@ -280,7 +287,7 @@ public static class TurboSpinPool
             uint sz = (uint)Marshal.SizeOf<PowerThrottlingState>();
             SetThreadInformation(hThread, ThreadPowerThrottling, ref state, sz);
 
-            ulong mask = _pCorePrimaryMask != 0UL ? _pCorePrimaryMask : _pCoreAffinityMask;
+            ulong mask = (preferPrimaryPCore && _pCorePrimaryMask != 0UL) ? _pCorePrimaryMask : _pCoreAffinityMask;
             if (pinToPCores && mask != 0UL)
             {
                 UIntPtr prev = SetThreadAffinityMask(hThread, (UIntPtr)mask);
@@ -515,7 +522,7 @@ public static class TurboSpinPool
         Volatile.Write(ref _lastJobTimestamp, nowTs);
         long t0 = RecordProfileTimings ? nowTs : 0L;
 
-        int chunk = batchSize > 2 ? batchSize : Math.Clamp(count / ((activeWorkers + 1) * 8), 2, 6);
+        int chunk = batchSize > 0 ? Math.Clamp(batchSize, 1, 8) : Math.Clamp(count / ((activeWorkers + 1) * 8), 2, 4);
 
         WorkBatch wb = BatchRing[(Volatile.Read(ref _jobGeneration) + 1) & BatchRingMask];
         wb.Action = body;
@@ -719,8 +726,9 @@ public static class TurboSpinPool
 
     private static void WorkerLoop(int workerId)
     {
+        int maxPrimaryWorkers = _pCorePhysicalCount > 1 ? (_pCorePhysicalCount - 1) : AutoWorkerCount;
         int maxPCoreWorkers = _pCoreLogicalCount > 2 ? (_pCoreLogicalCount - 2) : AutoWorkerCount;
-        TryConfigureSimThread(pinToPCores: workerId < maxPCoreWorkers, targetPriority: ThreadPriority.AboveNormal);
+        TryConfigureSimThread(pinToPCores: workerId < maxPCoreWorkers, targetPriority: ThreadPriority.AboveNormal, isMainThread: false, preferPrimaryPCore: workerId < maxPrimaryWorkers);
         int seenGen = Volatile.Read(ref _jobGeneration);
         int checkCounter = 0;
 

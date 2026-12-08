@@ -363,6 +363,25 @@ public static class FastThingCompPatches
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool PawnHasNoIntervalComps(Pawn pawn)
+    {
+        if (_hasExtThingWithCompsTickInterval) return false;
+        List<ThingComp> comps = pawn.AllComps;
+        int count = comps.Count;
+        if (count == 0) return true;
+        DefCompSchedule sched = GetOrBuildSchedule(pawn, comps);
+        if (sched != null)
+        {
+            return sched.TickIntervalIndices.Length == 0;
+        }
+        for (int i = 0; i < count; i++)
+        {
+            if (DoesCompOverrideTickInterval(comps[i].GetType())) return false;
+        }
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void TickCompsIntervalInline(ThingWithComps instance, int delta)
     {
         List<ThingComp> comps = instance.AllComps;

@@ -119,6 +119,33 @@ internal static class FieldAccess
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastBlocker")]
     public static extern ref Pawn PatherLastBlocker(Pawn_PathFollower instance);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastCell")]
+    public static extern ref IntVec3 PatherLastCell(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cellsUntilClamor")]
+    public static extern ref int PatherCellsUntilClamor(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastEnteredCellTick")]
+    public static extern ref int PatherLastEnteredCellTick(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "foundPathWhichCollidesWithPawns")]
+    public static extern ref int PatherFoundPathCollidesTick(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "foundPathWithDanger")]
+    public static extern ref int PatherFoundPathDangerTick(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "SetupMoveIntoNextCell")]
+    public static extern void CallPatherSetupMoveIntoNextCell(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "PatherArrived")]
+    public static extern void CallPatherArrived(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TrySetNewPathRequest")]
+    public static extern void CallPatherTrySetNewPathRequest(Pawn_PathFollower instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CostToMoveIntoCell")]
+    public static extern float CallPatherCostToMoveIntoCell(Pawn_PathFollower instance, IntVec3 c);
+
     // JobDriver
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "wantBeginNextToil")]
     public static extern ref bool DriverWantBeginNextToil(JobDriver instance);
@@ -512,4 +539,76 @@ internal static class FieldAccess
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "depthGrid")]
     public static extern ref Unity.Collections.NativeArray<float> SnowGridDepths(SnowGrid instance);
+
+    // RegionAndRoomUpdater
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
+    public static extern ref Map RegionUpdaterMap(RegionAndRoomUpdater instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "initialized")]
+    public static extern ref bool RegionUpdaterInitialized(RegionAndRoomUpdater instance);
+
+    // StunHandler & StaggerHandler
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "stunTicksLeft")]
+    public static extern ref int StunTicksLeftField(StunHandler instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "empEffecter")]
+    public static extern ref Effecter StunEmpEffecter(StunHandler instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "disableRotation")]
+    public static extern ref bool StunDisableRotation(StunHandler instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "staggerMoveSpeedFactor")]
+    public static extern ref float StaggerMoveSpeedFactorField(StaggerHandler instance);
+
+    // PawnObserver & PawnRecentMemory & Needs
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "intervalsUntilObserve")]
+    public static extern ref int ObserverIntervalsUntilObserve(PawnObserver instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastLightTick")]
+    public static extern ref int RecentMemLastLightTick(PawnRecentMemory instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastOutdoorTick")]
+    public static extern ref int RecentMemLastOutdoorTick(PawnRecentMemory instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "curLevelInt")]
+    public static extern ref float NeedCurLevelInt(Need instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_IsFrozen")]
+    public static extern bool CallNeedIsFrozen(Need instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastRestTick")]
+    public static extern ref int NeedRestLastRestTick(Need_Rest instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastRestEffectiveness")]
+    public static extern ref float NeedRestLastRestEff(Need_Rest instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ticksAtZero")]
+    public static extern ref int NeedRestTicksAtZero(Need_Rest instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastEffectiveDelta")]
+    public static extern ref float NeedOutdoorsLastDelta(Need_Outdoors instance);
+
+    // Pawn_IdeoTracker & HediffComp_Infecter
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "pawnAgeCertaintyCurve")]
+    public static extern ref SimpleCurve IdeoAgeCertaintyCurve(Pawn_IdeoTracker dummy);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ticksUntilInfect")]
+    public static extern ref int InfecterTicksUntil(HediffComp_Infecter instance);
+
+    // Pawn_DraftController & AutoUndrafter & Pawn_SkillTracker
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "autoUndrafter")]
+    public static extern ref AutoUndrafter DraftAutoUndrafter(Pawn_DraftController instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastNonWaitingTick")]
+    public static extern ref int AutoUndrafterLastNonWaitingTick(AutoUndrafter instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastXpSinceMidnightResetTimestamp")]
+    public static extern ref int SkillTrackerLastXpReset(Pawn_SkillTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CanGainXP")]
+    public static extern bool CallSkillTrackerCanGainXp(Pawn_SkillTracker instance);
+
+    // JobDriver_AttackStatic
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "startedIncapacitated")]
+    public static extern ref bool AttackStaticStartedIncap(JobDriver_AttackStatic instance);
 }
