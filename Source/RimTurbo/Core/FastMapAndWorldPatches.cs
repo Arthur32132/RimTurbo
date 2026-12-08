@@ -143,6 +143,7 @@ public static class FastMapAndWorldPatches
     private static MethodInfo _miQuestPartReservesPawn;
     private static MethodInfo _miQuestReservesPawn;
     private static MethodInfo _miQuestMgrIsReservedPawn;
+    private static MethodInfo _miQuestGenWasGenerated;
     private static volatile bool _extWorldPawnGC;
     private static volatile bool _extQuestPartReserves;
 
@@ -434,7 +435,8 @@ public static class FastMapAndWorldPatches
         _extQuestPartReserves =
             ModCompatibility.HasExternalHarmonyPatch(_miQuestPartReservesPawn) ||
             ModCompatibility.HasExternalHarmonyPatch(_miQuestReservesPawn) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miQuestMgrIsReservedPawn);
+            ModCompatibility.HasExternalHarmonyPatch(_miQuestMgrIsReservedPawn) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miQuestGenWasGenerated);
 
         _extQuestMgrTick =
             ModCompatibility.HasExternalHarmonyPatch(_miQuestMgrTick) ||
@@ -653,6 +655,7 @@ public static class FastMapAndWorldPatches
         _miQuestPartReservesPawn = AccessTools.Method(typeof(QuestPart), nameof(QuestPart.QuestPartReserves), new[] { typeof(Pawn) });
         _miQuestReservesPawn = AccessTools.Method(typeof(Quest), nameof(Quest.QuestReserves), new[] { typeof(Pawn) });
         _miQuestMgrIsReservedPawn = AccessTools.Method(typeof(QuestManager), nameof(QuestManager.IsReservedByAnyQuest), new[] { typeof(Pawn) });
+        _miQuestGenWasGenerated = AccessTools.Method(typeof(QuestGen), nameof(QuestGen.WasGeneratedForQuestBeingGenerated), new[] { typeof(Pawn) });
         if (_miWorldPawnGCAccumulate != null)
         {
             harmony.Patch(_miWorldPawnGCAccumulate,

@@ -7494,11 +7494,91 @@ public static class BenchmarkRunner
                         double ndOptMs = sw43.Elapsed.TotalMilliseconds;
                         if (sinkNVan != sinkNOpt) needParityOk = false;
 
-                        // --- 43e. External Harmony Compatibility Guard Check on HediffSet, Pawn_GeneTracker, Pawn_SkillTracker, Pawn_NeedsTracker ---
+                        // --- 43e. Null-entry, def==null, null-endo/xeno GeneTracker, GenesListForReading worker guard & 8-thread concurrent read stress ---
+                        bool lookupEdgeAndConcOk = false;
+                        {
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            // Small list with null entry + def==null parity
+                            HediffSet hsNullTest = new HediffSet(sampleP43);
+                            hsNullTest.hediffs.Add(null);
+                            hsNullTest.hediffs.Add(hVis2);
+                            bool smallNullOk = hsNullTest.HasHediff(visDef, true) &&
+                                               ReferenceEquals(hsNullTest.GetFirstHediffOfDef(visDef, true), hVis2) &&
+                                               hsNullTest.TryGetHediff(visDef, out Hediff hNullTry) && ReferenceEquals(hNullTry, hVis2) &&
+                                               hsNullTest.GetHediffCount(visDef) == 1 &&
+                                               ReferenceEquals(hsNullTest.GetMostRecentHediff(visDef), hVis2) &&
+                                               !hs.HasHediff(null, false) &&
+                                               hs.GetFirstHediffOfDef(null, false) == null;
+
+                            // GeneTracker with >6 xenogenes and null endogenes (and vice versa), plus null geneDef
+                            Pawn_GeneTracker gtNullEndo = new Pawn_GeneTracker(sampleP43);
+                            List<Gene> xOnly = FieldAccess.GeneTrackerXenogenes(gtNullEndo);
+                            for (int i = 0; i < 10; i++) xOnly.Add(new TestToggleActiveGene { def = gDefs[i], pawn = sampleP43, ActiveOverride = true });
+                            FieldAccess.GeneTrackerEndogenes(gtNullEndo) = null;
+#pragma warning disable CS0618
+                            bool nullEndoOk = gtNullEndo.HasXenogene(gDefs[7]) && !gtNullEndo.HasXenogene(missGeneDef) &&
+                                              !gtNullEndo.HasEndogene(gDefs[7]) && gtNullEndo.HasActiveGene(gDefs[7]) &&
+                                              !gtNullEndo.HasActiveGene(null) && !gt.HasGene(null);
+#pragma warning restore CS0618
+
+                            Pawn_GeneTracker gtNullXeno = new Pawn_GeneTracker(sampleP43);
+                            List<Gene> eOnly = FieldAccess.GeneTrackerEndogenes(gtNullXeno);
+                            for (int i = 0; i < 10; i++) eOnly.Add(new TestToggleActiveGene { def = gDefs[i], pawn = sampleP43, ActiveOverride = true });
+                            FieldAccess.GeneTrackerXenogenes(gtNullXeno) = null;
+                            bool nullXenoOk = gtNullXeno.HasEndogene(gDefs[7]) && !gtNullXeno.HasEndogene(missGeneDef) &&
+                                              !gtNullXeno.HasXenogene(gDefs[7]) && gtNullXeno.HasActiveGene(gDefs[7]);
+
+                            // GenesListForReading worker guard when cachedGenes == null + 8-thread concurrent read stress during InParallelPhase!
+                            FieldAccess.GeneTrackerCachedGenes(gt) = null;
+                            FastModdedLookupsPatches.ResetAll();
+                            bool genesGuardDeferred = false;
+                            int concMismatches = 0;
+                            ParallelPreTickEngine.InParallelPhase = true;
+                            try
+                            {
+                                try { _ = gt.GenesListForReading; }
+                                catch (Exception ex) { genesGuardDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+
+                                int presentHDefCount = Math.Max(1, testHDefs.Count - 3);
+                                NeedDef presentNeedDef = ntList.Count > 0 ? ntList[0].def : NeedDefOf.Food;
+                                System.Threading.Tasks.Parallel.For(0, 8, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 8 }, tid =>
+                                {
+                                    for (int iter = 0; iter < 500; iter++)
+                                    {
+                                        HediffDef hd = testHDefs[(iter + tid) % presentHDefCount];
+                                        if (!hs.HasHediff(hd, false) || hs.HasHediff(missHDef, false))
+                                        {
+                                            System.Threading.Interlocked.Increment(ref concMismatches);
+                                            break;
+                                        }
+                                        GeneDef gd = gDefs[(iter + tid) % 2];
+                                        if (!gt.HasActiveGene(gd) || gt.HasActiveGene(missGeneDef))
+                                        {
+                                            System.Threading.Interlocked.Increment(ref concMismatches);
+                                            break;
+                                        }
+                                        if (presentNeedDef != null && nt.TryGetNeed(presentNeedDef) == null)
+                                        {
+                                            System.Threading.Interlocked.Increment(ref concMismatches);
+                                            break;
+                                        }
+                                    }
+                                });
+                            }
+                            finally
+                            {
+                                ParallelPreTickEngine.InParallelPhase = false;
+                            }
+                            lookupEdgeAndConcOk = smallNullOk && nullEndoOk && nullXenoOk && genesGuardDeferred && concMismatches == 0;
+                        }
+                        if (!lookupEdgeAndConcOk) hediffParityOk = false;
+
+                        // --- 43f. External Harmony Compatibility Guard Check on HediffSet, Pawn_GeneTracker (incl. GenesListForReading!), Pawn_SkillTracker, Pawn_NeedsTracker ---
                         const string extLookupId43 = "test.rimturbo.ext.lookups43";
                         var extH43 = new Harmony(extLookupId43);
                         _extHediffHasHits43 = 0;
                         _extGeneActiveHits43 = 0;
+                        _extGenesListHits43 = 0;
                         _extSkillGetHits43 = 0;
                         _extNeedTryHits43 = 0;
                         try
@@ -7519,7 +7599,18 @@ public static class BenchmarkRunner
                             _ = stReal.GetSkill(allSkillDefs[0]);
                             _ = nt.TryGetNeed(allNeedDefs[0]); // delegates to TryGetNeed(NeedDef, out Need) -> must fire ext prefix!
 
-                            extLookupCompatOk = _extHediffHasHits43 > 0 && _extGeneActiveHits43 > 0 && _extSkillGetHits43 > 0 && _extNeedTryHits43 > 0;
+                            // Separately test external Harmony patch on GenesListForReading getter -> GetGene & HasGene MUST yield to vanilla!
+                            extH43.UnpatchAll(extLookupId43);
+                            extH43.Patch(AccessTools.PropertyGetter(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.GenesListForReading)),
+                                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtGenesListPrefix43)));
+                            ModCompatibility.RefreshAllExternalPatchFlags();
+                            _ = gt.GetGene(dupDef1);
+#pragma warning disable CS0618
+                            _ = gt.HasGene(dupDef1);
+#pragma warning restore CS0618
+                            _ = gt.HasActiveGene(dupDef1);
+
+                            extLookupCompatOk = _extHediffHasHits43 > 0 && _extGeneActiveHits43 > 0 && _extGenesListHits43 >= 3 && _extSkillGetHits43 > 0 && _extNeedTryHits43 > 0;
                         }
                         finally
                         {
@@ -7532,9 +7623,9 @@ public static class BenchmarkRunner
                         double gRatio = g40OptMs > 0.001 ? g40VanMs / g40OptMs : 0.0;
                         double sRatio = skOptMs > 0.001 ? skVanMs / skOptMs : 0.0;
                         double nRatio = ndOptMs > 0.001 ? ndVanMs / ndOptMs : 0.0;
-                        bool listMirrorOk43 = FastModdedLookupsPatches.DiagFastListMirrorActive;
-                        if (!listMirrorOk43) hediffDirectMutOk = false;
-                        bench43Summary = $"Mirror={listMirrorOk43}, Hediff50({h50VanMs:F2}ms->{h50OptMs:F2}ms={hRatio:F2}x), Hediff4({h4VanMs:F2}ms->{h4OptMs:F2}ms={h4Ratio:F2}x), Gene40({g40VanMs:F2}ms->{g40OptMs:F2}ms={gRatio:F2}x), Skill12({skVanMs:F2}ms->{skOptMs:F2}ms={sRatio:F2}x), Need({ndVanMs:F2}ms->{ndOptMs:F2}ms={nRatio:F2}x)";
+                        bool listAccessorOk43 = FastModdedLookupsPatches.DiagFastListVersionActive;
+                        if (!listAccessorOk43) hediffDirectMutOk = false;
+                        bench43Summary = $"UnsafeAcc={listAccessorOk43}, EdgeConc={lookupEdgeAndConcOk}, Hediff50({h50VanMs:F2}ms->{h50OptMs:F2}ms={hRatio:F2}x), Hediff4({h4VanMs:F2}ms->{h4OptMs:F2}ms={h4Ratio:F2}x), Gene40({g40VanMs:F2}ms->{g40OptMs:F2}ms={gRatio:F2}x), Skill12({skVanMs:F2}ms->{skOptMs:F2}ms={sRatio:F2}x), Need({ndVanMs:F2}ms->{ndOptMs:F2}ms={nRatio:F2}x)";
                     }
                 }
                 finally
@@ -7563,6 +7654,8 @@ public static class BenchmarkRunner
             bool layer3RelationsDeferOk = false;
             bool concurrentTicksAndGcOk = false;
             bool simplePoolIntactOk = false;
+            bool failClosedAndLatePatchOk = false;
+            bool questReserveAndExtOk = false;
             int allowedThoughtCount44 = 0;
             int totalThoughtCount44 = 0;
             string auditDiag44 = "";
@@ -7780,6 +7873,148 @@ public static class BenchmarkRunner
                                 }
                             }
                         }
+
+                        // 44g. Verify fail-closed OOB ThoughtDef/StatDef, fail-closed MaxDepth audit, and late external Harmony patch re-audit!
+                        {
+                            var oobThought = new ThoughtDef { defName = "RimTurbo_OobThought44", workerClass = typeof(ThoughtWorker_AlwaysActive) };
+                            var oobStat = new StatDef { defName = "RimTurbo_OobStat44" };
+                            bool oobRejected = !FastPawnTickPatches.IsThoughtDefAllowedOnWorker(oobThought) &&
+                                               !FastStatCache.CanWarmStatOnWorker(oobStat);
+
+                            // Depth fail-closed: ThoughtWorker_NeedRoomSize.CurrentStateInternal calls nested vanilla methods -> maxDepth=0 MUST fail with MaxDepthExceeded!
+                            MethodInfo miRoomSizeCur = AccessTools.Method(typeof(ThoughtWorker_NeedRoomSize), "CurrentStateInternal", new[] { typeof(Pawn) });
+                            bool depthFailClosed = miRoomSizeCur != null &&
+                                                   !WorkerThreadSafetyAuditor.AuditMethodWithMaxDepth(miRoomSizeCur, 0, out string depthRej) &&
+                                                   depthRej != null &&
+                                                   depthRej.StartsWith("MaxDepthExceeded:", StringComparison.Ordinal);
+
+                            // Late external Harmony patch on GenAdjFast.AdjacentCells8Way(IntVec3) & PlantUtility.CanEverPlantAt(5-arg)
+                            MethodInfo miGenAdjCell = AccessTools.Method(typeof(GenAdjFast), nameof(GenAdjFast.AdjacentCells8Way), new[] { typeof(IntVec3) });
+                            MethodInfo miCanPlant5 = AccessTools.Method(typeof(PlantUtility), nameof(PlantUtility.CanEverPlantAt),
+                                new[] { typeof(ThingDef), typeof(IntVec3), typeof(Map), typeof(bool), typeof(bool) });
+                            bool plantSafeBefore = miCanPlant5 != null && WorkerThreadSafetyAuditor.IsMethodGraphWorkerSafe(miCanPlant5);
+
+                            const string lateExtId44 = "test.rimturbo.ext.lateaudit44";
+                            var lateExtH44 = new Harmony(lateExtId44);
+                            bool genAdjDeferredAfterPatch = false;
+                            bool plantUnsafeAfterPatch = false;
+                            bool genAdjFlagAfterPatch = false;
+                            try
+                            {
+                                lateExtH44.Patch(miGenAdjCell, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                                lateExtH44.Patch(miCanPlant5, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                                ModCompatibility.RefreshAllExternalPatchFlags();
+
+                                genAdjFlagAfterPatch = FastWorkAndSearchPatches.HasExternalGenAdjFastPatch;
+                                plantUnsafeAfterPatch = !WorkerThreadSafetyAuditor.IsMethodGraphWorkerSafe(miCanPlant5);
+                                ParallelPreTickEngine.InParallelPhase = true;
+                                try { _ = GenAdjFast.AdjacentCells8Way(testCenter44); }
+                                catch (Exception ex) { genAdjDeferredAfterPatch = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                                finally { ParallelPreTickEngine.InParallelPhase = false; }
+                            }
+                            finally
+                            {
+                                lateExtH44.UnpatchAll(lateExtId44);
+                                ModCompatibility.RefreshAllExternalPatchFlags();
+                            }
+                            bool restoredAfterUnpatch = !FastWorkAndSearchPatches.HasExternalGenAdjFastPatch &&
+                                                        WorkerThreadSafetyAuditor.IsMethodGraphWorkerSafe(miCanPlant5);
+
+                            failClosedAndLatePatchOk = oobRejected && depthFailClosed && plantSafeBefore &&
+                                                       genAdjFlagAfterPatch && plantUnsafeAfterPatch &&
+                                                       genAdjDeferredAfterPatch && restoredAfterUnpatch;
+                            if (!failClosedAndLatePatchOk)
+                            {
+                                auditDiag44 += $" FailClosedLate(oob={oobRejected},depth={depthFailClosed},preP={plantSafeBefore},flagG={genAdjFlagAfterPatch},postP={plantUnsafeAfterPatch},defG={genAdjDeferredAfterPatch},rest={restoredAfterUnpatch})";
+                            }
+                        }
+
+                        // 44h. Verify WorldPawnGC active reserving QuestPart parity ("ReservedByQuest") + external Harmony fallback on Quest.QuestReserves & QuestGen.WasGeneratedForQuestBeingGenerated!
+                        if (worldGc44 != null && Find.QuestManager != null && Find.WorldPawns != null)
+                        {
+                            Pawn unkeptWp = null;
+                            RimTurboMod.Settings.enableOptimizations = false;
+                            Dictionary<Pawn, string> baseKeep44 = worldGc44.AccumulatePawnGCDataImmediate();
+                            foreach (Pawn wpCandidate in Find.WorldPawns.AllPawnsAliveOrDead)
+                            {
+                                if (wpCandidate != null && !wpCandidate.Discarded && !baseKeep44.ContainsKey(wpCandidate))
+                                {
+                                    unkeptWp = wpCandidate;
+                                    break;
+                                }
+                            }
+
+                            List<Quest> activeQuestsList44 = Find.QuestManager.ActiveQuestsListForReading;
+                            Quest probeQuest44 = new Quest { id = 999441, name = "RimTurbo_ProbeQuest44" };
+                            probeQuest44.AddPart(new TestReservingQuestPart44 { ReservedPawn = unkeptWp });
+                            bool addedProbeQuest44 = false;
+                            const string extQuestId44 = "test.rimturbo.ext.quest44";
+                            var extQuestH44 = new Harmony(extQuestId44);
+                            _extQuestReservesHits44 = 0;
+                            _extQuestGenWasGenHits44 = 0;
+                            try
+                            {
+                                activeQuestsList44.Add(probeQuest44);
+                                addedProbeQuest44 = true;
+
+                                RimTurboMod.Settings.enableOptimizations = false;
+                                Dictionary<Pawn, string> vanResGc = worldGc44.AccumulatePawnGCDataImmediate();
+                                RimTurboMod.Settings.enableOptimizations = true;
+                                Dictionary<Pawn, string> optResGc = worldGc44.AccumulatePawnGCDataImmediate();
+
+                                bool reservedReasonOk = true;
+                                if (unkeptWp != null)
+                                {
+                                    reservedReasonOk = vanResGc.TryGetValue(unkeptWp, out string vr) && vr == "ReservedByQuest" &&
+                                                       optResGc.TryGetValue(unkeptWp, out string or) && or == "ReservedByQuest";
+                                }
+                                bool fullMapMatch = vanResGc.Count == optResGc.Count;
+                                if (fullMapMatch)
+                                {
+                                    foreach (var kv in vanResGc)
+                                    {
+                                        if (!optResGc.TryGetValue(kv.Key, out string optR) || optR != kv.Value)
+                                        {
+                                            fullMapMatch = false;
+                                            break;
+                                        }
+                                    }
+                                }
+
+                                // External Harmony patch on Quest.QuestReserves(Pawn) -> must yield to vanilla!
+                                extQuestH44.Patch(AccessTools.Method(typeof(Quest), nameof(Quest.QuestReserves), new[] { typeof(Pawn) }),
+                                    prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtQuestReservesPrefix44)));
+                                ModCompatibility.RefreshAllExternalPatchFlags();
+                                RimTurboMod.Settings.enableOptimizations = true;
+                                _ = worldGc44.AccumulatePawnGCDataImmediate();
+                                bool extQuestReservesFired = _extQuestReservesHits44 > 0;
+
+                                // External Harmony patch on QuestGen.WasGeneratedForQuestBeingGenerated(Pawn) -> must yield to vanilla!
+                                extQuestH44.UnpatchAll(extQuestId44);
+                                extQuestH44.Patch(AccessTools.Method(typeof(RimWorld.QuestGen.QuestGen), nameof(RimWorld.QuestGen.QuestGen.WasGeneratedForQuestBeingGenerated), new[] { typeof(Pawn) }),
+                                    prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtQuestGenWasGenPrefix44)));
+                                ModCompatibility.RefreshAllExternalPatchFlags();
+                                RimTurboMod.Settings.enableOptimizations = true;
+                                _ = worldGc44.AccumulatePawnGCDataImmediate();
+                                bool extQuestGenFired = _extQuestGenWasGenHits44 > 0;
+
+                                questReserveAndExtOk = reservedReasonOk && fullMapMatch && extQuestReservesFired && extQuestGenFired;
+                                if (!questReserveAndExtOk)
+                                {
+                                    auditDiag44 += $" Quest44(unkept={unkeptWp != null},res={reservedReasonOk},match={fullMapMatch},extRes={extQuestReservesFired},extGen={extQuestGenFired})";
+                                }
+                            }
+                            finally
+                            {
+                                extQuestH44.UnpatchAll(extQuestId44);
+                                if (addedProbeQuest44) activeQuestsList44.Remove(probeQuest44);
+                                ModCompatibility.RefreshAllExternalPatchFlags();
+                            }
+                        }
+                        else
+                        {
+                            questReserveAndExtOk = true;
+                        }
                     }
                 }
                 finally
@@ -7804,8 +8039,10 @@ public static class BenchmarkRunner
                 iteratorSimplePoolCaughtOk &&
                 layer3RelationsDeferOk &&
                 concurrentTicksAndGcOk &&
-                simplePoolIntactOk,
-                $"AllowedThoughts={allowedThoughtCount44}/{totalThoughtCount44}, AuditClean={thoughtAuditCleanOk}, UnsafeRejected={unsafeWorkersRejectedOk}, IteratorSimplePoolCaught={iteratorSimplePoolCaughtOk}, Layer3Defer={layer3RelationsDeferOk}, ConcurrentTicksAndGC={concurrentTicksAndGcOk}, SimplePoolIntact={simplePoolIntactOk}, Diag={auditDiag44}, ErrorsDelta={_errorCount - errBefore44}");
+                simplePoolIntactOk &&
+                failClosedAndLatePatchOk &&
+                questReserveAndExtOk,
+                $"AllowedThoughts={allowedThoughtCount44}/{totalThoughtCount44}, AuditClean={thoughtAuditCleanOk}, UnsafeRejected={unsafeWorkersRejectedOk}, IteratorSimplePoolCaught={iteratorSimplePoolCaughtOk}, Layer3Defer={layer3RelationsDeferOk}, ConcurrentTicksAndGC={concurrentTicksAndGcOk}, SimplePoolIntact={simplePoolIntactOk}, FailClosedLatePatch={failClosedAndLatePatchOk}, QuestReserveExt={questReserveAndExtOk}, Diag={auditDiag44}, ErrorsDelta={_errorCount - errBefore44}");
 
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
@@ -8663,15 +8900,28 @@ public static class BenchmarkRunner
         public override void NeedInterval() { }
     }
 
+    private sealed class TestReservingQuestPart44 : QuestPart
+    {
+        public Pawn ReservedPawn;
+        public override bool QuestPartReserves(Pawn p) => p != null && ReferenceEquals(p, ReservedPawn);
+    }
+
     private static int _extHediffHasHits43;
     private static int _extGeneActiveHits43;
+    private static int _extGenesListHits43;
     private static int _extSkillGetHits43;
     private static int _extNeedTryHits43;
+    private static int _extQuestReservesHits44;
+    private static int _extQuestGenWasGenHits44;
 
     private static void ExtHediffHasPrefix43() => _extHediffHasHits43++;
     private static void ExtGeneActivePrefix43() => _extGeneActiveHits43++;
+    private static void ExtGenesListPrefix43() => _extGenesListHits43++;
     private static void ExtSkillGetPrefix43() => _extSkillGetHits43++;
     private static void ExtNeedTryPrefix43() => _extNeedTryHits43++;
+    private static void ExtNoOpPrefix44() { }
+    private static void ExtQuestReservesPrefix44() => _extQuestReservesHits44++;
+    private static void ExtQuestGenWasGenPrefix44() => _extQuestGenWasGenHits44++;
 
     private static void ExtStyleDomPrefix38() => _extStyleDomHits38++;
     private static void ExtBestTargetPrefix38() => _extBestTargetHits38++;

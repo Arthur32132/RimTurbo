@@ -823,4 +823,21 @@ internal static class FieldAccess
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
     public static extern ref Pawn SkillTrackerPawn(Pawn_SkillTracker instance);
+
+    // Pawn_GeneTracker cachedGenes (lazy-populated by vanilla GenesListForReading)
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedGenes")]
+    public static extern ref List<Gene> GeneTrackerCachedGenes(Pawn_GeneTracker instance);
+
+    // Official .NET 10 CLR monomorphic zero-UB direct field accessors for List<T>._version (single mov instruction, no __Canon lookup!)
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
+    public static extern ref int HediffListVersion(List<Hediff> list);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
+    public static extern ref int GeneListVersion(List<Gene> list);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
+    public static extern ref int NeedListVersion(List<Need> list);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
+    public static extern ref int SkillListVersion(List<SkillRecord> list);
 }

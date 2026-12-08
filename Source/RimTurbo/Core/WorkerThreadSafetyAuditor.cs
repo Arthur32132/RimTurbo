@@ -20,7 +20,7 @@ namespace RimTurbo.Core;
 /// </summary>
 internal static class WorkerThreadSafetyAuditor
 {
-    private const int MaxDepth = 8;
+    private const int MaxDepth = 24;
     private const int MaxVisitedMethods = 512;
 
     private static readonly Assembly VanillaAsm = typeof(Thing).Assembly;
@@ -45,6 +45,30 @@ internal static class WorkerThreadSafetyAuditor
         null,
         new[] { typeof(ThingDef), typeof(IntVec3), typeof(Map), typeof(Thing).MakeByRefType(), typeof(bool), typeof(bool), typeof(bool) },
         null);
+    private static readonly MethodInfo MiGetNextHighestTrainability = typeof(TrainableUtility).GetMethod(
+        "GetNextHighestTrainability",
+        BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static,
+        null,
+        new[] { typeof(TrainabilityDef) },
+        null);
+    private static volatile bool _trainableDefsPrewarmed;
+
+    internal static void EnsureReadOnlyVanillaTablesPrewarmed()
+    {
+        if (_trainableDefsPrewarmed) return;
+        try
+        {
+            if (MiGetNextHighestTrainability != null && DefDatabase<TrainabilityDef>.DefCount > 0)
+            {
+                MiGetNextHighestTrainability.Invoke(null, new object[] { null });
+                _trainableDefsPrewarmed = true;
+            }
+        }
+        catch
+        {
+            _trainableDefsPrewarmed = false;
+        }
+    }
 
     static WorkerThreadSafetyAuditor()
     {
@@ -73,7 +97,29 @@ internal static class WorkerThreadSafetyAuditor
     public static bool IsMethodGraphWorkerSafe(MethodBase root)
     {
         if (root == null) return false;
-        return SafeMethodCache.GetOrAdd(root, static m => AnalyzeMethodGraph(m, out _));
+        return SafeMethodCache.GetOrAdd(root, static m =>
+        {
+            bool ok = AnalyzeMethodGraph(m, MaxDepth, out string reason);
+            if (!ok && reason != null)
+            {
+                RejectReasonCache[m] = reason;
+            }
+            return ok;
+        });
+    }
+
+    internal static string GetRejectSampleSummary(int maxItems = 12)
+    {
+        if (RejectReasonCache.IsEmpty) return "";
+        var sb = new System.Text.StringBuilder();
+        int count = 0;
+        foreach (KeyValuePair<MethodBase, string> kv in RejectReasonCache)
+        {
+            if (count > 0) sb.Append("; ");
+            sb.Append(kv.Key.DeclaringType?.Name).Append('.').Append(kv.Key.Name).Append("=>").Append(kv.Value);
+            if (++count >= maxItems) break;
+        }
+        return sb.ToString();
     }
 
     public static bool AuditMethod(MethodBase root, out string rejectReason)
@@ -83,13 +129,23 @@ internal static class WorkerThreadSafetyAuditor
             rejectReason = "NullMethod";
             return false;
         }
-        bool ok = AnalyzeMethodGraph(root, out rejectReason);
+        bool ok = AnalyzeMethodGraph(root, MaxDepth, out rejectReason);
         SafeMethodCache[root] = ok;
         if (!ok && rejectReason != null)
         {
             RejectReasonCache[root] = rejectReason;
         }
         return ok;
+    }
+
+    internal static bool AuditMethodWithMaxDepth(MethodBase root, int maxDepth, out string rejectReason)
+    {
+        if (root == null)
+        {
+            rejectReason = "NullMethod";
+            return false;
+        }
+        return AnalyzeMethodGraph(root, maxDepth, out rejectReason);
     }
 
     public static bool IsStatTypeWorkerSafe(Type statWorkerOrPartType, out string rejectReason)
@@ -124,6 +180,26 @@ internal static class WorkerThreadSafetyAuditor
                 new[] { typeof(StatRequest), typeof(bool) },
                 null);
             if (mUnfin != null && mUnfin.DeclaringType != typeof(StatWorker) && !AuditMethod(mUnfin, out rejectReason))
+            {
+                return false;
+            }
+            MethodInfo mBaseVal = statWorkerOrPartType.GetMethod(
+                nameof(StatWorker.GetBaseValueFor),
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null,
+                new[] { typeof(StatRequest) },
+                null);
+            if (mBaseVal != null && mBaseVal.DeclaringType != typeof(StatWorker) && !AuditMethod(mBaseVal, out rejectReason))
+            {
+                return false;
+            }
+            MethodInfo mDisabled = statWorkerOrPartType.GetMethod(
+                nameof(StatWorker.IsDisabledFor),
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null,
+                new[] { typeof(Thing) },
+                null);
+            if (mDisabled != null && mDisabled.DeclaringType != typeof(StatWorker) && !AuditMethod(mDisabled, out rejectReason))
             {
                 return false;
             }
@@ -207,7 +283,7 @@ internal static class WorkerThreadSafetyAuditor
         return true;
     }
 
-    private static bool AnalyzeMethodGraph(MethodBase root, out string rejectReason)
+    private static bool AnalyzeMethodGraph(MethodBase root, int maxDepth, out string rejectReason)
     {
         rejectReason = null;
         try
@@ -380,13 +456,21 @@ internal static class WorkerThreadSafetyAuditor
                                 // Follow compiler-generated iterator / enumerator state machines (e.g. FamilyByBlood_Internal)
                                 if (op == OpCodes.Newobj && typeof(IEnumerator).IsAssignableFrom(calleeDecl))
                                 {
-                                    EnqueueStateMachineMethods(calleeDecl, depth + 1, visited, queue);
+                                    if (!EnqueueStateMachineMethods(calleeDecl, depth + 1, maxDepth, visited, queue, out rejectReason))
+                                    {
+                                        return false;
+                                    }
                                 }
 
-                                if (depth < MaxDepth && !IsAuditedSafeBoundary(callee))
+                                if (!IsAuditedSafeBoundary(callee))
                                 {
                                     if (visited.Add(callee))
                                     {
+                                        if (depth >= maxDepth)
+                                        {
+                                            rejectReason = $"MaxDepthExceeded:{calleeDecl.Name}.{callee.Name}";
+                                            return false;
+                                        }
                                         queue.Enqueue((callee, depth + 1));
                                     }
                                 }
@@ -455,13 +539,15 @@ internal static class WorkerThreadSafetyAuditor
         }
     }
 
-    private static void EnqueueStateMachineMethods(
+    private static bool EnqueueStateMachineMethods(
         Type stateMachineType,
         int nextDepth,
+        int maxDepth,
         HashSet<MethodBase> visited,
-        Queue<(MethodBase method, int depth)> queue)
+        Queue<(MethodBase method, int depth)> queue,
+        out string rejectReason)
     {
-        if (nextDepth > MaxDepth) return;
+        rejectReason = null;
         MethodInfo[] methods = stateMachineType.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
         for (int i = 0; i < methods.Length; i++)
         {
@@ -473,10 +559,16 @@ internal static class WorkerThreadSafetyAuditor
             {
                 if (visited.Add(m))
                 {
+                    if (nextDepth > maxDepth)
+                    {
+                        rejectReason = $"MaxDepthExceeded:{stateMachineType.Name}.{m.Name}";
+                        return false;
+                    }
                     queue.Enqueue((m, nextDepth));
                 }
             }
         }
+        return true;
     }
 
     private static bool IsModdedAssembly(Assembly asm)
@@ -528,6 +620,14 @@ internal static class WorkerThreadSafetyAuditor
         if (method == MiCanEverPlantAtBool &&
             !ModCompatibility.HasExternalHarmonyPatch(MiCanEverPlantAtBool) &&
             !ModCompatibility.HasExternalHarmonyPatch(MiCanEverPlantAtReport))
+        {
+            return true;
+        }
+        // TrainableUtility.GetNextHighestTrainability lazily initializes cachedTrainabilityDefs once and never mutates it afterwards;
+        // safe read-only once pre-warmed on Main Thread via EnsureReadOnlyVanillaTablesPrewarmed() (yields if externally patched!).
+        if (method == MiGetNextHighestTrainability &&
+            _trainableDefsPrewarmed &&
+            !ModCompatibility.HasExternalHarmonyPatch(MiGetNextHighestTrainability))
         {
             return true;
         }
@@ -723,7 +823,8 @@ internal static class WorkerThreadSafetyAuditor
             return true;
         }
 
-        if (fi.IsInitOnly && fi.Name.StartsWith("Empty", StringComparison.Ordinal))
+        if ((fi.IsInitOnly && fi.Name.StartsWith("Empty", StringComparison.Ordinal)) ||
+            (decl == typeof(ThingDef) && fi.Name == "EmptyVerbPropertiesList"))
         {
             // Immutable empty sentinel lists (ThingWithComps.EmptyCompsList, ThingGrid.EmptyThingList, ThingDef.EmptyVerbPropertiesList)
             return false;

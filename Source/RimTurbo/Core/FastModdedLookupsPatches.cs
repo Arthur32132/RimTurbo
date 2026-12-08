@@ -13,22 +13,23 @@ namespace RimTurbo.Core;
 /// <summary>
 /// Zero-GC, thread-safe, List._version-validated O(1) lookup accelerators for hot modded &amp; late-game linear scans:
 /// - Verse.HediffSet (HasHediff, GetFirstHediffOfDef, TryGetHediff, GetHediffCount, GetMostRecentHediff)
-/// - RimWorld.Pawn_GeneTracker (HasActiveGene, GetGene, HasGene, HasXenogene, HasEndogene)
+/// - RimWorld.Pawn_GeneTracker (HasActiveGene, GetGene, HasGene, HasXenogene, HasEndogene + worker lazy-init guard on GenesListForReading)
 /// - RimWorld.Pawn_SkillTracker (GetSkill via O(1) SkillDef.index direct slot + versioned fallback for reordered modded lists)
 /// - RimWorld.Pawn_NeedsTracker (TryGetNeed(NeedDef, out Need) &amp; TryGetNeed(NeedDef) via direct NeedDef.index array + fallback)
 ///
 /// Small lists stay on a tight inline loop (zero cache/version overhead for vanilla small lists), while large
 /// modded/late-game lists resolve in O(1) via immutable 2-tier (L1 pawn-ID direct slot + L2 ConditionalWeakTable) indices.
+/// Duplicate-def chains use flat parallel arrays (zero Dictionary/List garbage on rebuild) preserving exact vanilla order.
 /// </summary>
 public static class FastModdedLookupsPatches
 {
     private const int L1Size = 2048;
     private const int L1Mask = L1Size - 1;
 
-    // Small-list cutoffs: below or equal to threshold, tight inline scan beats sidecar lookup
-    private const int SmallHediffThreshold = 6;
+    // Small-list cutoffs: below or equal to threshold, tight inline scan beats sidecar lookup & avoids raid injury churn
+    private const int SmallHediffThreshold = 8;
     private const int SmallGeneThreshold = 6;
-    private const int SmallNeedThreshold = 4;
+    private const int SmallNeedThreshold = 6;
     private const int SmallReorderedSkillThreshold = 12;
 
     // Compiled zero-alloc FieldRef fallbacks to System.Collections.Generic.List<T>._version (.NET 10 CoreCLR)
@@ -37,32 +38,32 @@ public static class FastModdedLookupsPatches
     private static readonly AccessTools.FieldRef<List<Need>, int> GetNeedListVersionFallback = TryBuildListVersionAccessor<Need>();
     private static readonly AccessTools.FieldRef<List<SkillRecord>, int> GetSkillListVersionFallback = TryBuildListVersionAccessor<SkillRecord>();
 
-    // Runtime-verified direct List<T>._version mirror (JIT-inlined to a single mov instruction; falls back automatically if layout ever differs!)
-    [StructLayout(LayoutKind.Sequential)]
-    private sealed class ListVersionMirror<T>
-    {
-        public T[] Items;
-        public int Size;
-        public int Version;
-    }
+    // Official .NET 10 monomorphic [UnsafeAccessor] direct field read (zero UB type-punning, single mov instruction; falls back automatically if unavailable!)
+    private static readonly bool UseUnsafeAccessorVersion = VerifyUnsafeAccessorListVersion();
 
-    private static readonly bool UseFastListMirror = VerifyListMirrorLayout();
-
-    private static bool VerifyListMirrorLayout()
+    private static bool VerifyUnsafeAccessorListVersion()
     {
-        if (GetHediffListVersionFallback == null ||
-            GetGeneListVersionFallback == null ||
-            GetNeedListVersionFallback == null ||
-            GetSkillListVersionFallback == null)
-        {
-            return false;
-        }
         try
         {
-            return VerifySingleListMirror(GetHediffListVersionFallback) &&
-                   VerifySingleListMirror(GetGeneListVersionFallback) &&
-                   VerifySingleListMirror(GetNeedListVersionFallback) &&
-                   VerifySingleListMirror(GetSkillListVersionFallback);
+            var h = new List<Hediff>(2);
+            int hv0 = FieldAccess.HediffListVersion(h);
+            h.Add(null); h.Add(null); h.RemoveAt(0);
+            if (hv0 != 0 || FieldAccess.HediffListVersion(h) != 3) return false;
+
+            var g = new List<Gene>(2);
+            int gv0 = FieldAccess.GeneListVersion(g);
+            g.Add(null); g.Add(null); g.RemoveAt(0);
+            if (gv0 != 0 || FieldAccess.GeneListVersion(g) != 3) return false;
+
+            var n = new List<Need>(2);
+            int nv0 = FieldAccess.NeedListVersion(n);
+            n.Add(null); n.Add(null); n.RemoveAt(0);
+            if (nv0 != 0 || FieldAccess.NeedListVersion(n) != 3) return false;
+
+            var s = new List<SkillRecord>(2);
+            int sv0 = FieldAccess.SkillListVersion(s);
+            s.Add(null); s.Add(null); s.RemoveAt(0);
+            return sv0 == 0 && FieldAccess.SkillListVersion(s) == 3;
         }
         catch
         {
@@ -70,26 +71,21 @@ public static class FastModdedLookupsPatches
         }
     }
 
-    private static bool VerifySingleListMirror<T>(AccessTools.FieldRef<List<T>, int> fallback) where T : class
-    {
-        var probe = new List<T>(4);
-        probe.Add(null);
-        probe.Add(null);
-        probe.RemoveAt(0);
-        probe.Add(null);
-        ListVersionMirror<T> mirror = Unsafe.As<List<T>, ListVersionMirror<T>>(ref probe);
-        ref int expectedVer = ref fallback(probe);
-        if (mirror.Size != probe.Count || mirror.Version != expectedVer || expectedVer != 4)
-        {
-            return false;
-        }
-        IntPtr byteDelta = Unsafe.ByteOffset(ref expectedVer, ref mirror.Version);
-        return byteDelta == IntPtr.Zero;
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetHediffListVersion(List<Hediff> list) =>
+        UseUnsafeAccessorVersion ? FieldAccess.HediffListVersion(list) : GetHediffListVersionFallback(list);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int GetListVersionFast<T>(List<T> list, AccessTools.FieldRef<List<T>, int> fallback) where T : class =>
-        UseFastListMirror ? Unsafe.As<List<T>, ListVersionMirror<T>>(ref list).Version : fallback(list);
+    private static int GetGeneListVersion(List<Gene> list) =>
+        UseUnsafeAccessorVersion ? FieldAccess.GeneListVersion(list) : GetGeneListVersionFallback(list);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetNeedListVersion(List<Need> list) =>
+        UseUnsafeAccessorVersion ? FieldAccess.NeedListVersion(list) : GetNeedListVersionFallback(list);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetSkillListVersion(List<SkillRecord> list) =>
+        UseUnsafeAccessorVersion ? FieldAccess.SkillListVersion(list) : GetSkillListVersionFallback(list);
 
     // --- External Harmony patch flags (independent per target method!) ---
     private static MethodInfo _miHediffHas;
@@ -135,7 +131,7 @@ public static class FastModdedLookupsPatches
     internal static long DiagGeneIndexRebuilds;
     internal static long DiagNeedIndexRebuilds;
     internal static long DiagSkillIndexRebuilds;
-    internal static bool DiagFastListMirrorActive => UseFastListMirror;
+    internal static bool DiagFastListVersionActive => UseUnsafeAccessorVersion;
 
     // =========================================================================
     // Immutable Index Structures (Thread-Safe Publish via Volatile.Write/Read)
@@ -145,7 +141,8 @@ public static class FastModdedLookupsPatches
     {
         public HediffDef Def;
         public Hediff First;
-        public Hediff[] Extra; // null when count == 1; preserves exact hediffs list order for 2nd..Nth
+        public int Count;
+        public int FirstExtra; // -1 when Count == 1; index into ChainItems/ChainNext preserving exact list order
     }
 
     private sealed class HediffIndex
@@ -155,24 +152,34 @@ public static class FastModdedLookupsPatches
         public readonly int Version;
         public readonly int Mask;
         public readonly HediffEntry[] Entries;
+        public readonly Hediff[] ChainItems; // null when no duplicate HediffDefs exist
+        public readonly int[] ChainNext;     // null when no duplicate HediffDefs exist
         public volatile bool Invalidated;
 
-        public HediffIndex(HediffSet owner, List<Hediff> sourceList, int version, HediffEntry[] entries)
+        public HediffIndex(
+            HediffSet owner,
+            List<Hediff> sourceList,
+            int version,
+            HediffEntry[] entries,
+            Hediff[] chainItems,
+            int[] chainNext)
         {
             Owner = owner;
             SourceList = sourceList;
             Version = version;
             Entries = entries;
             Mask = entries.Length - 1;
+            ChainItems = chainItems;
+            ChainNext = chainNext;
         }
     }
 
     private struct GeneEntry
     {
         public GeneDef Def;
-        public Gene First;   // First match in [xenogenes..., endogenes...] order (exact GetGene parity!)
-        public Gene[] Extra; // Non-null only when >1 Gene shares Def (e.g., both xenogene & endogene)
-        public byte Flags;   // bit 0 = HasXenogene, bit 1 = HasEndogene
+        public Gene First;     // First match in [xenogenes..., endogenes...] order (exact GetGene parity!)
+        public int FirstExtra; // -1 when count == 1; index into ChainItems/ChainNext preserving exact order
+        public byte Flags;     // bit 0 = HasXenogene, bit 1 = HasEndogene
     }
 
     private sealed class GeneIndex
@@ -184,9 +191,19 @@ public static class FastModdedLookupsPatches
         public readonly int EndoVersion;
         public readonly int Mask;
         public readonly GeneEntry[] Entries;
+        public readonly Gene[] ChainItems; // null when no duplicate GeneDefs exist
+        public readonly int[] ChainNext;   // null when no duplicate GeneDefs exist
         public volatile bool Invalidated;
 
-        public GeneIndex(Pawn_GeneTracker owner, List<Gene> xeno, int xenoVer, List<Gene> endo, int endoVer, GeneEntry[] entries)
+        public GeneIndex(
+            Pawn_GeneTracker owner,
+            List<Gene> xeno,
+            int xenoVer,
+            List<Gene> endo,
+            int endoVer,
+            GeneEntry[] entries,
+            Gene[] chainItems,
+            int[] chainNext)
         {
             Owner = owner;
             XenoList = xeno;
@@ -195,6 +212,8 @@ public static class FastModdedLookupsPatches
             EndoVersion = endoVer;
             Entries = entries;
             Mask = entries.Length - 1;
+            ChainItems = chainItems;
+            ChainNext = chainNext;
         }
     }
 
@@ -342,8 +361,12 @@ public static class FastModdedLookupsPatches
 
     public static void Install(Harmony harmony)
     {
+        bool canReadHediffVer = UseUnsafeAccessorVersion || GetHediffListVersionFallback != null;
+        bool canReadGeneVer = UseUnsafeAccessorVersion || GetGeneListVersionFallback != null;
+        bool canReadNeedVer = UseUnsafeAccessorVersion || GetNeedListVersionFallback != null;
+
         // 1. Verse.HediffSet O(1) lookup accelerators + invalidation hooks
-        if (GetHediffListVersionFallback != null)
+        if (canReadHediffVer)
         {
             _miHediffHas = AccessTools.Method(typeof(HediffSet), nameof(HediffSet.HasHediff), new[] { typeof(HediffDef), typeof(bool) });
             _miHediffHasPart = AccessTools.Method(typeof(HediffSet), nameof(HediffSet.HasHediff), new[] { typeof(HediffDef), typeof(BodyPartRecord), typeof(bool) });
@@ -373,15 +396,21 @@ public static class FastModdedLookupsPatches
             if (mExpose != null) harmony.Patch(mExpose, postfix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(OnHediffSetExposeData)));
         }
 
-        // 2. RimWorld.Pawn_GeneTracker O(1) lookup accelerators + invalidation hooks
-        if (GetGeneListVersionFallback != null)
+        // 2. RimWorld.Pawn_GeneTracker O(1) lookup accelerators + invalidation hooks + worker lazy-init guard
+        _miGenesListForReading = AccessTools.PropertyGetter(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.GenesListForReading));
+        if (_miGenesListForReading != null)
+        {
+            // Prevent concurrent worker lazy initialization of Pawn_GeneTracker.cachedGenes (e.g. StatPart_OverseerStatOffset / StatWorker)!
+            harmony.Patch(_miGenesListForReading, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(GenesListForReadingWorkerGuardPrefix)) { priority = Priority.First });
+        }
+
+        if (canReadGeneVer)
         {
             _miGeneHasActive = AccessTools.Method(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.HasActiveGene), new[] { typeof(GeneDef) });
             _miGeneGet = AccessTools.Method(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.GetGene), new[] { typeof(GeneDef) });
             _miGeneHas = AccessTools.Method(typeof(Pawn_GeneTracker), "HasGene", new[] { typeof(GeneDef) });
             _miGeneHasXeno = AccessTools.Method(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.HasXenogene), new[] { typeof(GeneDef) });
             _miGeneHasEndo = AccessTools.Method(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.HasEndogene), new[] { typeof(GeneDef) });
-            _miGenesListForReading = AccessTools.PropertyGetter(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.GenesListForReading));
 
             if (_miGeneHasActive != null)
                 harmony.Patch(_miGeneHasActive, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(HasActiveGenePrefix)) { priority = Priority.Last });
@@ -408,7 +437,7 @@ public static class FastModdedLookupsPatches
         }
 
         // 4. RimWorld.Pawn_NeedsTracker.TryGetNeed(NeedDef, out Need) & TryGetNeed(NeedDef)
-        if (GetNeedListVersionFallback != null)
+        if (canReadNeedVer)
         {
             _miNeedTryGetOut = AccessTools.Method(typeof(Pawn_NeedsTracker), nameof(Pawn_NeedsTracker.TryGetNeed), new[] { typeof(NeedDef), typeof(Need).MakeByRefType() });
             _miNeedTryGetDef = AccessTools.Method(typeof(Pawn_NeedsTracker), nameof(Pawn_NeedsTracker.TryGetNeed), new[] { typeof(NeedDef) });
@@ -453,7 +482,7 @@ public static class FastModdedLookupsPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static HediffIndex GetOrBuildHediffIndex(HediffSet owner, List<Hediff> hediffs)
     {
-        int ver = GetListVersionFast(hediffs, GetHediffListVersionFallback);
+        int ver = GetHediffListVersion(hediffs);
         int l1Slot = SlotOfPawnOrObj(owner.pawn, owner);
         HediffIndex idx = Volatile.Read(ref HediffL1[l1Slot]);
         if (idx != null &&
@@ -483,9 +512,12 @@ public static class FastModdedLookupsPatches
         int tableSize = NextPowerOfTwo(Math.Max(16, count * 2));
         int mask = tableSize - 1;
         HediffEntry[] entries = new HediffEntry[tableSize];
-        Dictionary<int, List<Hediff>> overflow = null;
+        Hediff[] chainItems = null;
+        int[] chainNext = null;
+        int chainLen = 0;
 
-        for (int i = 0; i < count; i++)
+        // Iterate backwards (count - 1 -> 0): pushing previous First onto chain head yields EXACT 0..count-1 list order with zero Dictionary/List allocations!
+        for (int i = count - 1; i >= 0; i--)
         {
             Hediff h = hediffs[i];
             if (h == null) continue;
@@ -500,34 +532,32 @@ public static class FastModdedLookupsPatches
                 {
                     entries[pos].Def = d;
                     entries[pos].First = h;
+                    entries[pos].Count = 1;
+                    entries[pos].FirstExtra = -1;
                     break;
                 }
                 if (ReferenceEquals(k, d))
                 {
-                    overflow ??= new Dictionary<int, List<Hediff>>(4);
-                    if (!overflow.TryGetValue(pos, out List<Hediff> extras))
+                    if (chainItems == null)
                     {
-                        extras = new List<Hediff>(2);
-                        overflow[pos] = extras;
+                        chainItems = new Hediff[count];
+                        chainNext = new int[count];
                     }
-                    extras.Add(h);
+                    int node = chainLen++;
+                    chainItems[node] = entries[pos].First;
+                    chainNext[node] = entries[pos].FirstExtra;
+                    entries[pos].First = h;
+                    entries[pos].FirstExtra = node;
+                    entries[pos].Count++;
                     break;
                 }
                 pos = (pos + 1) & mask;
             }
         }
 
-        if (overflow != null)
-        {
-            foreach (KeyValuePair<int, List<Hediff>> kv in overflow)
-            {
-                entries[kv.Key].Extra = kv.Value.ToArray();
-            }
-        }
-
-        HediffIndex built = new HediffIndex(owner, hediffs, ver, entries);
+        HediffIndex built = new HediffIndex(owner, hediffs, ver, entries, chainItems, chainNext);
         Interlocked.Increment(ref DiagHediffIndexRebuilds);
-        if (GetListVersionFast(hediffs, GetHediffListVersionFallback) == ver)
+        if (GetHediffListVersion(hediffs) == ver)
         {
             HediffL2.AddOrUpdate(owner, built);
             Volatile.Write(ref HediffL1[l1Slot], built);
@@ -562,10 +592,11 @@ public static class FastModdedLookupsPatches
         }
         if (count <= SmallHediffThreshold)
         {
-            for (int i = 0; i < count; i++)
+            ReadOnlySpan<Hediff> span = CollectionsMarshal.AsSpan(hediffs);
+            for (int i = 0; i < span.Length; i++)
             {
-                Hediff h = hediffs[i];
-                if (ReferenceEquals(h.def, def) && (!mustBeVisible || h.Visible))
+                Hediff h = span[i];
+                if (h != null && ReferenceEquals(h.def, def) && (!mustBeVisible || h.Visible))
                 {
                     __result = true;
                     return false;
@@ -593,16 +624,19 @@ public static class FastModdedLookupsPatches
             __result = true;
             return false;
         }
-        Hediff[] extra = e.Extra;
-        if (extra != null)
+        int node = e.FirstExtra;
+        if (node >= 0)
         {
-            for (int i = 0; i < extra.Length; i++)
+            Hediff[] items = idx.ChainItems;
+            int[] next = idx.ChainNext;
+            while (node >= 0)
             {
-                if (extra[i].Visible)
+                if (items[node].Visible)
                 {
                     __result = true;
                     return false;
                 }
+                node = next[node];
             }
         }
         __result = false;
@@ -623,10 +657,11 @@ public static class FastModdedLookupsPatches
         }
         if (count <= SmallHediffThreshold)
         {
-            for (int i = 0; i < count; i++)
+            ReadOnlySpan<Hediff> span = CollectionsMarshal.AsSpan(hediffs);
+            for (int i = 0; i < span.Length; i++)
             {
-                Hediff h = hediffs[i];
-                if (ReferenceEquals(h.def, def) && h.Part == bodyPart && (!mustBeVisible || h.Visible))
+                Hediff h = span[i];
+                if (h != null && ReferenceEquals(h.def, def) && h.Part == bodyPart && (!mustBeVisible || h.Visible))
                 {
                     __result = true;
                     return false;
@@ -649,17 +684,20 @@ public static class FastModdedLookupsPatches
             __result = true;
             return false;
         }
-        Hediff[] extra = e.Extra;
-        if (extra != null)
+        int node = e.FirstExtra;
+        if (node >= 0)
         {
-            for (int i = 0; i < extra.Length; i++)
+            Hediff[] items = idx.ChainItems;
+            int[] next = idx.ChainNext;
+            while (node >= 0)
             {
-                Hediff h = extra[i];
+                Hediff h = items[node];
                 if (h.Part == bodyPart && (!mustBeVisible || h.Visible))
                 {
                     __result = true;
                     return false;
                 }
+                node = next[node];
             }
         }
         __result = false;
@@ -680,10 +718,11 @@ public static class FastModdedLookupsPatches
         }
         if (count <= SmallHediffThreshold)
         {
-            for (int i = 0; i < count; i++)
+            ReadOnlySpan<Hediff> span = CollectionsMarshal.AsSpan(hediffs);
+            for (int i = 0; i < span.Length; i++)
             {
-                Hediff h = hediffs[i];
-                if (ReferenceEquals(h.def, def) && (!mustBeVisible || h.Visible))
+                Hediff h = span[i];
+                if (h != null && ReferenceEquals(h.def, def) && (!mustBeVisible || h.Visible))
                 {
                     __result = h;
                     return false;
@@ -706,16 +745,20 @@ public static class FastModdedLookupsPatches
             __result = e.First;
             return false;
         }
-        Hediff[] extra = e.Extra;
-        if (extra != null)
+        int node = e.FirstExtra;
+        if (node >= 0)
         {
-            for (int i = 0; i < extra.Length; i++)
+            Hediff[] items = idx.ChainItems;
+            int[] next = idx.ChainNext;
+            while (node >= 0)
             {
-                if (extra[i].Visible)
+                Hediff h = items[node];
+                if (h.Visible)
                 {
-                    __result = extra[i];
+                    __result = h;
                     return false;
                 }
+                node = next[node];
             }
         }
         __result = null;
@@ -737,10 +780,11 @@ public static class FastModdedLookupsPatches
         }
         if (count <= SmallHediffThreshold)
         {
-            for (int i = 0; i < count; i++)
+            ReadOnlySpan<Hediff> span = CollectionsMarshal.AsSpan(hediffs);
+            for (int i = 0; i < span.Length; i++)
             {
-                Hediff h = hediffs[i];
-                if (ReferenceEquals(h.def, def))
+                Hediff h = span[i];
+                if (h != null && ReferenceEquals(h.def, def))
                 {
                     hediff = h;
                     __result = true;
@@ -777,10 +821,12 @@ public static class FastModdedLookupsPatches
         }
         if (count <= SmallHediffThreshold)
         {
+            ReadOnlySpan<Hediff> span = CollectionsMarshal.AsSpan(hediffs);
             int found = 0;
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < span.Length; i++)
             {
-                if (ReferenceEquals(hediffs[i].def, def)) found++;
+                Hediff h = span[i];
+                if (h != null && ReferenceEquals(h.def, def)) found++;
             }
             __result = found;
             return false;
@@ -788,13 +834,7 @@ public static class FastModdedLookupsPatches
 
         HediffIndex idx = GetOrBuildHediffIndex(__instance, hediffs);
         int pos = FindHediffBucket(idx.Entries, idx.Mask, def);
-        if (pos < 0)
-        {
-            __result = 0;
-            return false;
-        }
-        Hediff[] extra = idx.Entries[pos].Extra;
-        __result = extra == null ? 1 : 1 + extra.Length;
+        __result = pos >= 0 ? idx.Entries[pos].Count : 0;
         return false;
     }
 
@@ -812,11 +852,12 @@ public static class FastModdedLookupsPatches
         }
         if (count <= SmallHediffThreshold)
         {
+            ReadOnlySpan<Hediff> span = CollectionsMarshal.AsSpan(hediffs);
             Hediff best = null;
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < span.Length; i++)
             {
-                Hediff h = hediffs[i];
-                if (ReferenceEquals(h.def, def) && (best == null || h.ageTicks < best.ageTicks))
+                Hediff h = span[i];
+                if (h != null && ReferenceEquals(h.def, def) && (best == null || h.ageTicks < best.ageTicks))
                 {
                     best = h;
                 }
@@ -834,15 +875,19 @@ public static class FastModdedLookupsPatches
         }
         ref HediffEntry e = ref idx.Entries[pos];
         Hediff bestRec = e.First;
-        Hediff[] extra = e.Extra;
-        if (extra != null)
+        int node = e.FirstExtra;
+        if (node >= 0)
         {
-            for (int i = 0; i < extra.Length; i++)
+            Hediff[] items = idx.ChainItems;
+            int[] next = idx.ChainNext;
+            while (node >= 0)
             {
-                if (extra[i].ageTicks < bestRec.ageTicks)
+                Hediff h = items[node];
+                if (h.ageTicks < bestRec.ageTicks)
                 {
-                    bestRec = extra[i];
+                    bestRec = h;
                 }
+                node = next[node];
             }
         }
         __result = bestRec;
@@ -852,6 +897,16 @@ public static class FastModdedLookupsPatches
     // =========================================================================
     // 2. RimWorld.Pawn_GeneTracker Implementation
     // =========================================================================
+
+    public static void GenesListForReadingWorkerGuardPrefix(Pawn_GeneTracker __instance)
+    {
+        if (ParallelPreTickEngine.InParallelPhase &&
+            __instance != null &&
+            FieldAccess.GeneTrackerCachedGenes(__instance) == null)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+    }
 
     public static void OnGeneTrackerChanged(Pawn_GeneTracker __instance)
     {
@@ -880,8 +935,8 @@ public static class FastModdedLookupsPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static GeneIndex GetOrBuildGeneIndex(Pawn_GeneTracker owner, List<Gene> xeno, List<Gene> endo)
     {
-        int xv = xeno != null ? GetListVersionFast(xeno, GetGeneListVersionFallback) : 0;
-        int ev = endo != null ? GetListVersionFast(endo, GetGeneListVersionFallback) : 0;
+        int xv = xeno != null ? GetGeneListVersion(xeno) : 0;
+        int ev = endo != null ? GetGeneListVersion(endo) : 0;
         int l1Slot = SlotOfPawnOrObj(owner.pawn, owner);
         GeneIndex idx = Volatile.Read(ref GeneL1[l1Slot]);
         if (idx != null &&
@@ -923,30 +978,25 @@ public static class FastModdedLookupsPatches
         int tableSize = NextPowerOfTwo(Math.Max(16, total * 2));
         int mask = tableSize - 1;
         GeneEntry[] entries = new GeneEntry[tableSize];
-        Dictionary<int, List<Gene>> overflow = null;
+        Gene[] chainItems = null;
+        int[] chainNext = null;
+        int chainLen = 0;
 
-        // Exact vanilla GenesListForReading order: xenogenes FIRST, then endogenes!
-        if (xCount > 0)
-        {
-            InsertGenesIntoTable(xeno, xCount, flagBit: 1, entries, mask, ref overflow);
-        }
+        // Exact vanilla GenesListForReading order: [xenogenes..., endogenes...]!
+        // Insert endogenes backwards FIRST, then xenogenes backwards so chain head order is [xeno 0..xCount-1, endo 0..eCount-1]!
         if (eCount > 0)
         {
-            InsertGenesIntoTable(endo, eCount, flagBit: 2, entries, mask, ref overflow);
+            InsertGenesIntoTableReverse(endo, eCount, flagBit: 2, total, entries, mask, ref chainItems, ref chainNext, ref chainLen);
         }
-
-        if (overflow != null)
+        if (xCount > 0)
         {
-            foreach (KeyValuePair<int, List<Gene>> kv in overflow)
-            {
-                entries[kv.Key].Extra = kv.Value.ToArray();
-            }
+            InsertGenesIntoTableReverse(xeno, xCount, flagBit: 1, total, entries, mask, ref chainItems, ref chainNext, ref chainLen);
         }
 
-        GeneIndex built = new GeneIndex(owner, xeno, xv, endo, ev, entries);
+        GeneIndex built = new GeneIndex(owner, xeno, xv, endo, ev, entries, chainItems, chainNext);
         Interlocked.Increment(ref DiagGeneIndexRebuilds);
-        int xvAfter = xeno != null ? GetListVersionFast(xeno, GetGeneListVersionFallback) : 0;
-        int evAfter = endo != null ? GetListVersionFast(endo, GetGeneListVersionFallback) : 0;
+        int xvAfter = xeno != null ? GetGeneListVersion(xeno) : 0;
+        int evAfter = endo != null ? GetGeneListVersion(endo) : 0;
         if (xvAfter == xv && evAfter == ev)
         {
             GeneL2.AddOrUpdate(owner, built);
@@ -955,15 +1005,18 @@ public static class FastModdedLookupsPatches
         return built;
     }
 
-    private static void InsertGenesIntoTable(
+    private static void InsertGenesIntoTableReverse(
         List<Gene> list,
         int count,
         byte flagBit,
+        int totalCapacity,
         GeneEntry[] entries,
         int mask,
-        ref Dictionary<int, List<Gene>> overflow)
+        ref Gene[] chainItems,
+        ref int[] chainNext,
+        ref int chainLen)
     {
-        for (int i = 0; i < count; i++)
+        for (int i = count - 1; i >= 0; i--)
         {
             Gene g = list[i];
             if (g == null) continue;
@@ -978,19 +1031,23 @@ public static class FastModdedLookupsPatches
                 {
                     entries[pos].Def = d;
                     entries[pos].First = g;
+                    entries[pos].FirstExtra = -1;
                     entries[pos].Flags = flagBit;
                     break;
                 }
                 if (ReferenceEquals(k, d))
                 {
-                    entries[pos].Flags |= flagBit;
-                    overflow ??= new Dictionary<int, List<Gene>>(4);
-                    if (!overflow.TryGetValue(pos, out List<Gene> extras))
+                    if (chainItems == null)
                     {
-                        extras = new List<Gene>(2);
-                        overflow[pos] = extras;
+                        chainItems = new Gene[totalCapacity];
+                        chainNext = new int[totalCapacity];
                     }
-                    extras.Add(g);
+                    int node = chainLen++;
+                    chainItems[node] = entries[pos].First;
+                    chainNext[node] = entries[pos].FirstExtra;
+                    entries[pos].First = g;
+                    entries[pos].FirstExtra = node;
+                    entries[pos].Flags |= flagBit;
                     break;
                 }
                 pos = (pos + 1) & mask;
@@ -1034,7 +1091,7 @@ public static class FastModdedLookupsPatches
             for (int i = 0; i < xCount; i++)
             {
                 Gene g = xeno[i];
-                if (ReferenceEquals(g.def, geneDef) && g.Active)
+                if (g != null && ReferenceEquals(g.def, geneDef) && g.Active)
                 {
                     __result = true;
                     return false;
@@ -1043,7 +1100,7 @@ public static class FastModdedLookupsPatches
             for (int i = 0; i < eCount; i++)
             {
                 Gene g = endo[i];
-                if (ReferenceEquals(g.def, geneDef) && g.Active)
+                if (g != null && ReferenceEquals(g.def, geneDef) && g.Active)
                 {
                     __result = true;
                     return false;
@@ -1067,16 +1124,19 @@ public static class FastModdedLookupsPatches
             __result = true;
             return false;
         }
-        Gene[] extra = e.Extra;
-        if (extra != null)
+        int node = e.FirstExtra;
+        if (node >= 0)
         {
-            for (int i = 0; i < extra.Length; i++)
+            Gene[] items = idx.ChainItems;
+            int[] next = idx.ChainNext;
+            while (node >= 0)
             {
-                if (extra[i].Active)
+                if (items[node].Active)
                 {
                     __result = true;
                     return false;
                 }
+                node = next[node];
             }
         }
         __result = false;
@@ -1101,7 +1161,7 @@ public static class FastModdedLookupsPatches
             for (int i = 0; i < xCount; i++)
             {
                 Gene g = xeno[i];
-                if (ReferenceEquals(g.def, geneDef))
+                if (g != null && ReferenceEquals(g.def, geneDef))
                 {
                     __result = g;
                     return false;
@@ -1110,7 +1170,7 @@ public static class FastModdedLookupsPatches
             for (int i = 0; i < eCount; i++)
             {
                 Gene g = endo[i];
-                if (ReferenceEquals(g.def, geneDef))
+                if (g != null && ReferenceEquals(g.def, geneDef))
                 {
                     __result = g;
                     return false;
@@ -1148,7 +1208,8 @@ public static class FastModdedLookupsPatches
         {
             for (int i = 0; i < xCount; i++)
             {
-                if (ReferenceEquals(xeno[i].def, geneDef))
+                Gene g = xeno[i];
+                if (g != null && ReferenceEquals(g.def, geneDef))
                 {
                     __result = true;
                     return false;
@@ -1156,7 +1217,8 @@ public static class FastModdedLookupsPatches
             }
             for (int i = 0; i < eCount; i++)
             {
-                if (ReferenceEquals(endo[i].def, geneDef))
+                Gene g = endo[i];
+                if (g != null && ReferenceEquals(g.def, geneDef))
                 {
                     __result = true;
                     return false;
@@ -1185,7 +1247,8 @@ public static class FastModdedLookupsPatches
         {
             for (int i = 0; i < xCount; i++)
             {
-                if (ReferenceEquals(xeno[i].def, geneDef))
+                Gene g = xeno[i];
+                if (g != null && ReferenceEquals(g.def, geneDef))
                 {
                     __result = true;
                     return false;
@@ -1216,7 +1279,8 @@ public static class FastModdedLookupsPatches
         {
             for (int i = 0; i < eCount; i++)
             {
-                if (ReferenceEquals(endo[i].def, geneDef))
+                Gene g = endo[i];
+                if (g != null && ReferenceEquals(g.def, geneDef))
                 {
                     __result = true;
                     return false;
@@ -1257,7 +1321,7 @@ public static class FastModdedLookupsPatches
         }
 
         // Reordered small skill list: tight linear scan
-        if (count <= SmallReorderedSkillThreshold || GetSkillListVersionFallback == null)
+        if (count <= SmallReorderedSkillThreshold || (!UseUnsafeAccessorVersion && GetSkillListVersionFallback == null))
         {
             for (int i = 0; i < count; i++)
             {
@@ -1292,7 +1356,7 @@ public static class FastModdedLookupsPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static SkillIndex GetOrBuildSkillIndex(Pawn_SkillTracker owner, List<SkillRecord> skills)
     {
-        int ver = GetListVersionFast(skills, GetSkillListVersionFallback);
+        int ver = GetSkillListVersion(skills);
         int l1Slot = SlotOfPawnOrObj(FieldAccess.SkillTrackerPawn(owner), owner);
         SkillIndex idx = Volatile.Read(ref SkillL1[l1Slot]);
         if (idx != null && ReferenceEquals(idx.Owner, owner) && ReferenceEquals(idx.SourceList, skills) && idx.Version == ver)
@@ -1336,7 +1400,7 @@ public static class FastModdedLookupsPatches
 
         SkillIndex built = new SkillIndex(owner, skills, ver, entries);
         Interlocked.Increment(ref DiagSkillIndexRebuilds);
-        if (GetListVersionFast(skills, GetSkillListVersionFallback) == ver)
+        if (GetSkillListVersion(skills) == ver)
         {
             SkillL2.AddOrUpdate(owner, built);
             Volatile.Write(ref SkillL1[l1Slot], built);
@@ -1351,7 +1415,7 @@ public static class FastModdedLookupsPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static NeedIndex GetOrBuildNeedIndex(Pawn_NeedsTracker owner, List<Need> needs)
     {
-        int ver = GetListVersionFast(needs, GetNeedListVersionFallback);
+        int ver = GetNeedListVersion(needs);
         int l1Slot = SlotOfPawnOrObj(FieldAccess.NeedsTrackerPawn(owner), owner);
         NeedIndex idx = Volatile.Read(ref NeedL1[l1Slot]);
         if (idx != null && ReferenceEquals(idx.Owner, owner) && ReferenceEquals(idx.SourceList, needs) && idx.Version == ver)
@@ -1419,7 +1483,7 @@ public static class FastModdedLookupsPatches
 
         NeedIndex built = new NeedIndex(owner, needs, ver, byIndex, overflow);
         Interlocked.Increment(ref DiagNeedIndexRebuilds);
-        if (GetListVersionFast(needs, GetNeedListVersionFallback) == ver)
+        if (GetNeedListVersion(needs) == ver)
         {
             NeedL2.AddOrUpdate(owner, built);
             Volatile.Write(ref NeedL1[l1Slot], built);
@@ -1434,10 +1498,11 @@ public static class FastModdedLookupsPatches
         if (count == 0) return null;
         if (count <= SmallNeedThreshold)
         {
-            for (int i = 0; i < count; i++)
+            ReadOnlySpan<Need> span = CollectionsMarshal.AsSpan(needs);
+            for (int i = 0; i < span.Length; i++)
             {
-                Need n = needs[i];
-                if (ReferenceEquals(n.def, def)) return n;
+                Need n = span[i];
+                if (n != null && ReferenceEquals(n.def, def)) return n;
             }
             return null;
         }

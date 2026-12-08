@@ -112,17 +112,22 @@ public static class FastStatCache
     internal static bool CanWarmStatOnWorker(StatDef stat)
     {
         if (stat == null || _hasExternalStatWorkerPatch) return false;
-        if (!_metadataInitialized) EnsureMetadataInitialized();
+        if (!_metadataInitialized)
+        {
+            if (ParallelPreTickEngine.InParallelPhase) return false;
+            EnsureMetadataInitialized();
+        }
         int idx = stat.index;
-        if (_statUncacheable != null && (uint)idx < (uint)_statUncacheable.Length && _statUncacheable[idx])
-        {
-            return false;
-        }
-        if (_statHasExternalPartOrWorker != null && (uint)idx < (uint)_statHasExternalPartOrWorker.Length && _statHasExternalPartOrWorker[idx])
-        {
-            return false;
-        }
-        if (_statNotWorkerSafe != null && (uint)idx < (uint)_statNotWorkerSafe.Length && _statNotWorkerSafe[idx])
+        bool[] uncacheable = _statUncacheable;
+        bool[] ext = _statHasExternalPartOrWorker;
+        bool[] notSafe = _statNotWorkerSafe;
+        if (uncacheable == null || ext == null || notSafe == null ||
+            (uint)idx >= (uint)uncacheable.Length ||
+            (uint)idx >= (uint)ext.Length ||
+            (uint)idx >= (uint)notSafe.Length ||
+            uncacheable[idx] ||
+            ext[idx] ||
+            notSafe[idx])
         {
             return false;
         }
@@ -287,6 +292,7 @@ public static class FastStatCache
         lock (MetadataLock)
         {
             if (_metadataInitialized) return;
+            WorkerThreadSafetyAuditor.EnsureReadOnlyVanillaTablesPrewarmed();
             Assembly vanillaAsm = typeof(StatWorker).Assembly;
             List<StatDef> allStats = DefDatabase<StatDef>.AllDefsListForReading;
             int maxIdx = 0;
@@ -1041,9 +1047,16 @@ public static class FastStatCache
 
         if (ParallelPreTickEngine.InParallelPhase)
         {
+            bool[] ext = _statHasExternalPartOrWorker;
+            bool[] notSafe = _statNotWorkerSafe;
             if (_hasExternalStatWorkerPatch ||
-                (_statHasExternalPartOrWorker != null && (uint)statIdx < (uint)_statHasExternalPartOrWorker.Length && _statHasExternalPartOrWorker[statIdx]) ||
-                (_statNotWorkerSafe != null && (uint)statIdx < (uint)_statNotWorkerSafe.Length && _statNotWorkerSafe[statIdx]))
+                !_metadataInitialized ||
+                ext == null ||
+                notSafe == null ||
+                (uint)statIdx >= (uint)ext.Length ||
+                (uint)statIdx >= (uint)notSafe.Length ||
+                ext[statIdx] ||
+                notSafe[statIdx])
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -1207,9 +1220,16 @@ public static class FastStatCache
 
         if (ParallelPreTickEngine.InParallelPhase)
         {
+            bool[] ext = _statHasExternalPartOrWorker;
+            bool[] notSafe = _statNotWorkerSafe;
             if (_hasExternalStatWorkerPatch ||
-                (_statHasExternalPartOrWorker != null && (uint)statIdx < (uint)_statHasExternalPartOrWorker.Length && _statHasExternalPartOrWorker[statIdx]) ||
-                (_statNotWorkerSafe != null && (uint)statIdx < (uint)_statNotWorkerSafe.Length && _statNotWorkerSafe[statIdx]))
+                !_metadataInitialized ||
+                ext == null ||
+                notSafe == null ||
+                (uint)statIdx >= (uint)ext.Length ||
+                (uint)statIdx >= (uint)notSafe.Length ||
+                ext[statIdx] ||
+                notSafe[statIdx])
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }

@@ -549,8 +549,11 @@ public static class ParallelPreTickEngine
         // 2. Multi-Core Parallel Classification + Cache Warming + Full/Light Pawn Step across P-cores!
         if (pCount > 0)
         {
+            WorkerThreadSafetyAuditor.EnsureReadOnlyVanillaTablesPrewarmed();
+            FastStatCache.EnsureMetadataInitialized();
             if (_parallelEnableNeeds)
             {
+                FastPawnTickPatches.EnsureThoughtMetadataInitialized();
                 FastPawnTickPatches.EnsureWorkerPreEvalCapacity(pCount);
                 FastColonyThoughtCache.EnsureWorkerPreObserveCapacity(pCount);
             }

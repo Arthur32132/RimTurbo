@@ -5130,7 +5130,17 @@ public static class FastPawnTickPatches
         if (pawn == null) return;
         try
         {
-            EnsureThoughtMetadataInitialized();
+            if (ParallelPreTickEngine.InParallelPhase)
+            {
+                if (!_thoughtMetaInitialized)
+                {
+                    return;
+                }
+            }
+            else
+            {
+                EnsureThoughtMetadataInitialized();
+            }
             ThoughtDef[] candidateDefs;
             if (ParallelPreTickEngine.InParallelPhase)
             {
@@ -5166,8 +5176,14 @@ public static class FastPawnTickPatches
             for (int i = 0; i < n; i++)
             {
                 ThoughtDef def = candidateDefs[i];
+                if (def == null)
+                {
+                    slot.Evaluated[i] = 0;
+                    continue;
+                }
                 int idx = def.index;
-                if ((uint)idx < (uint)mainOnly.Length && Volatile.Read(ref mainOnly[idx]))
+                // Fail-closed: any out-of-bounds / dynamically registered ThoughtDef MUST stay on Main Thread!
+                if (mainOnly == null || (uint)idx >= (uint)mainOnly.Length || Volatile.Read(ref mainOnly[idx]))
                 {
                     slot.Evaluated[i] = 0;
                     continue;
@@ -5176,7 +5192,7 @@ public static class FastPawnTickPatches
                 try
                 {
                     ThoughtState st;
-                    if ((uint)idx < (uint)needsLock.Length && needsLock[idx])
+                    if (needsLock != null && (uint)idx < (uint)needsLock.Length && needsLock[idx])
                     {
                         lock (FastStatCache.SharedMutableStatLock)
                         {
@@ -5226,9 +5242,13 @@ public static class FastPawnTickPatches
             return -1;
         }
         int expIdx;
-        if (ParallelPreTickEngine.InParallelPhase && MapSpatialCache.TryGetPreparedExpectationIndex(map, out int preparedExp))
+        if (ParallelPreTickEngine.InParallelPhase)
         {
-            expIdx = preparedExp;
+            if (!MapSpatialCache.TryGetPreparedExpectationIndex(map, out expIdx))
+            {
+                // Never fall through to ExpectationsUtility.CurrentExpectationFor(map) / WealthWatcher on a worker thread!
+                throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
         }
         else if (Current.ProgramState == ProgramState.Playing && map.wealthWatcher != null)
         {

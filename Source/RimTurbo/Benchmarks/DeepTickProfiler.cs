@@ -447,6 +447,11 @@ public static class DeepTickProfiler
         {
             sb.AppendLine($"- Parallel First Catch: `{RimTurbo.Core.ParallelPreTickEngine.DiagFirstCatchError.Replace('\r', ' ').Replace('\n', ' ')}`");
         }
+        string auditRejects = RimTurbo.Core.WorkerThreadSafetyAuditor.GetRejectSampleSummary(32);
+        if (!string.IsNullOrEmpty(auditRejects))
+        {
+            sb.AppendLine($"- Auditor Rejects: `{auditRejects}`");
+        }
         sb.AppendLine();
         sb.AppendLine("## Subsystem Breakdown (Sorted by Total CPU Time)");
         sb.AppendLine("| Subsystem | Total ms | ms / tick | % of DoSingleTick | Calls | Calls / tick | us / call |");
