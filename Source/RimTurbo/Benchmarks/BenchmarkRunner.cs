@@ -81,6 +81,78 @@ public static class BenchmarkRunner
     private static string _liveRuHudOn = "";
     private static string _liveRuHudOff = "";
 
+    private sealed class TestDeterministicCriticalAlert : Alert_Critical
+    {
+        public bool ForceActive;
+        public int ActiveUpdateCalls;
+
+        public TestDeterministicCriticalAlert()
+        {
+            defaultLabel = "RimTurboTestCriticalAlert";
+            defaultExplanation = "RimTurbo deterministic critical alert regression probe.";
+        }
+
+        public override AlertReport GetReport() => ForceActive ? AlertReport.Active : AlertReport.Inactive;
+
+        public override void AlertActiveUpdate()
+        {
+            ActiveUpdateCalls++;
+            base.AlertActiveUpdate();
+        }
+    }
+
+    private static TestDeterministicCriticalAlert _liveCritAlertProbe;
+    private static Harmony _liveAlertsMonitorHarmony;
+    private static int _livePrevTutorialEndTick = -1;
+    private static int _liveCritAlertStartFrame;
+    private static int _liveCritAlertStartCalls;
+    private static int _liveCritAlertSpamCount;
+    private static bool _liveAlertsMultiFrameOk;
+    private static string _liveAlertsMultiFrameDetails = "Not executed";
+    private static bool _liveBarCompatImGuiOk;
+    private static string _liveBarCompatImGuiDetails = "Not executed";
+    private static int _extDrawColonistHits;
+    private static int _extDrawIconsHits;
+    private static int _extDrawPawnLabelHits;
+    private static int _extBarOnGuiNonRepaintHits;
+
+    public static void OnTestCriticalMessagePostfix(string text, MessageTypeDef def)
+    {
+        if (def == MessageTypeDefOf.ThreatBig && text != null && text.Contains("RimTurboTestCriticalAlert", StringComparison.Ordinal))
+        {
+            _liveCritAlertSpamCount++;
+        }
+    }
+
+    public static bool OnTestExtDrawColonistPrefix()
+    {
+        _extDrawColonistHits++;
+        return false;
+    }
+
+    public static bool OnTestExtDrawIconsPrefix()
+    {
+        _extDrawIconsHits++;
+        return false;
+    }
+
+    public static bool OnTestExtDrawPawnLabelPrefix()
+    {
+        _extDrawPawnLabelHits++;
+        return false;
+    }
+
+    public static bool OnTestExtBarOnGuiPrefix()
+    {
+        EventType et = Event.current?.type ?? EventType.Ignore;
+        if (et == EventType.Layout || et == EventType.ScrollWheel)
+        {
+            _extBarOnGuiNonRepaintHits++;
+            return false;
+        }
+        return true;
+    }
+
     private static int _entryFrames;
     private static int _warmupStartTick;
     private static int _measureStartTick;
@@ -458,7 +530,7 @@ public static class BenchmarkRunner
         if (_stage == Stage.RunningEdgeCases)
         {
             _edgeCaseWaitOnGuiFrames++;
-            if (_liveImGuiRan || _edgeCaseWaitOnGuiFrames >= 30)
+            if (_liveImGuiRan || _edgeCaseWaitOnGuiFrames >= 60)
             {
                 RunEdgeCasesAndShutdown();
             }
@@ -3226,6 +3298,98 @@ public static class BenchmarkRunner
                 _liveCfgPage100Ok,
                 _liveCfgPage100Details);
 
+            // Test 30: AlertsReadout Consecutive Every-Frame Execution & Zero Critical Alert Audio/Message Spam at Superfast / Ultrafast
+            int errBefore30 = _errorCount;
+            bool syncEveryCallRan32 = false;
+            int syncConsecutiveAdvances = 0;
+            AlertsReadout alertsReadout30 = (Find.UIRoot as UIRoot_Play)?.alerts;
+            FieldInfo curAlertIdxField30 = AccessTools.Field(typeof(AlertsReadout), "curAlertIndex");
+            if (alertsReadout30 != null && curAlertIdxField30 != null && Find.TickManager != null && Find.TutorialState != null)
+            {
+                bool prevOpt30 = RimTurboMod.Settings.enableOptimizations;
+                TimeSpeed prevSpeed30 = Find.TickManager.CurTimeSpeed;
+                int prevTutEnd30 = Find.TutorialState.endTick;
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    if (Mathf.Max(Find.TickManager.TicksGame, prevTutEnd30) < 605)
+                    {
+                        Find.TutorialState.endTick = 605;
+                    }
+                    int prevIdx = (int)curAlertIdxField30.GetValue(alertsReadout30);
+                    for (int step = 0; step < 32; step++)
+                    {
+                        Find.TickManager.CurTimeSpeed = step < 16 ? TimeSpeed.Superfast : TimeSpeed.Ultrafast;
+                        alertsReadout30.AlertsReadoutUpdate();
+                        int nextIdx = (int)curAlertIdxField30.GetValue(alertsReadout30);
+                        if (nextIdx == (prevIdx + 1) % 24)
+                        {
+                            syncConsecutiveAdvances++;
+                        }
+                        prevIdx = nextIdx;
+                    }
+                    syncEveryCallRan32 = syncConsecutiveAdvances == 32;
+                }
+                finally
+                {
+                    Find.TutorialState.endTick = prevTutEnd30;
+                    Find.TickManager.CurTimeSpeed = prevSpeed30;
+                    RimTurboMod.Settings.enableOptimizations = prevOpt30;
+                }
+            }
+            RecordTest("30_AlertsReadoutEveryFrameNoCriticalAlertSpamAtHighSpeed",
+                _errorCount == errBefore30 && syncEveryCallRan32 && _liveAlertsMultiFrameOk,
+                $"SyncConsecutiveAdvances={syncConsecutiveAdvances}/32, LiveMultiFrame={_liveAlertsMultiFrameDetails}, ErrorsDelta={_errorCount - errBefore30}");
+
+            // Test 31: Third-Party ColonistBar Harmony Mod Compatibility (e.g. [CM] Color Coded Mood Bar DrawColonist / DrawIcons / DrawPawnLabel / ColonistBarOnGUI)
+            int errBefore31 = _errorCount;
+            bool syncDrawColonistCompatOk = false;
+            bool baselineFlagsCleanBefore31 = false;
+            bool flagsRestoredCleanAfter31 = false;
+            Pawn sampleBarPawn31 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault();
+            MethodInfo miDrawCol31 = AccessTools.Method(typeof(ColonistBarColonistDrawer), nameof(ColonistBarColonistDrawer.DrawColonist),
+                new[] { typeof(Rect), typeof(Pawn), typeof(Map), typeof(bool), typeof(bool) });
+            if (sampleBarPawn31 != null && Find.ColonistBar?.drawer != null && miDrawCol31 != null)
+            {
+                bool prevOpt31 = RimTurboMod.Settings.enableOptimizations;
+                const string testHarmonyId = "test.cm.moodbar.compat";
+                var compatHarmony = new Harmony(testHarmonyId);
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    OverlayAndSpeedPatches.RefreshExternalBarPatchFlags();
+                    baselineFlagsCleanBefore31 = !OverlayAndSpeedPatches.HasExternalDrawColonistPatch &&
+                                                 !OverlayAndSpeedPatches.HasExternalDrawIconsPatch &&
+                                                 !OverlayAndSpeedPatches.HasExternalDrawPawnLabelPatch &&
+                                                 !OverlayAndSpeedPatches.HasExternalColonistBarOnGuiPatch;
+
+                    _extDrawColonistHits = 0;
+                    compatHarmony.Patch(miDrawCol31, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestExtDrawColonistPrefix)));
+                    OverlayAndSpeedPatches.RefreshExternalBarPatchFlags();
+                    bool detectedFlag = OverlayAndSpeedPatches.HasExternalDrawColonistPatch;
+
+                    Find.ColonistBar.drawer.DrawColonist(new Rect(10f, 10f, 48f, 48f), sampleBarPawn31, map, highlight: false, reordering: false);
+                    syncDrawColonistCompatOk = detectedFlag && _extDrawColonistHits == 1;
+                }
+                finally
+                {
+                    compatHarmony.UnpatchAll(testHarmonyId);
+                    OverlayAndSpeedPatches.RefreshExternalBarPatchFlags();
+                    RimTurboMod.Settings.enableOptimizations = prevOpt31;
+                }
+
+                Patches postUnpatchInfo = Harmony.GetPatchInfo(miDrawCol31);
+                bool noLeftoverTestOwner = postUnpatchInfo == null || !postUnpatchInfo.Owners.Contains(testHarmonyId);
+                flagsRestoredCleanAfter31 = noLeftoverTestOwner &&
+                                            !OverlayAndSpeedPatches.HasExternalDrawColonistPatch &&
+                                            !OverlayAndSpeedPatches.HasExternalDrawIconsPatch &&
+                                            !OverlayAndSpeedPatches.HasExternalDrawPawnLabelPatch &&
+                                            !OverlayAndSpeedPatches.HasExternalColonistBarOnGuiPatch;
+            }
+            RecordTest("31_ColonistBarExternalHarmonyModCompatibility",
+                _errorCount == errBefore31 && baselineFlagsCleanBefore31 && syncDrawColonistCompatOk && flagsRestoredCleanAfter31 && _liveBarCompatImGuiOk,
+                $"BaselineClean={baselineFlagsCleanBefore31}, DrawColonistYieldToExternal={syncDrawColonistCompatOk} (hits={_extDrawColonistHits}), CleanUnpatchRestore={flagsRestoredCleanAfter31}, LiveImGuiSubHooks=({_liveBarCompatImGuiDetails}), ErrorsDelta={_errorCount - errBefore31}");
+
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
             List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();
@@ -3711,7 +3875,7 @@ public static class BenchmarkRunner
                 return;
             }
 
-            // Phase 6 (Final Frame — after real Draw(host) rendered scrolled bottom viewport of Page_ConfigureStartingPawns!):
+            // Phase 6 (After real Draw(host) rendered scrolled bottom viewport of Page_ConfigureStartingPawns -> launch 8-frame live Superfast/Ultrafast AlertsReadout + Alert_Critical probe!):
             if (_liveImGuiPhase == 6)
             {
                 _liveImGuiPhase = 7;
@@ -3730,6 +3894,156 @@ public static class BenchmarkRunner
                                     bottomPortraitsDrawn > 0 &&
                                     bottomPortraitsDrawn <= 24;
                 _liveCfgPage100Details = $"Pawns={count100}, TopPortraitsCulled={_liveCfgTopPortraitsDrawn}/100, BottomPortraitsCulled={bottomPortraitsDrawn}/100, SelectedSlot={curIdx}, Rerolled0And99={_liveCfgTopPortraitsDrawn > 0}, CanDoNext={canDoNext}, ErrorsDelta={cfgErrDelta}";
+
+                // Close Page_ConfigureStartingPawns before live play-HUD multi-frame alert & ColonistBar compat checks
+                if (_liveCfgPage != null)
+                {
+                    Find.WindowStack?.TryRemove(_liveCfgPage, doCloseSound: false);
+                    _liveCfgPage = null;
+                    try { StartingPawnUtility.ClearAllStartingPawns(); } catch { }
+                    if (Current.Game != null)
+                    {
+                        Current.Game.InitData = _livePrevInitData;
+                        Current.Game.Scenario = _livePrevScenario;
+                    }
+                    _livePrevInitData = null;
+                    _livePrevScenario = null;
+                }
+
+                AlertsReadout liveAlerts = (Find.UIRoot as UIRoot_Play)?.alerts;
+                var allAlertsList = liveAlerts != null ? AccessTools.Field(typeof(AlertsReadout), "AllAlerts")?.GetValue(liveAlerts) as List<Alert> : null;
+                MethodInfo msgTarget = AccessTools.Method(typeof(Messages), nameof(Messages.Message),
+                    new[] { typeof(string), typeof(LookTargets), typeof(MessageTypeDef), typeof(bool) });
+                if (liveAlerts != null && allAlertsList != null && msgTarget != null && Find.TickManager != null && Find.TutorialState != null)
+                {
+                    _livePrevTutorialEndTick = Find.TutorialState.endTick;
+                    if (Mathf.Max(Find.TickManager.TicksGame, _livePrevTutorialEndTick) < 605)
+                    {
+                        Find.TutorialState.endTick = 605;
+                    }
+
+                    _liveCritAlertProbe = new TestDeterministicCriticalAlert { ForceActive = true };
+                    allAlertsList.Add(_liveCritAlertProbe);
+                    for (int k = 0; k < 24; k++)
+                    {
+                        liveAlerts.AlertsReadoutUpdate();
+                    }
+                    Messages.Clear();
+
+                    _liveCritAlertSpamCount = 0;
+                    _liveAlertsMonitorHarmony = new Harmony("test.alerts.monitor");
+                    _liveAlertsMonitorHarmony.Patch(msgTarget, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestCriticalMessagePostfix)));
+
+                    _liveCritAlertStartFrame = Time.frameCount;
+                    _liveCritAlertStartCalls = _liveCritAlertProbe.ActiveUpdateCalls;
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    _ultraSpeedBoostField?.SetValue(null, false);
+                    Find.TickManager.CurTimeSpeed = TimeSpeed.Superfast;
+                    return;
+                }
+
+                CleanupLiveImGuiState();
+                _liveImGuiRan = true;
+                return;
+            }
+
+            // Phases 7..14: 8 consecutive real Waylith frames (4 at TimeSpeed.Superfast + 4 at TimeSpeed.Ultrafast) testing real Time.frameCount progression!
+            if (_liveImGuiPhase >= 7 && _liveImGuiPhase <= 14)
+            {
+                if (_liveImGuiPhase == 10 && Find.TickManager != null)
+                {
+                    Find.TickManager.CurTimeSpeed = TimeSpeed.Ultrafast;
+                }
+                _liveImGuiPhase++;
+                if (_liveImGuiPhase <= 14)
+                {
+                    return;
+                }
+
+                // Phase 15 reached after 8 real consecutive rendered frames!
+                int framesElapsed = Time.frameCount - _liveCritAlertStartFrame;
+                int activeCallsDelta = (_liveCritAlertProbe?.ActiveUpdateCalls ?? 0) - _liveCritAlertStartCalls;
+                int spamCount = _liveCritAlertSpamCount;
+                int alertErrDelta = _errorCount - _liveImGuiErrBefore;
+                Find.TickManager?.Pause();
+                Messages.Clear();
+
+                _liveAlertsMultiFrameOk = alertErrDelta == 0 &&
+                                          framesElapsed == 8 &&
+                                          activeCallsDelta == 8 &&
+                                          spamCount == 0;
+                _liveAlertsMultiFrameDetails = $"Frames={framesElapsed}, AlertActiveUpdates={activeCallsDelta}/8, CriticalSpamMsgs={spamCount}";
+
+                // Also verify live Waylith IMGUI forwarding for DrawIcons, GenMapUI.DrawPawnLabel, and ColonistBar.ColonistBarOnGUI external Harmony patches!
+                Type dispatchType = __instance.GetType();
+                MethodInfo mHostActivate = AccessTools.Method(__0.GetType(), "Activate");
+                object backendObj = AccessTools.Field(dispatchType, "backend")?.GetValue(__instance);
+                MethodInfo mBeginInput = backendObj != null ? AccessTools.Method(backendObj.GetType(), "BeginInputPhase") : null;
+                MethodInfo mEndInput = backendObj != null ? AccessTools.Method(backendObj.GetType(), "EndInputPhase") : null;
+
+                Pawn sampleCol = map.mapPawns.FreeColonistsSpawned.FirstOrDefault();
+                MethodInfo miDrawIcons = AccessTools.Method(typeof(ColonistBarColonistDrawer), "DrawIcons", new[] { typeof(Rect), typeof(Pawn) });
+                MethodInfo miDrawLbl = AccessTools.Method(typeof(GenMapUI), nameof(GenMapUI.DrawPawnLabel),
+                    new[] { typeof(Pawn), typeof(Vector2), typeof(float), typeof(float), typeof(Dictionary<string, string>), typeof(GameFont), typeof(bool), typeof(bool) });
+                MethodInfo miBarGui = AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.ColonistBarOnGUI));
+
+                if (mHostActivate != null && sampleCol != null && Find.ColonistBar?.drawer != null && miDrawIcons != null && miDrawLbl != null && miBarGui != null)
+                {
+                    const string compatId = "test.cm.moodbar.compat";
+                    var compatH = new Harmony(compatId);
+                    try
+                    {
+                        RimTurboMod.Settings.enableOptimizations = true;
+                        _extDrawIconsHits = 0;
+                        _extDrawPawnLabelHits = 0;
+                        _extBarOnGuiNonRepaintHits = 0;
+
+                        compatH.Patch(miDrawIcons, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestExtDrawIconsPrefix)));
+                        compatH.Patch(miDrawLbl, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestExtDrawPawnLabelPrefix)));
+                        compatH.Patch(miBarGui, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestExtBarOnGuiPrefix)));
+                        OverlayAndSpeedPatches.RefreshExternalBarPatchFlags();
+
+                        bool subFlagsSet = !OverlayAndSpeedPatches.HasExternalDrawColonistPatch &&
+                                           OverlayAndSpeedPatches.HasExternalDrawIconsPatch &&
+                                           OverlayAndSpeedPatches.HasExternalDrawPawnLabelPatch &&
+                                           OverlayAndSpeedPatches.HasExternalColonistBarOnGuiPatch;
+
+                        using (mHostActivate.Invoke(__0, null) as IDisposable)
+                        {
+                            mBeginInput?.Invoke(backendObj, null);
+                            Event prevEv = Event.current;
+                            try
+                            {
+                                Event.current = new Event { type = EventType.Repaint };
+                                Find.ColonistBar.drawer.DrawColonist(new Rect(10f, 10f, 48f, 48f), sampleCol, map, highlight: false, reordering: false);
+
+                                Event.current = new Event { type = EventType.Layout };
+                                Find.ColonistBar.ColonistBarOnGUI();
+
+                                Event.current = new Event { type = EventType.ScrollWheel };
+                                Find.ColonistBar.ColonistBarOnGUI();
+                            }
+                            finally
+                            {
+                                Event.current = prevEv;
+                                mEndInput?.Invoke(backendObj, null);
+                            }
+                        }
+
+                        _liveBarCompatImGuiOk = subFlagsSet &&
+                                                _extDrawIconsHits == 1 &&
+                                                _extDrawPawnLabelHits == 1 &&
+                                                _extBarOnGuiNonRepaintHits == 2 &&
+                                                (_errorCount - _liveImGuiErrBefore) == 0;
+                        _liveBarCompatImGuiDetails = $"SubFlags={subFlagsSet}, DrawIconsHits={_extDrawIconsHits}, DrawPawnLabelHits={_extDrawPawnLabelHits}, BarOnGuiLayoutAndScrollHits={_extBarOnGuiNonRepaintHits}";
+                    }
+                    finally
+                    {
+                        compatH.UnpatchAll(compatId);
+                        OverlayAndSpeedPatches.RefreshExternalBarPatchFlags();
+                    }
+                }
+
                 CleanupLiveImGuiState();
                 _liveImGuiRan = true;
             }
@@ -3748,6 +4062,28 @@ public static class BenchmarkRunner
     private static void CleanupLiveImGuiState()
     {
         OverlayAndSpeedPatches.ForceOverlayInTest = false;
+        if (_liveAlertsMonitorHarmony != null)
+        {
+            try { _liveAlertsMonitorHarmony.UnpatchAll("test.alerts.monitor"); } catch { }
+            _liveAlertsMonitorHarmony = null;
+        }
+        if (_liveCritAlertProbe != null)
+        {
+            _liveCritAlertProbe.ForceActive = false;
+            AlertsReadout liveAlerts = (Find.UIRoot as UIRoot_Play)?.alerts;
+            if (liveAlerts != null)
+            {
+                (AccessTools.Field(typeof(AlertsReadout), "AllAlerts")?.GetValue(liveAlerts) as List<Alert>)?.Remove(_liveCritAlertProbe);
+                (AccessTools.Field(typeof(AlertsReadout), "activeAlerts")?.GetValue(liveAlerts) as List<Alert>)?.Remove(_liveCritAlertProbe);
+            }
+            _liveCritAlertProbe = null;
+        }
+        if (_livePrevTutorialEndTick >= 0 && Find.TutorialState != null)
+        {
+            Find.TutorialState.endTick = _livePrevTutorialEndTick;
+            _livePrevTutorialEndTick = -1;
+        }
+        OverlayAndSpeedPatches.RefreshExternalBarPatchFlags();
         RimTurboMod.Settings.enableOptimizations = _liveOrigEnableOpt;
         RimTurboMod.Settings.showTpsOverlay = _liveOrigShowOverlay;
         if (_liveCfgPage != null)

@@ -1,0 +1,9 @@
+v1.0.1 — Исправлены 2 бага / Fixed 2 bugs
+
+[RU]
+• Исправлен повтор звука критических уведомлений (в т.ч. риска нервного срыва) на 3-й и 4-й скорости игры.
+• Исправлена совместимость со сторонними модами панели поселенцев (например, [CM] Color Coded Mood Bar), из-за чего пропадало отображение оружия под портретами и кастомные полоски настроения.
+
+[EN]
+• Fixed repeated critical alert notification sounds (such as major/extreme break risk) at Speed 3 and Speed 4.
+• Fixed compatibility with third-party Colonist Bar UI mods (such as [CM] Color Coded Mood Bar) where weapon icons under portraits and custom mood bars were hidden.

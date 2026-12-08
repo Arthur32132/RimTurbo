@@ -2,6 +2,15 @@
 
 All notable changes to **RimTurbo 1.7** are documented in this file.
 
+## [1.0.1] - 2026-12-08
+
+### Fixed
+- **Critical Alert Notification Audio Spam at Speed 3 / Speed 4**: Removed `AlertsReadoutUpdatePrefix` and `LessonAutoActivatorUpdatePrefix` frame-skipping hooks in `OverlayAndSpeedPatches`. Skipping rendered frames caused `Alert_Critical.AlertActiveUpdate()` (`lastActiveFrame < Time.frameCount - 1`) to treat ongoing critical alerts (such as `Alert_MajorOrExtremeBreakRisk`) as newly triggered every 4th frame, repeating the `ThreatBig` (`AlertRed`) notification sound ~once per second at `Superfast` / `Ultrafast` and breaking `Time.frameCount % 20 == 0` / `TargetHighlighter` cadence.
+- **Third-Party Colonist Bar Mod Compatibility (`[CM] Color Coded Mood Bar`, `Pawn Badge`, `Job In Bar`, etc.)**: Added automatic post-`[StaticConstructorOnStartup]` detection of external Harmony patches (`owner != "rimturbo.perf17"`) on `ColonistBarColonistDrawer.DrawColonist`, `ColonistBarColonistDrawer.DrawIcons`, `GenMapUI.DrawPawnLabel`, and `ColonistBar.ColonistBarOnGUI` (with `RefreshExternalBarPatchFlags()`). When a third-party mod patches any of these methods, `OverlayAndSpeedPatches` automatically yields that method to the external patch chain instead of short-circuiting via `return false` or bypassing Harmony hooks — restoring weapon icons under portraits and custom mood bar rendering while keeping `ColonistBarGrouping` and `PortraitsCache` fast-paths active.
+
+### Added
+- **Automated Regression Tests (`BenchmarkRunner` `edgecases`)**: Added `30_AlertsReadoutEveryFrameNoCriticalAlertSpamAtHighSpeed` and `31_ColonistBarExternalHarmonyModCompatibility` covering multi-frame `Superfast` / `Ultrafast` `Alert_Critical` behavior and dynamic third-party Harmony prefix compatibility on `ColonistBar`.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added
