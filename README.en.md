@@ -6,13 +6,15 @@
 
 **High-performance multi-core and algorithmic optimization engine for RimWorld 1.7 (`Waylith` / `.NET 8–10`), engineered for 100+ colonist colonies with zero simulation loss**
 
+[![Steam Workshop](https://img.shields.io/badge/Steam_Workshop-Subscribe_(3852321284)-1b2838?style=flat-square&logo=steam)](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284)
+[![Version](https://img.shields.io/badge/Version-v1.0.1-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.0.1)
 [![RimWorld](https://img.shields.io/badge/RimWorld-1.7-d98b2b?style=flat-square)](https://rimworldgame.com/)
 [![Runtime](https://img.shields.io/badge/Runtime-Waylith_%2F_.NET_8--10-512bd4?style=flat-square)](docs/ARCHITECTURE.md)
 [![DLC](https://img.shields.io/badge/DLC-Core_%2B_All_5_DLCs-2ea043?style=flat-square)](docs/BENCHMARKS.md)
-[![Tests](https://img.shields.io/badge/Edge--Case_Tests-29%2F29_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
+[![Tests](https://img.shields.io/badge/Edge--Case_Tests-31%2F31_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-[**Русская документация (README.md)**](README.md) · [**Architecture**](docs/ARCHITECTURE.md) · [**Benchmarks**](docs/BENCHMARKS.md) · [**Steam Workshop Guide**](docs/STEAM_WORKSHOP.md) · [**Changelog**](CHANGELOG.md)
+[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.0.1`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**Русская документация (README.md)**](README.md) · [**Architecture**](docs/ARCHITECTURE.md) · [**Benchmarks**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
 
 </div>
 

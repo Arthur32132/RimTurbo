@@ -6,13 +6,15 @@
 
 **Многоядерный и алгоритмический оптимизатор симуляции для RimWorld 1.7 (`Waylith` / `.NET 8–10`), спроектированный под колонии на 100+ пешек без урезания игровой логики**
 
+[![Steam Workshop](https://img.shields.io/badge/Steam_Workshop-Subscribe_(3852321284)-1b2838?style=flat-square&logo=steam)](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284)
+[![Version](https://img.shields.io/badge/Version-v1.0.1-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.0.1)
 [![RimWorld](https://img.shields.io/badge/RimWorld-1.7-d98b2b?style=flat-square)](https://rimworldgame.com/)
 [![Runtime](https://img.shields.io/badge/Runtime-Waylith_%2F_.NET_8--10-512bd4?style=flat-square)](docs/ARCHITECTURE.md)
 [![DLC](https://img.shields.io/badge/DLC-Core_%2B_All_5_DLCs-2ea043?style=flat-square)](docs/BENCHMARKS.md)
-[![Tests](https://img.shields.io/badge/Edge--Case_Tests-29%2F29_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md#6-автоматический-набор-из-29-тестов-корректности-и-граничных-случаев)
+[![Tests](https://img.shields.io/badge/Edge--Case_Tests-31%2F31_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md#6-автоматический-набор-из-29-тестов-корректности-и-граничных-случаев)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-[**English README**](README.en.md) · [**Архитектура**](docs/ARCHITECTURE.md) · [**Бенчмарки `1.6` vs `1.7` vs `RimTurbo`**](docs/BENCHMARKS.md) · [**Публикация в Steam Workshop**](docs/STEAM_WORKSHOP.md) · [**Changelog**](CHANGELOG.md)
+[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.0.1`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**English README**](README.en.md) · [**Архитектура**](docs/ARCHITECTURE.md) · [**Бенчмарки `1.6` vs `1.7` vs `RimTurbo`**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
 
 </div>
 
@@ -123,7 +125,7 @@ RimTurbo/
 ├── Workshop/
 │   ├── STEAM_DESCRIPTION_RU.bbcode  # Готовое описание для страницы Steam Workshop (RU, BBCode)
 │   ├── STEAM_DESCRIPTION_EN.bbcode  # Готовое описание для вкладки английского языка в Steam (EN, BBCode)
-│   └── CHANGELOG_v1.0.0.txt         # Готовый текст списка изменений релиза v1.0.0 для Steam
+│   └── CHANGELOG_v1.0.1.txt         # Готовый текст списка изменений актуального релиза v1.0.1 для Steam
 ├── scripts/
 │   ├── Prepare-Workshop.ps1         # Валидатор, упаковщик релиза и безопасный стейджинг для Workshop
 │   ├── Sync-Workshop-Card.ps1       # Прямая синхронизация обложки, пакета и EN/RU описаний в SteamUGC
@@ -171,7 +173,7 @@ powershell -ExecutionPolicy Bypass -File scripts\Prepare-Workshop.ps1 -Interacti
 ```
 *(или дважды кликните `scripts\Interactive-Workshop-Upload.cmd`)*
 
-Скрипт проверит все 12 требований Steam Workshop, соберёт чистый релизный архив `Dist\RimTurbo-v1.0.0.zip`, временно вынесет `.git` и dev-папки из `Mods\RimTurbo` на время нажатия кнопки **«Расширенные настройки... → Загрузить в Мастерскую Steam»** в игре, а затем мгновенно вернёт весь рабочий репозиторий на место, сохранив выданный Steam идентификатор `About\PublishedFileId.txt`.
+Скрипт проверит все 12 требований Steam Workshop, соберёт чистый релизный архив `Dist\RimTurbo-v1.0.1.zip`, временно вынесет `.git` и dev-папки из `Mods\RimTurbo` на время нажатия кнопки **«Расширенные настройки... → Загрузить в Мастерскую Steam»** в игре, а затем мгновенно вернёт весь рабочий репозиторий на место, сохранив выданный Steam идентификатор `About\PublishedFileId.txt`.
 
 Для последующих обновлений обложки `About\Preview.png`, релизного пакета и обоих региональных описаний (`English` + `Русский`) напрямую через Steamworks UGC без запуска игры:
 ```powershell

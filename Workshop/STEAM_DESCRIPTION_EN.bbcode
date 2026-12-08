@@ -10,6 +10,7 @@ Late-game RimWorld colonies usually die to TPS death long before raids kill them
 [*][b]Important: Load RimTurbo near the very bottom of your mod list.[/b]
 [*][b]Safe to add or remove mid-save[/b] — writes zero custom data to [i].rws[/i] save files.
 [*][b]Modular in-game settings[/b] — every optimization and UI feature can be toggled live without restarting.
+[*][b]100% Open Source (MIT):[/b] Full C# source code, architecture docs & releases on [url=https://github.com/Arthur32132/RimTurbo]GitHub[/url].
 [/list]
 
 [hr][/hr]
@@ -91,7 +92,7 @@ Managing 100 pawns in vanilla also eats UI FPS and [i]JobGiver_Work[/i] TPS:
 [h2]Load Order & Compatibility[/h2]
 [list]
 [*][b]Load Order:[/b] [i]Harmony[/i] -> [i]Core[/i] -> [i]Official DLCs (all optional)[/i] -> [i]Other Mods[/i] -> [b]RimTurbo 1.7[/b] (at the bottom).
-[*][b]Compatible with:[/b] All 5 official DLCs ([i]Royalty, Ideology, Biotech, Anomaly, Odyssey[/i]), [i]Dubs Performance Analyzer[/i], [i]Graphics Settings[/i], [i]Smarter Construction[/i], [i]RimHUD[/i], [i]Vanilla Expanded[/i], and general content mods.
+[*][b]Compatible with:[/b] All 5 official DLCs ([i]Royalty, Ideology, Biotech, Anomaly, Odyssey[/i]), [i]Dubs Performance Analyzer[/i], [i][CM] Color Coded Mood Bar[/i], [i]Graphics Settings[/i], [i]Smarter Construction[/i], [i]RimHUD[/i], [i]Vanilla Expanded[/i], and general content mods.
 [*][b]Overlapping Performance / UI Mods:[/b] RimTurbo already includes its own thread-safe StatDef cache; if stacking with [i]Missile Girl / RocketMan[/i], disable one of the stat caches in Mod Settings to avoid double-patching. If using [i][LTO] Colony Groups[/i] or a custom [i]Work Tab[/i] overhaul, toggle off RimTurbo's Colonist Bar Grouping or Work Tab button in Mod Settings.
 [*][b]Incompatible with:[/b] [i]RimThreaded[/i], [i]Multiplayer[/i].
 [/list]
@@ -104,7 +105,11 @@ Managing 100 pawns in vanilla also eats UI FPS and [i]JobGiver_Work[/i] TPS:
 [*][b]Q: Does this throttle animals/pawns to 5 Hz or break off-screen jobs?[/b]
 [b]A:[/b] No. Every pawn ticks every tick at vanilla rates with identical outcomes.
 [*][b]Q: Found a mod conflict or bug?[/b]
-[b]A:[/b] Check [i]Options -> Mod Settings -> RimTurbo 1.7[/i] to isolate which toggle is involved, and attach your [i]Player.log[/i] (or [i]Log Publisher from HugsLib[/i] link) — bug reports without logs cannot be diagnosed.
+[b]A:[/b] Check [i]Options -> Mod Settings -> RimTurbo 1.7[/i] to isolate which toggle is involved, and attach your [i]Player.log[/i] (or [i]Log Publisher from HugsLib[/i] link) in the comments or on [url=https://github.com/Arthur32132/RimTurbo/issues]GitHub Issues[/url] — bug reports without logs cannot be diagnosed.
 [/list]
 
 [i]Languages: English, Russian (Русский).[/i]
+
+[hr][/hr]
+[b]Source Code & Bug Tracker:[/b] [url=https://github.com/Arthur32132/RimTurbo]GitHub (Arthur32132/RimTurbo)[/url] | [url=https://github.com/Arthur32132/RimTurbo/releases]Direct Downloads (Releases)[/url]
+[i]If RimTurbo sped up your late-game colony, leaving a thumbs up helps other RimWorld players find the mod![/i]
