@@ -1324,7 +1324,10 @@ public static class ColonistBarGrouping
         }
 
         MoodThreshold mt = MoodThreshold.None;
-        Core.OverlayAndSpeedPatches.CurrentMoodThresholdForPrefix(p, ref mt);
+        if (Core.OverlayAndSpeedPatches.CurrentMoodThresholdForPrefix(p, ref mt))
+        {
+            mt = MoodThresholdExtensions.CurrentMoodThresholdFor(p);
+        }
         if (mt >= MoodThreshold.Extreme)
         {
             return ChipSeverity.MajorWarn;

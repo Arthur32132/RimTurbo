@@ -35,18 +35,39 @@ public static class OverlayAndSpeedPatches
     private static MethodInfo _miDrawPawnLabelVec;
     private static MethodInfo _miDrawPawnLabelRect;
     private static MethodInfo _miColonistBarOnGui;
+    private static MethodInfo _miWidgetsThingIcon;
+    private static MethodInfo _miMapBeforeOnGui;
+    private static MethodInfo _miThingOverlaysOnGui;
+    private static MethodInfo _miMouseoverOnGui;
+    private static MethodInfo _miGlobalControlsOnGui;
+    private static MethodInfo _miDoTimespeedControls;
+    private static MethodInfo _miResourceReadoutOnGui;
+    private static MethodInfo _miMapGizmoOnGui;
+    private static MethodInfo _miMapAfterOnGui;
+    private static MethodInfo _miEnvStatsOnGui;
+    private static MethodInfo _miMainButtonsOnGui;
+    private static MethodInfo _miAlertsOnGui;
     private static Action<ColonistBarColonistDrawer, Rect, Pawn> _invokeDrawIcons;
 
+    private const int ExternalPatchRecheckIntervalFrames = 120;
+    private static int _lastExternalPatchCheckFrame = -1000;
     private static bool _externalBarPatchesResolved;
     private static bool _hasExternalDrawColonistPatch;
     private static bool _hasExternalDrawIconsPatch;
     private static bool _hasExternalDrawPawnLabelPatch;
     private static bool _hasExternalColonistBarOnGuiPatch;
+    private static bool _hasExternalWeaponThingIconPatch;
+    private static bool _hasExternalMapBeforeLayoutPatch;
+    private static bool _hasExternalMapAfterLayoutPatch;
+    private static bool _hasExternalMainButtonsLayoutPatch;
+    private static bool _hasExternalAlertsGuiLayoutPatch;
 
     internal static bool HasExternalDrawColonistPatch => _hasExternalDrawColonistPatch;
     internal static bool HasExternalDrawIconsPatch => _hasExternalDrawIconsPatch;
     internal static bool HasExternalDrawPawnLabelPatch => _hasExternalDrawPawnLabelPatch;
     internal static bool HasExternalColonistBarOnGuiPatch => _hasExternalColonistBarOnGuiPatch;
+    internal static bool HasExternalWeaponThingIconPatch => _hasExternalWeaponThingIconPatch;
+    internal static bool HasExternalMapBeforeLayoutPatch => _hasExternalMapBeforeLayoutPatch;
 
     private struct RoleCacheSlot
     {
@@ -228,6 +249,7 @@ public static class OverlayAndSpeedPatches
         _lastOverlayTicks = 0;
         _lastOverlayFrames = 0;
         _externalBarPatchesResolved = false;
+        _lastExternalPatchCheckFrame = -1000;
     }
 
     public static void Install(Harmony harmony)
@@ -294,16 +316,15 @@ public static class OverlayAndSpeedPatches
             harmony.Patch(shouldSpawnMotes, prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(ShouldSpawnMotesAtPrefix)));
         }
 
-        // Skip redundant IMGUI EventType.Layout pass on fixed-Rect HUD drawers (WindowStackOnGUI & custom MapComponentOnGUI still run Layout!)
-        var skipLayout = new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(SkipFixedHudOnLayoutPrefix));
-        var mapBefore = AccessTools.Method(typeof(MapInterface), nameof(MapInterface.MapInterfaceOnGUI_BeforeMainTabs));
-        if (mapBefore != null) harmony.Patch(mapBefore, prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(MapInterfaceBeforeOnGUIPrefix)));
-        var mapAfter = AccessTools.Method(typeof(MapInterface), nameof(MapInterface.MapInterfaceOnGUI_AfterMainTabs));
-        if (mapAfter != null) harmony.Patch(mapAfter, prefix: skipLayout);
-        var mainBtns = AccessTools.Method(typeof(MainButtonsRoot), nameof(MainButtonsRoot.MainButtonsOnGUI));
-        if (mainBtns != null) harmony.Patch(mainBtns, prefix: skipLayout);
-        var alertsGui = AccessTools.Method(typeof(AlertsReadout), nameof(AlertsReadout.AlertsReadoutOnGUI));
-        if (alertsGui != null) harmony.Patch(alertsGui, prefix: skipLayout);
+        // Skip redundant IMGUI EventType.Layout pass on fixed-Rect HUD drawers unless patched by external mods (WindowStackOnGUI & custom MapComponentOnGUI always run Layout!)
+        _miMapBeforeOnGui = AccessTools.Method(typeof(MapInterface), nameof(MapInterface.MapInterfaceOnGUI_BeforeMainTabs));
+        if (_miMapBeforeOnGui != null) harmony.Patch(_miMapBeforeOnGui, prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(MapInterfaceBeforeOnGUIPrefix)));
+        _miMapAfterOnGui = AccessTools.Method(typeof(MapInterface), nameof(MapInterface.MapInterfaceOnGUI_AfterMainTabs));
+        if (_miMapAfterOnGui != null) harmony.Patch(_miMapAfterOnGui, prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(MapInterfaceAfterOnGUIPrefix)));
+        _miMainButtonsOnGui = AccessTools.Method(typeof(MainButtonsRoot), nameof(MainButtonsRoot.MainButtonsOnGUI));
+        if (_miMainButtonsOnGui != null) harmony.Patch(_miMainButtonsOnGui, prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(MainButtonsOnGUIPrefix)));
+        _miAlertsOnGui = AccessTools.Method(typeof(AlertsReadout), nameof(AlertsReadout.AlertsReadoutOnGUI));
+        if (_miAlertsOnGui != null) harmony.Patch(_miAlertsOnGui, prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(AlertsReadoutOnGUIPrefix)));
 
         // Zero-CalcSize / zero-alloc GenMapUI.DrawPawnLabel (called 150+ times/frame by ColonistBar & PawnUIOverlay!)
         _miDrawPawnLabelVec = AccessTools.Method(typeof(GenMapUI), nameof(GenMapUI.DrawPawnLabel),
@@ -371,11 +392,11 @@ public static class OverlayAndSpeedPatches
         }
 
         // Drafted ColonistBar weapon icon fast-path (eliminates 65+ CompStyleable/GetIconFor lookups per frame!)
-        var thingIcon = AccessTools.Method(typeof(Widgets), nameof(Widgets.ThingIcon),
+        _miWidgetsThingIcon = AccessTools.Method(typeof(Widgets), nameof(Widgets.ThingIcon),
             new[] { typeof(Rect), typeof(Thing), typeof(float), typeof(Rot4?), typeof(bool), typeof(float), typeof(bool) });
-        if (thingIcon != null)
+        if (_miWidgetsThingIcon != null)
         {
-            harmony.Patch(thingIcon, prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(WidgetsThingIconPrefix)));
+            harmony.Patch(_miWidgetsThingIcon, prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(WidgetsThingIconPrefix)));
         }
 
         // Zero-alloc DynamicDrawManager.DrawDynamicThings culling + TurboSpinPool P-core ParallelPreDraw!
@@ -793,6 +814,11 @@ public static class OverlayAndSpeedPatches
         {
             return true;
         }
+        EnsureExternalBarPatchFlags();
+        if (_hasExternalWeaponThingIconPatch)
+        {
+            return true;
+        }
 
         Event ev = Event.current;
         if (ev != null && ev.type != EventType.Repaint)
@@ -1054,16 +1080,18 @@ public static class OverlayAndSpeedPatches
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private static void EnsureExternalBarPatchFlags()
     {
-        if (!_externalBarPatchesResolved)
+        int curFrame = Time.frameCount;
+        if (!_externalBarPatchesResolved || (uint)(curFrame - _lastExternalPatchCheckFrame) >= ExternalPatchRecheckIntervalFrames)
         {
-            EnsureExternalBarPatchFlagsSlow();
+            EnsureExternalBarPatchFlagsSlow(curFrame);
         }
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static void EnsureExternalBarPatchFlagsSlow()
+    private static void EnsureExternalBarPatchFlagsSlow(int curFrame)
     {
         ComputeExternalBarPatchFlags();
+        _lastExternalPatchCheckFrame = curFrame;
         if (StaticConstructorOnStartupUtility.coreStaticAssetsLoaded && !LongEventHandler.AnyEventNowOrWaiting)
         {
             _externalBarPatchesResolved = true;
@@ -1073,6 +1101,7 @@ public static class OverlayAndSpeedPatches
     public static void RefreshExternalBarPatchFlags()
     {
         ComputeExternalBarPatchFlags();
+        _lastExternalPatchCheckFrame = Time.frameCount;
         _externalBarPatchesResolved = true;
     }
 
@@ -1087,11 +1116,36 @@ public static class OverlayAndSpeedPatches
         _miDrawPawnLabelRect ??= AccessTools.Method(typeof(GenMapUI), nameof(GenMapUI.DrawPawnLabel),
             new[] { typeof(Pawn), typeof(Rect), typeof(float), typeof(float), typeof(System.Collections.Generic.Dictionary<string, string>), typeof(GameFont), typeof(bool), typeof(bool) });
         _miColonistBarOnGui ??= AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.ColonistBarOnGUI));
+        _miWidgetsThingIcon ??= AccessTools.Method(typeof(Widgets), nameof(Widgets.ThingIcon),
+            new[] { typeof(Rect), typeof(Thing), typeof(float), typeof(Rot4?), typeof(bool), typeof(float), typeof(bool) });
+        _miMapBeforeOnGui ??= AccessTools.Method(typeof(MapInterface), nameof(MapInterface.MapInterfaceOnGUI_BeforeMainTabs));
+        _miThingOverlaysOnGui ??= AccessTools.Method(typeof(ThingOverlays), nameof(ThingOverlays.ThingOverlaysOnGUI));
+        _miMouseoverOnGui ??= AccessTools.Method(typeof(MouseoverReadout), nameof(MouseoverReadout.MouseoverReadoutOnGUI));
+        _miGlobalControlsOnGui ??= AccessTools.Method(typeof(GlobalControls), nameof(GlobalControls.GlobalControlsOnGUI));
+        _miDoTimespeedControls ??= AccessTools.Method(typeof(GlobalControlsUtility), nameof(GlobalControlsUtility.DoTimespeedControls));
+        _miResourceReadoutOnGui ??= AccessTools.Method(typeof(ResourceReadout), nameof(ResourceReadout.ResourceReadoutOnGUI));
+        _miMapGizmoOnGui ??= AccessTools.Method(typeof(MapGizmoUtility), nameof(MapGizmoUtility.MapUIOnGUI));
+        _miMapAfterOnGui ??= AccessTools.Method(typeof(MapInterface), nameof(MapInterface.MapInterfaceOnGUI_AfterMainTabs));
+        _miEnvStatsOnGui ??= AccessTools.Method(typeof(EnvironmentStatsDrawer), nameof(EnvironmentStatsDrawer.EnvironmentStatsOnGUI));
+        _miMainButtonsOnGui ??= AccessTools.Method(typeof(MainButtonsRoot), nameof(MainButtonsRoot.MainButtonsOnGUI));
+        _miAlertsOnGui ??= AccessTools.Method(typeof(AlertsReadout), nameof(AlertsReadout.AlertsReadoutOnGUI));
 
         _hasExternalDrawColonistPatch = HasExternalHarmonyPatch(_miDrawColonist);
         _hasExternalDrawIconsPatch = HasExternalHarmonyPatch(_miDrawIcons);
         _hasExternalDrawPawnLabelPatch = HasExternalHarmonyPatch(_miDrawPawnLabelVec) || HasExternalHarmonyPatch(_miDrawPawnLabelRect);
         _hasExternalColonistBarOnGuiPatch = HasExternalHarmonyPatch(_miColonistBarOnGui);
+        _hasExternalWeaponThingIconPatch = HasExternalHarmonyPatch(_miWidgetsThingIcon);
+        _hasExternalMapBeforeLayoutPatch = _hasExternalColonistBarOnGuiPatch ||
+                                           HasExternalHarmonyPatch(_miMapBeforeOnGui) ||
+                                           HasExternalHarmonyPatch(_miThingOverlaysOnGui) ||
+                                           HasExternalHarmonyPatch(_miMouseoverOnGui) ||
+                                           HasExternalHarmonyPatch(_miGlobalControlsOnGui) ||
+                                           HasExternalHarmonyPatch(_miDoTimespeedControls) ||
+                                           HasExternalHarmonyPatch(_miResourceReadoutOnGui) ||
+                                           HasExternalHarmonyPatch(_miMapGizmoOnGui);
+        _hasExternalMapAfterLayoutPatch = HasExternalHarmonyPatch(_miMapAfterOnGui) || HasExternalHarmonyPatch(_miEnvStatsOnGui);
+        _hasExternalMainButtonsLayoutPatch = HasExternalHarmonyPatch(_miMainButtonsOnGui);
+        _hasExternalAlertsGuiLayoutPatch = HasExternalHarmonyPatch(_miAlertsOnGui);
     }
 
     private static bool HasExternalHarmonyPatch(MethodBase method)
@@ -1232,6 +1286,8 @@ public static class OverlayAndSpeedPatches
     public static bool MapInterfaceBeforeOnGUIPrefix()
     {
         if (!RimTurboMod.Settings.enableOptimizations || Event.current?.type != EventType.Layout) return true;
+        EnsureExternalBarPatchFlags();
+        if (_hasExternalMapBeforeLayoutPatch) return true;
         Map curMap = Find.CurrentMap;
         if (curMap?.components != null)
         {
@@ -1252,10 +1308,25 @@ public static class OverlayAndSpeedPatches
         return false;
     }
 
-    public static bool SkipFixedHudOnLayoutPrefix()
+    public static bool MapInterfaceAfterOnGUIPrefix()
     {
-        if (!RimTurboMod.Settings.enableOptimizations) return true;
-        return Event.current?.type != EventType.Layout;
+        if (!RimTurboMod.Settings.enableOptimizations || Event.current?.type != EventType.Layout) return true;
+        EnsureExternalBarPatchFlags();
+        return _hasExternalMapAfterLayoutPatch;
+    }
+
+    public static bool MainButtonsOnGUIPrefix()
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || Event.current?.type != EventType.Layout) return true;
+        EnsureExternalBarPatchFlags();
+        return _hasExternalMainButtonsLayoutPatch;
+    }
+
+    public static bool AlertsReadoutOnGUIPrefix()
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || Event.current?.type != EventType.Layout) return true;
+        EnsureExternalBarPatchFlags();
+        return _hasExternalAlertsGuiLayoutPatch;
     }
 
     public static bool ShouldSpawnMotesAtPrefix(IntVec3 loc, Map map, bool drawOffscreen, ref bool __result)

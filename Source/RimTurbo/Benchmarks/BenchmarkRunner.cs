@@ -112,8 +112,10 @@ public static class BenchmarkRunner
     private static bool _liveBarCompatImGuiOk;
     private static string _liveBarCompatImGuiDetails = "Not executed";
     private static int _extDrawColonistHits;
+    private static int _extCmRefDrawColonistHits;
     private static int _extDrawIconsHits;
     private static int _extDrawPawnLabelHits;
+    private static int _extWeaponThingIconHits;
     private static int _extBarOnGuiNonRepaintHits;
 
     public static void OnTestCriticalMessagePostfix(string text, MessageTypeDef def)
@@ -130,6 +132,15 @@ public static class BenchmarkRunner
         return false;
     }
 
+    public static bool OnTestExtCmRefDrawColonistPrefix(ColonistBarColonistDrawer __instance, ref Rect rect, ref Pawn colonist, ref Map pawnMap, ref bool highlight, ref bool reordering)
+    {
+        if (__instance != null && colonist != null && rect.width > 0f)
+        {
+            _extCmRefDrawColonistHits++;
+        }
+        return false;
+    }
+
     public static bool OnTestExtDrawIconsPrefix()
     {
         _extDrawIconsHits++;
@@ -139,6 +150,12 @@ public static class BenchmarkRunner
     public static bool OnTestExtDrawPawnLabelPrefix()
     {
         _extDrawPawnLabelHits++;
+        return false;
+    }
+
+    public static bool OnTestExtWeaponThingIconPrefix()
+    {
+        _extWeaponThingIconHits++;
         return false;
     }
 
@@ -3341,9 +3358,11 @@ public static class BenchmarkRunner
                 _errorCount == errBefore30 && syncEveryCallRan32 && _liveAlertsMultiFrameOk,
                 $"SyncConsecutiveAdvances={syncConsecutiveAdvances}/32, LiveMultiFrame={_liveAlertsMultiFrameDetails}, ErrorsDelta={_errorCount - errBefore30}");
 
-            // Test 31: Third-Party ColonistBar Harmony Mod Compatibility (e.g. [CM] Color Coded Mood Bar DrawColonist / DrawIcons / DrawPawnLabel / ColonistBarOnGUI)
+            // Test 31: Third-Party ColonistBar Harmony Mod Compatibility (e.g. [CM] Color Coded Mood Bar DrawColonist / DrawIcons / DrawPawnLabel / ThingIcon / MapInterface->ColonistBarOnGUI)
             int errBefore31 = _errorCount;
             bool syncDrawColonistCompatOk = false;
+            bool lazyAutoResolveOk = false;
+            bool optOffBreakRiskGroupingOk = false;
             bool baselineFlagsCleanBefore31 = false;
             bool flagsRestoredCleanAfter31 = false;
             Pawn sampleBarPawn31 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault();
@@ -3352,6 +3371,9 @@ public static class BenchmarkRunner
             if (sampleBarPawn31 != null && Find.ColonistBar?.drawer != null && miDrawCol31 != null)
             {
                 bool prevOpt31 = RimTurboMod.Settings.enableOptimizations;
+                bool prevGrp31 = RimTurboMod.Settings.enableColonistBarGrouping;
+                ColonistGroupMode prevMode31 = RimTurboMod.Settings.colonistGroupMode;
+                bool prevShowBar31 = Find.PlaySettings.showColonistBar;
                 const string testHarmonyId = "test.cm.moodbar.compat";
                 var compatHarmony = new Harmony(testHarmonyId);
                 try
@@ -3361,7 +3383,9 @@ public static class BenchmarkRunner
                     baselineFlagsCleanBefore31 = !OverlayAndSpeedPatches.HasExternalDrawColonistPatch &&
                                                  !OverlayAndSpeedPatches.HasExternalDrawIconsPatch &&
                                                  !OverlayAndSpeedPatches.HasExternalDrawPawnLabelPatch &&
-                                                 !OverlayAndSpeedPatches.HasExternalColonistBarOnGuiPatch;
+                                                 !OverlayAndSpeedPatches.HasExternalColonistBarOnGuiPatch &&
+                                                 !OverlayAndSpeedPatches.HasExternalWeaponThingIconPatch &&
+                                                 !OverlayAndSpeedPatches.HasExternalMapBeforeLayoutPatch;
 
                     _extDrawColonistHits = 0;
                     compatHarmony.Patch(miDrawCol31, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestExtDrawColonistPrefix)));
@@ -3370,12 +3394,54 @@ public static class BenchmarkRunner
 
                     Find.ColonistBar.drawer.DrawColonist(new Rect(10f, 10f, 48f, 48f), sampleBarPawn31, map, highlight: false, reordering: false);
                     syncDrawColonistCompatOk = detectedFlag && _extDrawColonistHits == 1;
+
+                    // Also verify lazy auto-detection after ResetAll() (without calling RefreshExternalBarPatchFlags()) using CM's exact ref-parameter Prefix signature!
+                    compatHarmony.UnpatchAll(testHarmonyId);
+                    OverlayAndSpeedPatches.ResetAll();
+                    _extCmRefDrawColonistHits = 0;
+                    compatHarmony.Patch(miDrawCol31, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestExtCmRefDrawColonistPrefix)));
+                    Find.ColonistBar.drawer.DrawColonist(new Rect(10f, 10f, 48f, 48f), sampleBarPawn31, map, highlight: false, reordering: false);
+                    lazyAutoResolveOk = OverlayAndSpeedPatches.HasExternalDrawColonistPatch && _extCmRefDrawColonistHits == 1;
+
+                    // Verify ColonistBarGrouping still detects MentalBreakThreshold break risk when enableOptimizations == false
+                    Pawn healthyMoodPawn = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p =>
+                        !p.Dead && !p.Downed && !p.InMentalState && !p.InBed() && !p.IsBurning() &&
+                        p.needs?.mood != null &&
+                        p.mindState?.mentalBreaker != null &&
+                        p.mindState.mentalBreaker.CanDoRandomMentalBreaks &&
+                        !p.mindState.mentalStateHandler.MentalBreaksBlocked() &&
+                        p.health?.hediffSet != null &&
+                        p.health.hediffSet.BleedRateTotal <= 0.01f &&
+                        !p.health.HasHediffsNeedingTendByPlayer());
+                    if (healthyMoodPawn != null)
+                    {
+                        float prevMoodLvl = healthyMoodPawn.needs.mood.CurLevel;
+                        try
+                        {
+                            Find.PlaySettings.showColonistBar = true;
+                            RimTurboMod.Settings.enableOptimizations = false;
+                            RimTurboMod.Settings.enableColonistBarGrouping = true;
+                            healthyMoodPawn.needs.mood.CurLevel = 0.001f;
+                            ColonistBarGrouping.SetMode(ColonistGroupMode.ByStatus);
+                            _ = Find.ColonistBar.Entries;
+                            ColonistBarGrouping.ExpandOnlyGroup(ColonistBarGrouping.KeyStatusBreakRisk);
+                            optOffBreakRiskGroupingOk = Find.ColonistBar.Entries.Any(e => e.pawn == healthyMoodPawn);
+                        }
+                        finally
+                        {
+                            healthyMoodPawn.needs.mood.CurLevel = prevMoodLvl;
+                        }
+                    }
                 }
                 finally
                 {
                     compatHarmony.UnpatchAll(testHarmonyId);
                     OverlayAndSpeedPatches.RefreshExternalBarPatchFlags();
+                    Find.PlaySettings.showColonistBar = prevShowBar31;
+                    RimTurboMod.Settings.enableColonistBarGrouping = prevGrp31;
+                    ColonistBarGrouping.SetMode(prevMode31);
                     RimTurboMod.Settings.enableOptimizations = prevOpt31;
+                    Find.ColonistBar.MarkColonistsDirty();
                 }
 
                 Patches postUnpatchInfo = Harmony.GetPatchInfo(miDrawCol31);
@@ -3384,11 +3450,13 @@ public static class BenchmarkRunner
                                             !OverlayAndSpeedPatches.HasExternalDrawColonistPatch &&
                                             !OverlayAndSpeedPatches.HasExternalDrawIconsPatch &&
                                             !OverlayAndSpeedPatches.HasExternalDrawPawnLabelPatch &&
-                                            !OverlayAndSpeedPatches.HasExternalColonistBarOnGuiPatch;
+                                            !OverlayAndSpeedPatches.HasExternalColonistBarOnGuiPatch &&
+                                            !OverlayAndSpeedPatches.HasExternalWeaponThingIconPatch &&
+                                            !OverlayAndSpeedPatches.HasExternalMapBeforeLayoutPatch;
             }
             RecordTest("31_ColonistBarExternalHarmonyModCompatibility",
-                _errorCount == errBefore31 && baselineFlagsCleanBefore31 && syncDrawColonistCompatOk && flagsRestoredCleanAfter31 && _liveBarCompatImGuiOk,
-                $"BaselineClean={baselineFlagsCleanBefore31}, DrawColonistYieldToExternal={syncDrawColonistCompatOk} (hits={_extDrawColonistHits}), CleanUnpatchRestore={flagsRestoredCleanAfter31}, LiveImGuiSubHooks=({_liveBarCompatImGuiDetails}), ErrorsDelta={_errorCount - errBefore31}");
+                _errorCount == errBefore31 && baselineFlagsCleanBefore31 && syncDrawColonistCompatOk && lazyAutoResolveOk && optOffBreakRiskGroupingOk && flagsRestoredCleanAfter31 && _liveBarCompatImGuiOk,
+                $"BaselineClean={baselineFlagsCleanBefore31}, DrawColonistYieldToExternal={syncDrawColonistCompatOk} (hits={_extDrawColonistHits}), LazyCmRefPrefix={lazyAutoResolveOk}, OptOffBreakRiskGrp={optOffBreakRiskGroupingOk}, CleanUnpatchRestore={flagsRestoredCleanAfter31}, LiveImGuiSubHooks=({_liveBarCompatImGuiDetails}), ErrorsDelta={_errorCount - errBefore31}");
 
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
@@ -3974,7 +4042,7 @@ public static class BenchmarkRunner
                                           spamCount == 0;
                 _liveAlertsMultiFrameDetails = $"Frames={framesElapsed}, AlertActiveUpdates={activeCallsDelta}/8, CriticalSpamMsgs={spamCount}";
 
-                // Also verify live Waylith IMGUI forwarding for DrawIcons, GenMapUI.DrawPawnLabel, and ColonistBar.ColonistBarOnGUI external Harmony patches!
+                // Also verify live Waylith IMGUI forwarding for DrawIcons, GenMapUI.DrawPawnLabel, Widgets.ThingIcon, and MapInterfaceOnGUI_BeforeMainTabs -> ColonistBar.ColonistBarOnGUI!
                 Type dispatchType = __instance.GetType();
                 MethodInfo mHostActivate = AccessTools.Method(__0.GetType(), "Activate");
                 object backendObj = AccessTools.Field(dispatchType, "backend")?.GetValue(__instance);
@@ -3982,32 +4050,61 @@ public static class BenchmarkRunner
                 MethodInfo mEndInput = backendObj != null ? AccessTools.Method(backendObj.GetType(), "EndInputPhase") : null;
 
                 Pawn sampleCol = map.mapPawns.FreeColonistsSpawned.FirstOrDefault();
+                Thing sampleWeapon = map.mapPawns.FreeColonistsSpawned
+                    .Select(p => (Thing)p.equipment?.Primary)
+                    .FirstOrDefault(w => w != null && w.def.IsWeapon)
+                    ?? map.listerThings?.ThingsInGroup(ThingRequestGroup.Weapon)?.FirstOrDefault(w => w != null && w.def.IsWeapon);
+                bool createdTempWeapon = false;
+                if (sampleWeapon == null)
+                {
+                    ThingDef wDef = DefDatabase<ThingDef>.GetNamedSilentFail("Gun_BoltActionRifle")
+                                    ?? DefDatabase<ThingDef>.AllDefsListForReading.FirstOrDefault(d => d.IsWeapon && d.MadeFromStuff == false);
+                    if (wDef != null)
+                    {
+                        sampleWeapon = ThingMaker.MakeThing(wDef);
+                        createdTempWeapon = true;
+                    }
+                }
+                UIRoot_Play playRoot = Find.UIRoot as UIRoot_Play;
+                MethodInfo miDrawColLive = AccessTools.Method(typeof(ColonistBarColonistDrawer), nameof(ColonistBarColonistDrawer.DrawColonist),
+                    new[] { typeof(Rect), typeof(Pawn), typeof(Map), typeof(bool), typeof(bool) });
                 MethodInfo miDrawIcons = AccessTools.Method(typeof(ColonistBarColonistDrawer), "DrawIcons", new[] { typeof(Rect), typeof(Pawn) });
                 MethodInfo miDrawLbl = AccessTools.Method(typeof(GenMapUI), nameof(GenMapUI.DrawPawnLabel),
                     new[] { typeof(Pawn), typeof(Vector2), typeof(float), typeof(float), typeof(Dictionary<string, string>), typeof(GameFont), typeof(bool), typeof(bool) });
                 MethodInfo miBarGui = AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.ColonistBarOnGUI));
+                MethodInfo miThingIcon = AccessTools.Method(typeof(Widgets), nameof(Widgets.ThingIcon),
+                    new[] { typeof(Rect), typeof(Thing), typeof(float), typeof(Rot4?), typeof(bool), typeof(float), typeof(bool) });
 
-                if (mHostActivate != null && sampleCol != null && Find.ColonistBar?.drawer != null && miDrawIcons != null && miDrawLbl != null && miBarGui != null)
+                if (mHostActivate != null && sampleCol != null && sampleWeapon != null && playRoot?.mapUI != null &&
+                    Find.ColonistBar?.drawer != null && miDrawColLive != null && miDrawIcons != null && miDrawLbl != null && miBarGui != null && miThingIcon != null)
                 {
                     const string compatId = "test.cm.moodbar.compat";
                     var compatH = new Harmony(compatId);
+                    bool prevGrpLive = RimTurboMod.Settings.enableColonistBarGrouping;
+                    ColonistGroupMode prevModeLive = RimTurboMod.Settings.colonistGroupMode;
                     try
                     {
                         RimTurboMod.Settings.enableOptimizations = true;
                         _extDrawIconsHits = 0;
                         _extDrawPawnLabelHits = 0;
+                        _extWeaponThingIconHits = 0;
                         _extBarOnGuiNonRepaintHits = 0;
+                        _extCmRefDrawColonistHits = 0;
 
                         compatH.Patch(miDrawIcons, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestExtDrawIconsPrefix)));
                         compatH.Patch(miDrawLbl, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestExtDrawPawnLabelPrefix)));
                         compatH.Patch(miBarGui, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestExtBarOnGuiPrefix)));
+                        compatH.Patch(miThingIcon, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestExtWeaponThingIconPrefix)));
                         OverlayAndSpeedPatches.RefreshExternalBarPatchFlags();
 
                         bool subFlagsSet = !OverlayAndSpeedPatches.HasExternalDrawColonistPatch &&
                                            OverlayAndSpeedPatches.HasExternalDrawIconsPatch &&
                                            OverlayAndSpeedPatches.HasExternalDrawPawnLabelPatch &&
-                                           OverlayAndSpeedPatches.HasExternalColonistBarOnGuiPatch;
+                                           OverlayAndSpeedPatches.HasExternalColonistBarOnGuiPatch &&
+                                           OverlayAndSpeedPatches.HasExternalWeaponThingIconPatch &&
+                                           OverlayAndSpeedPatches.HasExternalMapBeforeLayoutPatch;
 
+                        int expectedGroupedPortraits = 0;
                         using (mHostActivate.Invoke(__0, null) as IDisposable)
                         {
                             mBeginInput?.Invoke(backendObj, null);
@@ -4016,11 +4113,22 @@ public static class BenchmarkRunner
                             {
                                 Event.current = new Event { type = EventType.Repaint };
                                 Find.ColonistBar.drawer.DrawColonist(new Rect(10f, 10f, 48f, 48f), sampleCol, map, highlight: false, reordering: false);
+                                Widgets.ThingIcon(new Rect(10f, 65f, 36f, 36f), sampleWeapon, 1f, null, stackOfOne: true);
 
+                                // Exercise real upstream MapInterfaceOnGUI_BeforeMainTabs() on EventType.Layout (NOT direct ColonistBarOnGUI()!)
                                 Event.current = new Event { type = EventType.Layout };
-                                Find.ColonistBar.ColonistBarOnGUI();
+                                playRoot.mapUI.MapInterfaceOnGUI_BeforeMainTabs();
 
                                 Event.current = new Event { type = EventType.ScrollWheel };
+                                playRoot.mapUI.MapInterfaceOnGUI_BeforeMainTabs();
+
+                                // Exercise full ColonistBarGrouping + CM ref-arg DrawColonist Prefix together on Repaint!
+                                compatH.Patch(miDrawColLive, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestExtCmRefDrawColonistPrefix)));
+                                OverlayAndSpeedPatches.RefreshExternalBarPatchFlags();
+                                RimTurboMod.Settings.enableColonistBarGrouping = true;
+                                ColonistBarGrouping.SetMode(ColonistGroupMode.ByRole);
+                                expectedGroupedPortraits = Find.ColonistBar.Entries.Count(e => e.pawn != null);
+                                Event.current = new Event { type = EventType.Repaint };
                                 Find.ColonistBar.ColonistBarOnGUI();
                             }
                             finally
@@ -4033,14 +4141,24 @@ public static class BenchmarkRunner
                         _liveBarCompatImGuiOk = subFlagsSet &&
                                                 _extDrawIconsHits == 1 &&
                                                 _extDrawPawnLabelHits == 1 &&
+                                                _extWeaponThingIconHits == 1 &&
                                                 _extBarOnGuiNonRepaintHits == 2 &&
+                                                expectedGroupedPortraits > 0 &&
+                                                _extCmRefDrawColonistHits == expectedGroupedPortraits &&
                                                 (_errorCount - _liveImGuiErrBefore) == 0;
-                        _liveBarCompatImGuiDetails = $"SubFlags={subFlagsSet}, DrawIconsHits={_extDrawIconsHits}, DrawPawnLabelHits={_extDrawPawnLabelHits}, BarOnGuiLayoutAndScrollHits={_extBarOnGuiNonRepaintHits}";
+                        _liveBarCompatImGuiDetails = $"SubFlags={subFlagsSet}, DrawIconsHits={_extDrawIconsHits}, DrawPawnLabelHits={_extDrawPawnLabelHits}, WeaponThingIconHits={_extWeaponThingIconHits}, MapInterfaceLayoutAndScrollHits={_extBarOnGuiNonRepaintHits}, GroupedCmRefPortraits={_extCmRefDrawColonistHits}/{expectedGroupedPortraits}";
                     }
                     finally
                     {
+                        if (createdTempWeapon && sampleWeapon != null && !sampleWeapon.Destroyed)
+                        {
+                            sampleWeapon.Destroy();
+                        }
                         compatH.UnpatchAll(compatId);
                         OverlayAndSpeedPatches.RefreshExternalBarPatchFlags();
+                        RimTurboMod.Settings.enableColonistBarGrouping = prevGrpLive;
+                        ColonistBarGrouping.SetMode(prevModeLive);
+                        Find.ColonistBar.MarkColonistsDirty();
                     }
                 }
 
