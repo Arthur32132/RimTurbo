@@ -187,14 +187,9 @@ public static class OverlayAndSpeedPatches
     private static readonly bool[] MapHasCaravanLord = new bool[32];
     private static readonly Func<GlowGrid, NativeList<LocalGlowArea>> GetGlowPoolList = BuildGlowPoolGetter();
 
-    private struct VisibleDrawEntry
-    {
-        public Thing Thing;
-        public bool ShadowOnly;
-    }
-
-    private static VisibleDrawEntry[] _visEntries = new VisibleDrawEntry[2048];
+    private static SpatialChunkIndex.VisibleDrawEntry[] _visEntries = new SpatialChunkIndex.VisibleDrawEntry[2048];
     private static Thing[] _preDrawThings = new Thing[512];
+    private static bool _inDrawDynamicThings;
     private static volatile Exception _preDrawWorkerException;
     private static readonly Action<int> PreDrawWorkerDelegate = ExecutePreDrawItem;
     private static readonly Func<Map, CellRect, CellRect> GetSunShadowsViewRectDelegate =
@@ -443,12 +438,12 @@ public static class OverlayAndSpeedPatches
 
     public static bool DrawDynamicThingsPrefix(DynamicDrawManager __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null)
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null || _inDrawDynamicThings)
         {
             return true;
         }
         EnsureExternalBarPatchFlags();
-        if (_hasExternalDrawDynamicThingsPatch)
+        if (_hasExternalDrawDynamicThingsPatch || SpatialChunkIndex.HasExternalDrawPatch)
         {
             return true;
         }
@@ -475,89 +470,35 @@ public static class OverlayAndSpeedPatches
             return false;
         }
 
+        _inDrawDynamicThings = true;
         FieldAccess.DynDrawingNow(__instance) = true;
         int entryCount = 0;
         int preDrawCount = 0;
         try
         {
-            if (_visEntries.Length < total)
-            {
-                _visEntries = new VisibleDrawEntry[Math.Max(total * 2, 2048)];
-            }
-            if (_preDrawThings.Length < total)
-            {
-                _preDrawThings = new Thing[Math.Max(total * 2, 512)];
-            }
-
             CellRect viewRect = Find.CameraDriver.CurrentViewRect.ExpandedBy(1);
             viewRect.ClipInsideMap(map);
-            CellRect broadViewRect = viewRect.ExpandedBy(6);
             bool checkShadows = GetSunShadowsViewRectDelegate != null && MatBases.SunShadow?.shader != null && MatBases.SunShadow.shader.isSupported;
             CellRect shadowViewRect = checkShadows ? GetSunShadowsViewRectDelegate(map, viewRect) : default;
 
-            CellIndices indices = map.cellIndices;
-            int numGridCells = indices.NumGridCells;
-            NativeBitArray fogGrid = FieldAccess.FogGridBits(map.fogGrid);
-            bool hasFog = fogGrid.IsCreated;
-            NativeArray<float> depthGrid = FieldAccess.SnowGridDepths(map.snowGrid);
-            bool hasSnowDepth = depthGrid.IsCreated && map.snowGrid.TotalDepth > 0f;
+            SpatialChunkIndex.CollectVisibleDrawables(
+                __instance,
+                map,
+                drawThings,
+                viewRect,
+                shadowViewRect,
+                checkShadows,
+                ref _visEntries,
+                ref _preDrawThings,
+                out entryCount,
+                out preDrawCount);
 
-            VisibleDrawEntry[] entries = _visEntries;
+            SpatialChunkIndex.VisibleDrawEntry[] entries = _visEntries;
             Thing[] preDraws = _preDrawThings;
-
-            for (int i = 0; i < total; i++)
-            {
-                Thing thing = drawThings[i];
-                if (thing == null) continue;
-
-                bool isPawn = thing is Pawn;
-                IntVec3 pos = thing.Position;
-                IntVec3 cell = isPawn ? thing.DrawPos.ToIntVec3() : pos;
-                int cellIdx = indices.CellToIndex(cell);
-                if ((uint)cellIdx >= (uint)numGridCells) continue;
-
-                ThingDef def = thing.def;
-                if (hasFog && !def.seeThroughFog && fogGrid.IsSet(cellIdx)) continue;
-                if (hasSnowDepth && def.hideAtSnowOrSandDepth < 1f && depthGrid[cellIdx] > def.hideAtSnowOrSandDepth) continue;
-
-                bool shouldDraw;
-                if (def.drawOffscreen)
-                {
-                    shouldDraw = true;
-                }
-                else if (!isPawn &&
-                         !broadViewRect.Contains(pos) &&
-                         def.size.x <= 5 &&
-                         def.size.z <= 5 &&
-                         (def.graphicData == null || (def.graphicData.drawSize.x <= 8f && def.graphicData.drawSize.y <= 8f)))
-                {
-                    shouldDraw = false;
-                }
-                else if (!isPawn &&
-                         viewRect.Contains(pos) &&
-                         (def.graphicData == null || (def.graphicData.drawSize.x > 0f && def.graphicData.drawSize.y > 0f)))
-                {
-                    shouldDraw = true;
-                }
-                else
-                {
-                    shouldDraw = viewRect.Overlaps(thing.OccupiedDrawRect());
-                }
-
-                if (shouldDraw)
-                {
-                    entries[entryCount++] = new VisibleDrawEntry { Thing = thing, ShadowOnly = false };
-                    preDraws[preDrawCount++] = thing;
-                }
-                else if (checkShadows && def.HasSunShadows && shadowViewRect.Contains(cell))
-                {
-                    entries[entryCount++] = new VisibleDrawEntry { Thing = thing, ShadowOnly = true };
-                }
-            }
 
             if (preDrawCount > 0)
             {
-                bool runParallelPreDraw = preDrawCount >= 16 && TurboSpinPool.WorkerCount > 0;
+                bool runParallelPreDraw = preDrawCount >= 4 && TurboSpinPool.WorkerCount > 0;
                 if (runParallelPreDraw)
                 {
                     TurboSpinPool.PreWakeWorkers();
@@ -571,7 +512,7 @@ public static class OverlayAndSpeedPatches
                 if (runParallelPreDraw)
                 {
                     _preDrawWorkerException = null;
-                    TurboSpinPool.ParallelFor(preDrawCount, 4, PreDrawWorkerDelegate);
+                    TurboSpinPool.ParallelFor(preDrawCount, 1, PreDrawWorkerDelegate);
                     Exception workerEx = _preDrawWorkerException;
                     if (workerEx != null)
                     {
@@ -619,6 +560,7 @@ public static class OverlayAndSpeedPatches
             if (entryCount > 0) Array.Clear(_visEntries, 0, entryCount);
             if (preDrawCount > 0) Array.Clear(_preDrawThings, 0, preDrawCount);
             FieldAccess.DynDrawingNow(__instance) = false;
+            _inDrawDynamicThings = false;
             TurboSpinPool.EndPreWake();
         }
         return false;
@@ -1171,6 +1113,7 @@ public static class OverlayAndSpeedPatches
         _hasExternalAlertsGuiLayoutPatch = HasExternalHarmonyPatch(_miAlertsOnGui);
         _hasExternalCfgDrawPawnListPatch = HasExternalHarmonyPatch(_miCfgDrawPawnList);
         _hasExternalDrawDynamicThingsPatch = HasExternalHarmonyPatch(_miDrawDynamicThings);
+        SpatialChunkIndex.RefreshExternalPatchFlags();
     }
 
     private static bool HasExternalHarmonyPatch(MethodBase method)

@@ -128,6 +128,7 @@ public static class MapSpatialCache
     }
 
     private static MapData[] _byMapIndex = new MapData[32];
+    private static Thing _lastDeregStaticThing;
     private static int _epochSeed = 1000;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<ThingDef, bool> DefHasRelicContainerCache = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<TerrainDef, bool> TerrainHasStyleDomCache = new();
@@ -399,6 +400,7 @@ public static class MapSpatialCache
 
     public static void ResetAll()
     {
+        _lastDeregStaticThing = null;
         lock (_byMapIndex)
         {
             Array.Clear(_byMapIndex, 0, _byMapIndex.Length);
@@ -408,6 +410,10 @@ public static class MapSpatialCache
     public static void RemoveMap(Map map)
     {
         if (map == null) return;
+        if (_lastDeregStaticThing != null && _lastDeregStaticThing.Map == map)
+        {
+            _lastDeregStaticThing = null;
+        }
         lock (_byMapIndex)
         {
             for (int i = 0; i < _byMapIndex.Length; i++)
@@ -1435,6 +1441,22 @@ public static class MapSpatialCache
     private static void OnNonPawnCellChanged(Map map, Thing t, IntVec3 c, bool isDeregister)
     {
         ThingCategory cat = t.def.category;
+        if (isDeregister)
+        {
+            if (cat != ThingCategory.Projectile && cat != ThingCategory.Mote && cat != ThingCategory.Gas)
+            {
+                _lastDeregStaticThing = t;
+            }
+        }
+        else if (map != null && c == t.Position)
+        {
+            bool detectedMove = ReferenceEquals(_lastDeregStaticThing, t);
+            if (detectedMove)
+            {
+                _lastDeregStaticThing = null;
+            }
+            SpatialChunkIndex.OnStaticThingRegisteredAtPosition(map, t, detectedMove);
+        }
         // Separate Filth drops (which happen constantly in combat/dirt) from Haul/Repair/Animal scanner epoch, and ignore filth outside Home area!
         if (cat == ThingCategory.Filth)
         {
@@ -1674,6 +1696,7 @@ public static class MapSpatialCache
         FastWorkAndSearchPatches.OnGravshipLanded();
         if (targetMap != null)
         {
+            SpatialChunkIndex.RemoveMap(targetMap);
             FastColonyThoughtCache.RemoveMap(targetMap);
             FastPathFinderPatches.InvalidateMapForGravshipLanding(targetMap);
             FastMapAndWorldPatches.RemoveMap(targetMap);

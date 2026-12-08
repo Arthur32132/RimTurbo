@@ -280,6 +280,7 @@ public static class FastStatCache
         FastPathFinderPatches.ResetAll();
         FastWorkAndSearchPatches.ResetAll();
         MapSpatialCache.ResetAll();
+        SpatialChunkIndex.ResetAll();
         FastMapAndWorldPatches.ResetAll();
         ParallelPreTickEngine.ResetAll();
         UI.ColonistBarGrouping.ResetAll();
@@ -963,11 +964,17 @@ public static class FastStatCache
         InvalidateThingAndContentsRecursive(__instance, dirtySituationalThoughts: false);
     }
 
-    public static void OnThingPreSwapMap(Thing __instance) =>
+    public static void OnThingPreSwapMap(Thing __instance)
+    {
         InvalidateThingAndContentsRecursive(__instance, dirtySituationalThoughts: false);
+        SpatialChunkIndex.InvalidateMapIfPresent(__instance?.Map);
+    }
 
-    public static void OnThingPostSwapMap(Thing __instance) =>
+    public static void OnThingPostSwapMap(Thing __instance)
+    {
         InvalidateThingAndContentsRecursive(__instance, dirtySituationalThoughts: true);
+        SpatialChunkIndex.InvalidateMapIfPresent(__instance?.Map);
+    }
 
     public static void SkillLearnPrefix(SkillRecord __instance, out int __state) => __state = __instance.levelInt;
 

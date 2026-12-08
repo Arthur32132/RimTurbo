@@ -840,4 +840,13 @@ internal static class FieldAccess
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
     public static extern ref int SkillListVersion(List<SkillRecord> list);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
+    public static extern ref int ThingListVersion(List<Thing> list);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
+    public static extern ref int ThingHashSetVersion(HashSet<Thing> set);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
+    public static extern ref int BuildingListVersion(List<Building> list);
 }

@@ -68,12 +68,19 @@ public static class FastWorkAndSearchPatches
     private static MethodInfo _miGetShootingTargetScore;
     private static MethodInfo _miEnemiesAreNearby;
     private static MethodInfo _miGrowthSeasonNowCell;
+    private static MethodInfo _miClosestGlobal;
+    private static MethodInfo _miClosestGlobalReachable;
+    private static MethodInfo _miClosestReachable;
+    private static MethodInfo _miRegionwiseBfs;
     private static volatile bool _extTryFindCastPosition;
     private static volatile bool _extTryFindBestBillIngredients;
     private static volatile bool _extTryRebuildDirtyRegions;
     private static volatile bool _extBestAttackTargetFull;
     private static volatile bool _extEnemiesAreNearby;
     private static volatile bool _extGrowthSeasonNowCell;
+    private static volatile bool _extClosestGlobal;
+    private static volatile bool _extClosestGlobalReachable;
+    private static volatile bool _extClosestReachable;
 
     internal static bool HasExternalEnemiesAreNearbyPatch => _extEnemiesAreNearby;
 
@@ -166,6 +173,10 @@ public static class FastWorkAndSearchPatches
             ModCompatibility.HasExternalHarmonyPatch(_miGetShootingTargetScore);
         _extEnemiesAreNearby = ModCompatibility.HasExternalHarmonyPatch(_miEnemiesAreNearby);
         _extGrowthSeasonNowCell = ModCompatibility.HasExternalHarmonyPatch(_miGrowthSeasonNowCell);
+        _extClosestGlobal = ModCompatibility.HasExternalHarmonyPatch(_miClosestGlobal);
+        _extClosestGlobalReachable = ModCompatibility.HasExternalHarmonyPatch(_miClosestGlobalReachable);
+        _extClosestReachable = ModCompatibility.HasExternalHarmonyPatch(_miClosestReachable) ||
+                               ModCompatibility.HasExternalHarmonyPatch(_miRegionwiseBfs);
         bool extGenAdj = false;
         foreach (System.Reflection.MethodInfo gm in AccessTools.GetDeclaredMethods(typeof(GenAdjFast)))
         {
@@ -391,18 +402,23 @@ public static class FastWorkAndSearchPatches
             AccessTools.Method(typeof(WorkGiver_Grower), nameof(WorkGiver_Grower.PotentialWorkCellsGlobal)),
             prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(GrowerPotentialWorkCellsPrefix)) { priority = Priority.Last });
 
-        // 3. Distance-sorted GenClosest.ClosestThing_Global, ClosestThing_Global_Reachable & small-set ClosestThingReachable bypass!
+        // 3. Spatial 16x16 chunk-indexed & distance-sorted GenClosest.ClosestThing_Global, ClosestThing_Global_Reachable & ClosestThingReachable!
+        _miClosestGlobal = AccessTools.Method(typeof(GenClosest), nameof(GenClosest.ClosestThing_Global));
+        _miClosestGlobalReachable = AccessTools.Method(typeof(GenClosest), nameof(GenClosest.ClosestThing_Global_Reachable));
+        _miClosestReachable = AccessTools.Method(typeof(GenClosest), nameof(GenClosest.ClosestThingReachable));
+        _miRegionwiseBfs = AccessTools.Method(typeof(GenClosest), nameof(GenClosest.RegionwiseBFSWorker));
+
         harmony.Patch(
-            AccessTools.Method(typeof(GenClosest), nameof(GenClosest.ClosestThing_Global)),
+            _miClosestGlobal,
             prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingGlobalPrefix)) { priority = Priority.Last });
 
         harmony.Patch(
-            AccessTools.Method(typeof(GenClosest), nameof(GenClosest.ClosestThing_Global_Reachable)),
+            _miClosestGlobalReachable,
             prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingGlobalReachablePrefix)) { priority = Priority.Last },
             postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingGlobalReachablePostfix)) { priority = Priority.Last });
 
         harmony.Patch(
-            AccessTools.Method(typeof(GenClosest), nameof(GenClosest.ClosestThingReachable)),
+            _miClosestReachable,
             prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingReachablePrefix)) { priority = Priority.Last },
             postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingReachablePostfix)) { priority = Priority.Last });
 
@@ -3291,6 +3307,7 @@ public static class FastWorkAndSearchPatches
     public static void OnMapDeinited(Map map)
     {
         MapSpatialCache.RemoveMap(map);
+        SpatialChunkIndex.RemoveMap(map);
         FastMapAndWorldPatches.RemoveMap(map);
         FastColonyThoughtCache.RemoveMap(map);
         FastPawnTickPatches.OnMapDeinited();
@@ -3531,11 +3548,54 @@ public static class FastWorkAndSearchPatches
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
         if (_closestDepth == 0) _pendingNegKey = 0UL;
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableHaulAndStorageIndex || ModCompatibility.MultiFloorSingleMapActive)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableHaulAndStorageIndex || ModCompatibility.MultiFloorSingleMapActive || _extClosestGlobal)
         {
             return true;
         }
-        if (priorityGetter != null || _closestDepth > 0 || searchSet == null || validator == null)
+        if (_closestDepth > 0 || searchSet == null)
+        {
+            return true;
+        }
+
+        // 16x16 spatial chunk fast-path for List<Thing> / HashSet<Thing> / List<Building> (expanding rings >= 512 when priorityGetter == null; bounded chunk-box >= 64 when priorityGetter != null!)
+        if (SpatialChunkIndex.IsSupportedCollection(searchSet, priorityGetter != null, out _))
+        {
+            Map inferredMap = SpatialChunkIndex.TryInferMapFromCollection(searchSet);
+            if (inferredMap != null)
+            {
+                _closestDepth++;
+                bool handled;
+                Thing chunkBest;
+                try
+                {
+                    handled = SpatialChunkIndex.TrySearchClosestCollection(
+                        center,
+                        inferredMap,
+                        searchSet,
+                        checkReachability: false,
+                        PathEndMode.None,
+                        default,
+                        maxDistance,
+                        validator,
+                        priorityGetter,
+                        lookInHaulSources,
+                        careAboutHaulSourceEnabled: false,
+                        allowHaulableInventory: true,
+                        out chunkBest);
+                }
+                finally
+                {
+                    _closestDepth--;
+                }
+                if (handled)
+                {
+                    __result = chunkBest;
+                    return false;
+                }
+            }
+        }
+
+        if (priorityGetter != null || validator == null)
         {
             return true;
         }
@@ -3676,11 +3736,56 @@ public static class FastWorkAndSearchPatches
         if (_closestDepth == 0) _pendingNegKey = 0UL;
         __state = capturedPending;
 
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || map == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extClosestGlobalReachable || map == null)
         {
             return true;
         }
-        if (priorityGetter != null || _closestDepth > 0 || searchSet == null)
+        if (_closestDepth > 0 || searchSet == null)
+        {
+            return true;
+        }
+
+        // 16x16 spatial chunk fast-path for List<Thing> / HashSet<Thing> / List<Building> (expanding rings >= 512 when priorityGetter == null; bounded chunk-box >= 64 when priorityGetter != null!)
+        if (SpatialChunkIndex.IsSupportedCollection(searchSet, priorityGetter != null, out _))
+        {
+            MapSpatialCache.MapData mDataChunk = MapSpatialCache.GetOrCreate(map);
+            bool hasHaulSrcChunk = canLookInHaulableSources && (mDataChunk == null || mDataChunk.HasAnyHaulSource);
+            bool careEnabledChunk = hasHaulSrcChunk && traverseParams.pawn != null && traverseParams.pawn.IsColonist;
+
+            _closestDepth++;
+            bool handled;
+            Thing chunkBest;
+            try
+            {
+                handled = SpatialChunkIndex.TrySearchClosestCollection(
+                    center,
+                    map,
+                    searchSet,
+                    checkReachability: true,
+                    peMode,
+                    traverseParams,
+                    maxDistance,
+                    validator,
+                    priorityGetter,
+                    hasHaulSrcChunk,
+                    careEnabledChunk,
+                    allowHaulableInventory: false,
+                    out chunkBest);
+            }
+            finally
+            {
+                _closestDepth--;
+            }
+            if (handled)
+            {
+                __state = 0UL;
+                if (chunkBest == null) RecordNegativeScanIfPending(capturedPending);
+                __result = chunkBest;
+                return false;
+            }
+        }
+
+        if (priorityGetter != null)
         {
             return true;
         }
@@ -3827,11 +3932,21 @@ public static class FastWorkAndSearchPatches
         if (_closestDepth == 0) _pendingNegKey = 0UL;
         __state = capturedPending;
 
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || map == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extClosestReachable || map == null)
         {
             return true;
         }
         if (ignoreEntirelyForbiddenRegions || traversableRegionTypes != RegionType.Set_Passable || _closestDepth > 0)
+        {
+            return true;
+        }
+        if (thingReq.group == ThingRequestGroup.Everything || thingReq.group == ThingRequestGroup.Nothing || !root.InBounds(map))
+        {
+            return true;
+        }
+
+        bool allowGlobal = searchRegionsMax < 0 || forceAllowGlobalSearch;
+        if (!allowGlobal && (customGlobalSearchSet != null || (!thingReq.IsUndefined && !thingReq.CanBeFoundInRegion)))
         {
             return true;
         }
@@ -3840,15 +3955,52 @@ public static class FastWorkAndSearchPatches
         bool hasHaulSrc = lookInHaulSources && (mData == null || mData.HasAnyHaulSource);
         if (hasHaulSrc)
         {
-            // If map actually has IHaulSource buildings and lookInHaulSources is true, only handle if global search is used without custom exclusions
-            if (!(searchRegionsMax < 0 || forceAllowGlobalSearch))
+            // Vanilla ClosestThingReachable only searches IHaulSources inside RegionwiseBFSWorker, not ClosestThing_Global.
+            if (!allowGlobal || (!thingReq.IsUndefined && thingReq.CanBeFoundInRegion))
             {
                 return true;
             }
         }
 
-        bool allowGlobal = searchRegionsMax < 0 || forceAllowGlobalSearch;
         IEnumerable<Thing> candidates = customGlobalSearchSet ?? (!thingReq.IsUndefined ? map.listerThings.ThingsMatching(thingReq) : null);
+
+        // 16x16 spatial chunk expanding-ring fast-path for List<Thing> / HashSet<Thing> / List<Building> >= 512 (zero O(N log N) whole-map sort, no 1200 cap on global/non-region lists!)
+        if (allowGlobal &&
+            SpatialChunkIndex.IsSupportedCollection(candidates, hasPriorityGetter: false, out int chunkCandCount) &&
+            (thingReq.IsUndefined || !thingReq.CanBeFoundInRegion || customGlobalSearchSet != null || chunkCandCount <= 1200))
+        {
+            _closestDepth++;
+            bool handled;
+            Thing chunkBest;
+            try
+            {
+                handled = SpatialChunkIndex.TrySearchClosestCollection(
+                    root,
+                    map,
+                    candidates,
+                    checkReachability: true,
+                    peMode,
+                    traverseParams,
+                    maxDistance,
+                    validator,
+                    priorityGetter: null,
+                    lookInHaulSources: false,
+                    careAboutHaulSourceEnabled: false,
+                    allowHaulableInventory: false,
+                    out chunkBest);
+            }
+            finally
+            {
+                _closestDepth--;
+            }
+            if (handled)
+            {
+                __state = 0UL;
+                if (chunkBest == null) RecordNegativeScanIfPending(capturedPending);
+                __result = chunkBest;
+                return false;
+            }
+        }
 
         int totalCount = -1;
         IReadOnlyList<Thing> roList = candidates as IReadOnlyList<Thing>;
