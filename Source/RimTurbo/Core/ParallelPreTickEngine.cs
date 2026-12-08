@@ -337,13 +337,6 @@ public static class ParallelPreTickEngine
         int count = normalList.Count;
         if (count == 0) return false;
 
-        bool doParallel = RimTurboMod.Settings.enableParallelTicking && count >= 20;
-        if (doParallel)
-        {
-            // Wake P-core workers BEFORE PrepareMapForTick + Partition (~85 us) so they are already hot when ParallelFor starts!
-            TurboSpinPool.PreWakeWorkers();
-        }
-
         List<Map> maps = Find.Maps;
         for (int i = 0; i < maps.Count; i++)
         {
@@ -352,7 +345,6 @@ public static class ParallelPreTickEngine
 
         if (!RimTurboMod.Settings.enableParallelTicking)
         {
-            TurboSpinPool.EndPreWake();
             _currentParallelTick = -1;
             for (int i = 0; i < count; i++)
             {
@@ -372,6 +364,12 @@ public static class ParallelPreTickEngine
                 }
             }
             return false;
+        }
+
+        if (count >= 20)
+        {
+            // Wake P-core workers right before Partition (~30-50 us) instead of before PrepareMapForTick so they don't drop single-core boost during sequential prep
+            TurboSpinPool.PreWakeWorkers();
         }
 
         FastStatCache.EnsureMetadataInitialized();
@@ -399,6 +397,24 @@ public static class ParallelPreTickEngine
         int heavyCount = 0;
         int lightCount = 0;
         int mCount = 0;
+
+        int minHumanRate = 15;
+        if (ModCompatibility.MultiFloorSingleMapActive)
+        {
+            minHumanRate = 1;
+        }
+        else
+        {
+            for (int i = 0; i < maps.Count; i++)
+            {
+                MapSpatialCache.MapData md = MapSpatialCache.GetOrCreate(maps[i]);
+                if (md != null && md.IsCurrentDrawnMap && md.CameraUpdateRate < minHumanRate)
+                {
+                    minHumanRate = md.CameraUpdateRate;
+                }
+            }
+            if (minHumanRate < 1) minHumanRate = 1;
+        }
 
         _parallelEnableStats = RimTurboMod.Settings.enableStatCaching;
         _parallelEnableNeeds = RimTurboMod.Settings.enableNeedsAndSocialFastPath;
@@ -437,9 +453,24 @@ public static class ParallelPreTickEngine
             }
 
             int idx = pCount++;
-            pItems[idx] = new ParallelPawnWork { Pawn = pawn };
+            pItems[idx].Pawn = pawn;
             int nextDelta = FieldAccess.ThingTickDelta(pawn) + 1;
-            if (pawn.IsHashIntervalTick(150, nextDelta) || (nextDelta >= 15 && pawn.IsHashIntervalTick(60, nextDelta)))
+            int minRate = pawn.RaceProps.Animal ? 15 : minHumanRate;
+            bool isHeavy = false;
+            if (nextDelta >= minRate)
+            {
+                int ht = ticksGame + pawn.thingIDNumber.HashOffset();
+                int mod150 = ht % 150;
+                if (mod150 < 0) mod150 = -mod150;
+                isHeavy = mod150 < nextDelta;
+                if (!isHeavy && nextDelta >= 15)
+                {
+                    int mod60 = ht % 60;
+                    if (mod60 < 0) mod60 = -mod60;
+                    isHeavy = mod60 < nextDelta;
+                }
+            }
+            if (isHeavy)
             {
                 heavyTmp[heavyCount++] = idx;
             }
@@ -1554,7 +1585,7 @@ public static class ParallelPreTickEngine
                     {
                         IntVec3 busyNext = pather.nextCell;
                         if ((uint)busyNext.x < (uint)map.Size.x && (uint)busyNext.z < (uint)map.Size.z &&
-                            FastPawnTickPatches.IsSafeNextEdifice(map.edificeGrid[map.cellIndices.CellToIndex(busyNext)]))
+                            FastPawnTickPatches.IsSafeNextEdifice(map.edificeGrid[map.cellIndices.CellToIndex(busyNext)], onWorker: true))
                         {
                             busyPatherSafe = true;
                             updateMovePctOnly = true;
@@ -1773,9 +1804,7 @@ public static class ParallelPreTickEngine
         walkCost = 0f;
         LocalTargetInfo dest = FieldAccess.PatherDestination(pather);
         PathEndMode peMode = FieldAccess.PatherPeMode(pather);
-        int minSafeDistSq = !dest.HasThing
-            ? (peMode == PathEndMode.OnCell ? 0 : 2)
-            : ((dest.Thing.def.size.x == 1 && dest.Thing.def.size.z == 1) ? 2 : 16);
+        int minSafeDistSq = FastPawnTickPatches.ComputeMinSafeDistSq(dest, peMode);
         IntVec3 nextCell = pather.nextCell;
         if (dest.IsValid && nextCell.InBounds(map) &&
             ((pawn.Position - dest.Cell).LengthHorizontalSquared > minSafeDistSq ||
@@ -1789,7 +1818,7 @@ public static class ParallelPreTickEngine
             bool safeNextPawn = noCollide ||
                                 ((uint)nextIdx < (uint)mapData.PawnCountPerCell.Length &&
                                  (mapData.PawnCountPerCell[nextIdx] == 0 || FastPawnTickPatches.HasNoCollidingPawnAtFast(pawn, driver.job, driver, nextIdx, map, ticksGame)));
-            if (safeNextPawn && FastPawnTickPatches.IsSafeNextEdifice(map.edificeGrid[nextIdx]))
+            if (safeNextPawn && FastPawnTickPatches.IsSafeNextEdifice(map.edificeGrid[nextIdx], onWorker: true))
             {
                 walkCost = ComputeCostToPay(pawn, pather);
                 return pather.nextCellCostLeft > walkCost + 0.05f;

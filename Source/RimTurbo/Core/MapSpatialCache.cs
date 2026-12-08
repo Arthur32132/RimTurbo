@@ -61,10 +61,15 @@ public static class MapSpatialCache
         public bool FireCountDirty = true;
         public int CachedDayTick;
         public int CachedHourInteger;
+        public RimWorld.Planet.PlanetTile CachedLocalTicksTile = RimWorld.Planet.PlanetTile.Invalid;
+        public long CachedLocalTicksOffset;
+        public bool HasCachedLocalTicksOffset;
         public int CachedExpectationIndex;
         public bool HasAnyExtraFactionQuestParts;
         public bool HasAnyPlayerTargets;
         public int ColonistMinX, ColonistMaxX, ColonistMinZ, ColonistMaxZ;
+        public Faction SingleNonPlayerFaction;
+        public bool HasMultipleNonPlayerFactions;
         public bool PlayerHasZeroHostiles;
         public bool HasActiveThreatToPlayer;
         public int PlayerHostileCount;
@@ -298,10 +303,13 @@ public static class MapSpatialCache
         Faction playerFac = Faction.OfPlayerSilentFail;
         bool checkVacExp = ModsConfig.OdysseyActive && map.Biome?.inVacuum == true && HediffDefOf.VacuumExposure != null;
         bool anomalyActive = ModsConfig.AnomalyActive;
+        FleshTypeDef normalFlesh = FleshTypeDefOf.Normal;
         bool anyVacExposed = false;
         bool anyChimera = false;
         int cMinX = int.MaxValue, cMaxX = int.MinValue, cMinZ = int.MaxValue, cMaxZ = int.MinValue;
         bool anyPlayer = false;
+        Faction singleNonPlayerFac = null;
+        bool multiNonPlayerFac = false;
         int dCount = 0;
         for (int i = 0; i < pawnCount; i++)
         {
@@ -321,21 +329,36 @@ public static class MapSpatialCache
             {
                 anyVacExposed = true;
             }
-            if (anomalyActive && !anyChimera && p.RaceProps.IsAnomalyEntity && !p.Downed && p.mindState?.duty?.def == DutyDefOf.ChimeraAttack)
+            if (anomalyActive && !anyChimera)
             {
-                anyChimera = true;
+                FleshTypeDef ft = p.def.race.FleshType;
+                if (ft != normalFlesh && p.RaceProps.IsAnomalyEntity && !p.Downed && p.mindState?.duty?.def == DutyDefOf.ChimeraAttack)
+                {
+                    anyChimera = true;
+                }
             }
-            if (playerFac != null && p.Faction == playerFac)
+            Faction pf = p.Faction;
+            if (pf != null)
             {
-                anyPlayer = true;
-                if (pPos.x < cMinX) cMinX = pPos.x;
-                if (pPos.x > cMaxX) cMaxX = pPos.x;
-                if (pPos.z < cMinZ) cMinZ = pPos.z;
-                if (pPos.z > cMaxZ) cMaxZ = pPos.z;
+                if (pf == playerFac)
+                {
+                    anyPlayer = true;
+                    if (pPos.x < cMinX) cMinX = pPos.x;
+                    if (pPos.x > cMaxX) cMaxX = pPos.x;
+                    if (pPos.z < cMinZ) cMinZ = pPos.z;
+                    if (pPos.z > cMaxZ) cMaxZ = pPos.z;
+                }
+                else if (!multiNonPlayerFac)
+                {
+                    if (singleNonPlayerFac == null) singleNonPlayerFac = pf;
+                    else if (singleNonPlayerFac != pf) multiNonPlayerFac = true;
+                }
             }
         }
         data.HasAnyVacuumExposedPawn = anyVacExposed;
         data.HasChimera = anyChimera;
+        data.SingleNonPlayerFaction = singleNonPlayerFac;
+        data.HasMultipleNonPlayerFactions = multiNonPlayerFac;
         data.DirtyPawnCellCount = dCount;
         if (playerFac != null && map.listerBuildings?.allBuildingsColonistCombatTargets != null)
         {
@@ -457,8 +480,17 @@ public static class MapSpatialCache
             data.FireCount = map.listerThings.ThingsOfDef(ThingDefOf.Fire).Count;
             data.FireCountDirty = false;
         }
-        data.CachedDayTick = GenLocalDate.DayTick(map);
-        data.CachedHourInteger = GenLocalDate.HourInteger(map);
+        RimWorld.Planet.PlanetTile mapTile = map.Tile;
+        if (!data.HasCachedLocalTicksOffset || data.CachedLocalTicksTile != mapTile)
+        {
+            float lon = mapTile.Valid && Find.WorldGrid != null ? Find.WorldGrid.LongLatOf(mapTile).x : 0f;
+            data.CachedLocalTicksOffset = GenDate.LocalTicksOffsetFromLongitude(lon);
+            data.CachedLocalTicksTile = mapTile;
+            data.HasCachedLocalTicksOffset = true;
+        }
+        int dayTick = (int)GenMath.PositiveMod(GenTicks.TicksAbs + data.CachedLocalTicksOffset, 60000L);
+        data.CachedDayTick = dayTick;
+        data.CachedHourInteger = dayTick / 2500;
         data.HasAnyExtraFactionQuestParts = (Find.QuestManager?.ExtraFactionQuestParts?.Count ?? 0) > 0;
         FastWorkAndSearchPatches.PopulatePlayerHostilesForTick(map, data);
 

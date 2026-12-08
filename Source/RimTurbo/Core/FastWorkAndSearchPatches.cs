@@ -63,12 +63,19 @@ public static class FastWorkAndSearchPatches
     private static MethodInfo _miBestAttackTarget;
     private static MethodInfo _miShouldIgnoreNoncombatant;
     private static MethodInfo _miFriendlyFireCone;
+    private static Func<IAttackTarget, IAttackTargetSearcher, Verb, float> _friendlyFireConeVanilla;
     private static MethodInfo _miAttackTargetCanSee;
     private static MethodInfo _miGetShootingTargetScore;
+    private static MethodInfo _miEnemiesAreNearby;
+    private static MethodInfo _miGrowthSeasonNowCell;
     private static volatile bool _extTryFindCastPosition;
     private static volatile bool _extTryFindBestBillIngredients;
     private static volatile bool _extTryRebuildDirtyRegions;
     private static volatile bool _extBestAttackTargetFull;
+    private static volatile bool _extEnemiesAreNearby;
+    private static volatile bool _extGrowthSeasonNowCell;
+
+    internal static bool HasExternalEnemiesAreNearbyPatch => _extEnemiesAreNearby;
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<ThingDef, byte> DefCombatCompFlagsCache = new();
 
@@ -157,6 +164,8 @@ public static class FastWorkAndSearchPatches
             ModCompatibility.HasExternalHarmonyPatch(_miFriendlyFireCone) ||
             ModCompatibility.HasExternalHarmonyPatch(_miAttackTargetCanSee) ||
             ModCompatibility.HasExternalHarmonyPatch(_miGetShootingTargetScore);
+        _extEnemiesAreNearby = ModCompatibility.HasExternalHarmonyPatch(_miEnemiesAreNearby);
+        _extGrowthSeasonNowCell = ModCompatibility.HasExternalHarmonyPatch(_miGrowthSeasonNowCell);
     }
 
     // Region-level EnemiesAreNearby cache + lock-free Seq-guarded Verb.CanHitTargetFrom aiming cache
@@ -410,8 +419,10 @@ public static class FastWorkAndSearchPatches
         }
 
         // 5. PawnUtility.EnemiesAreNearby O(1) AttackTargetsCache + Region BFS cache fast-path
+        _miEnemiesAreNearby = AccessTools.Method(typeof(PawnUtility), nameof(PawnUtility.EnemiesAreNearby));
+        _miGrowthSeasonNowCell = AccessTools.Method(typeof(PlantUtility), nameof(PlantUtility.GrowthSeasonNow), new[] { typeof(IntVec3), typeof(Map), typeof(ThingDef) });
         harmony.Patch(
-            AccessTools.Method(typeof(PawnUtility), nameof(PawnUtility.EnemiesAreNearby)),
+            _miEnemiesAreNearby,
             prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(EnemiesAreNearbyPrefix)) { priority = Priority.Last },
             postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(EnemiesAreNearbyPostfix)) { priority = Priority.Last });
 
@@ -678,6 +689,8 @@ public static class FastWorkAndSearchPatches
         _miFriendlyFireCone = AccessTools.Method(typeof(AttackTargetFinder), "FriendlyFireConeTargetScoreOffset");
         if (_miFriendlyFireCone != null)
         {
+            _friendlyFireConeVanilla = (Func<IAttackTarget, IAttackTargetSearcher, Verb, float>)Delegate.CreateDelegate(
+                typeof(Func<IAttackTarget, IAttackTargetSearcher, Verb, float>), _miFriendlyFireCone);
             harmony.Patch(_miFriendlyFireCone, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(FriendlyFireConeTargetScoreOffsetPrefix)) { priority = Priority.Last });
         }
 
@@ -1611,8 +1624,7 @@ public static class FastWorkAndSearchPatches
         float coneOffset = 0f;
         if (FriendlyFireConeTargetScoreOffsetPrefix(target, searcher, verb, ref coneOffset))
         {
-            // Should not happen when optimizations are enabled, fallback defensively
-            coneOffset = 0f;
+            coneOffset = _friendlyFireConeVanilla != null ? _friendlyFireConeVanilla(target, searcher, verb) : 0f;
         }
         score += coneOffset;
         return score * target.TargetPriorityFactor;
@@ -1846,7 +1858,8 @@ public static class FastWorkAndSearchPatches
                         return false;
                     }
                 }
-                else if (fac != null && maxDist < 65f && fac.HostileTo(Faction.OfPlayer))
+                else if (fac != null && maxDist < 65f && fac.HostileTo(Faction.OfPlayer) &&
+                         !data.HasMultipleNonPlayerFactions && data.SingleNonPlayerFaction == fac)
                 {
                     AttackTargetsCache atc = map.attackTargetsCache;
                     if (atc != null && AttackCacheAggroPawns(atc).Count == 0 && AttackCacheFactionless(atc).Count == 0 && map.listerBuildings.allBuildingsNonColonist.Count == 0)
@@ -2051,11 +2064,15 @@ public static class FastWorkAndSearchPatches
                             float s = shootScores[i];
                             if (s >= cutoff)
                             {
-                                acc += UnityEngine.Mathf.InverseLerp(cutoff, bestScore, s);
-                                if (acc >= pick)
+                                float w = UnityEngine.Mathf.InverseLerp(cutoff, bestScore, s);
+                                if (w > 0f)
                                 {
-                                    chosen = shootTargets[i];
-                                    break;
+                                    acc += w;
+                                    if (acc >= pick)
+                                    {
+                                        chosen = shootTargets[i];
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -2315,9 +2332,9 @@ public static class FastWorkAndSearchPatches
             if (attackTarget2 != null && PawnUtility.ShouldCollideWithPawns(searcherPawn))
             {
                 // When ClosestThingReachable searched all regions (maxDist > 800f), attackTarget2 is provably the globally closest reachable valid target.
-                // If even attackTarget2 is > (maxMeleeDist + 6) tiles away, no valid target can exist within FindBestReachableMeleeTarget's 30-tile radius!
+                // If even attackTarget2 is > (maxMeleeDist + 16) tiles away, no valid target (even huge multi-tile structures) can exist within 30 tiles!
                 float target2DistSq = (searcherPawn.Position - attackTarget2.Thing.Position).LengthHorizontalSquared;
-                float skipFloodThresh = maxMeleeDist + 6f;
+                float skipFloodThresh = maxMeleeDist + 16f;
                 if (maxDist <= 800f || target2DistSq <= skipFloodThresh * skipFloodThresh)
                 {
                     _tMeleeCtx.FloodResult = null;
@@ -3435,7 +3452,7 @@ public static class FastWorkAndSearchPatches
             }
             if (checkSeasonPerCell)
             {
-                Room room = map.regionGrid.GetValidRegionAt_NoRebuild(c)?.Room;
+                Room room = !_extGrowthSeasonNowCell ? map.regionGrid.GetValidRegionAt_NoRebuild(c)?.Room : null;
                 if (room != null)
                 {
                     float temp = room.Temperature;
@@ -4290,13 +4307,13 @@ public static class FastWorkAndSearchPatches
     public static bool EnemiesAreNearbyPrefix(Pawn pawn, int regionsToScan, bool passDoors, float maxDistance, int maxCount, bool invisible, ref bool __result, out ulong __state)
     {
         __state = 0UL;
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || ModCompatibility.MultiFloorSingleMapActive || pawn?.Map == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || ModCompatibility.MultiFloorSingleMapActive || _extEnemiesAreNearby || pawn?.Map == null)
         {
             if (ParallelPreTickEngine.InParallelPhase) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
         Faction fac = pawn.Faction;
-        if (fac == null || pawn.InAggroMentalState)
+        if (fac == null || pawn.InAggroMentalState || PrisonBreakUtility.IsPrisonBreaking(pawn) || (ModsConfig.IdeologyActive && SlaveRebellionUtility.IsRebelling(pawn)))
         {
             if (ParallelPreTickEngine.InParallelPhase) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;

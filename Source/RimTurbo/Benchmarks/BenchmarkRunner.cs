@@ -5508,6 +5508,246 @@ public static class BenchmarkRunner
                 extRegionAndIntervalOk,
                 $"OpenDoor={patherOpenDoorOk}, WallRepath={patherWallRepathOk}, InfecterThreshold={infecterThresholdOk}, DraftedWaitRecords={draftedWaitRecordsOk}, ExtRegionAndInterval={extRegionAndIntervalOk}, ErrorsDelta={_errorCount - errBefore39}");
 
+            // Test 40: Adversarial Review Audit Regressions (Stunned Cooldown Pause, InteractionsTracker Immediate Clear, Large Building MinSafeDistSq, Multi-Faction Raider Target, New External Harmony Hooks)
+            int errBefore40 = _errorCount;
+            bool stunnedCooldownPausedOk = false;
+            bool interactionsClearOk = false;
+            bool largeBuildingDistSqOk = false;
+            bool multiFactionRaiderTargetOk = false;
+            bool extHooks40Ok = false;
+            {
+                bool prevOpt40 = RimTurboMod.Settings.enableOptimizations;
+                bool prevPar40 = RimTurboMod.Settings.enableParallelTicking;
+                var extHarm40 = new Harmony("test.ext.review.t40");
+                Pawn subject40 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => !p.Dead && !p.Downed && !p.InMentalState && p.stances != null && p.interactions != null && p.skills != null && p.drafter != null && p.needs?.food != null);
+                Pawn raider40 = null;
+                Pawn thirdParty40 = null;
+                Thing unspawnedThing40 = null;
+                Thing largeBuilding40 = null;
+                bool origDraft40 = subject40 != null && subject40.Drafted;
+                int origShootLvl40 = 0;
+                float origShootXp40 = 0f;
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    if (subject40 != null)
+                    {
+                        // 40a: Stunned Stance_Cooldown MUST NOT decrement ticksLeft (both inline and parallel!)
+                        RimTurboMod.Settings.enableParallelTicking = false;
+                        subject40.jobs?.StopAll();
+                        var cd40 = new Stance_Cooldown(40, LocalTargetInfo.Invalid, null);
+                        subject40.stances.SetStance(cd40);
+                        subject40.stances.stunner.StunFor(25, null, addBattleLog: false, showMote: false);
+                        for (int t = 0; t < 5; t++)
+                        {
+                            Find.TickManager.DoSingleTick();
+                        }
+                        int leftAfterInline = cd40.ticksLeft;
+                        RimTurboMod.Settings.enableParallelTicking = true;
+                        for (int t = 0; t < 5; t++)
+                        {
+                            Find.TickManager.DoSingleTick();
+                        }
+                        int leftAfterParallel = cd40.ticksLeft;
+                        stunnedCooldownPausedOk = leftAfterInline == 40 && leftAfterParallel == 40;
+                        // Clear stun & cooldown
+                        FieldAccess.StunTicksLeftField(subject40.stances.stunner) = 0;
+                        subject40.stances.CancelBusyStanceHard();
+
+                        // 40b: InteractionsTracker clears wantsRandomInteract immediately on Quiet/Off toil (not delayed by 91-tick hash!)
+                        subject40.drafter.Drafted = false;
+                        subject40.jobs.StopAll();
+                        Job waitQuietJob40 = JobMaker.MakeJob(JobDefOf.Wait);
+                        waitQuietJob40.expiryInterval = 120;
+                        subject40.jobs.StartJob(waitQuietJob40, JobCondition.InterruptForced);
+                        if (subject40.jobs.curDriver != null)
+                        {
+                            List<Toil> qToils = FieldAccess.DriverToils(subject40.jobs.curDriver);
+                            for (int ti = 0; ti < qToils.Count; ti++) qToils[ti].socialMode = RandomSocialMode.Quiet;
+                        }
+                        FieldAccess.InteractionsWantsRandom(subject40.interactions) = true;
+                        FieldAccess.InteractionsLastTime(subject40.interactions) = Find.TickManager.TicksGame;
+                        int startTick40b = Find.TickManager.TicksGame;
+                        for (int t = 0; t < 20; t++)
+                        {
+                            Find.TickManager.DoSingleTick();
+                            if (!FieldAccess.InteractionsWantsRandom(subject40.interactions)) break;
+                        }
+                        interactionsClearOk = !FieldAccess.InteractionsWantsRandom(subject40.interactions) &&
+                                              (Find.TickManager.TicksGame - startTick40b) <= 20;
+
+                        // 40c: ComputeMinSafeDistSq handles >=5x5 buildings (> 16) and unspawned things (int.MaxValue)
+                        ThingDef bigDef40 = DefDatabase<ThingDef>.AllDefsListForReading
+                            .FirstOrDefault(d => d.category == ThingCategory.Building && (d.size.x >= 5 || d.size.z >= 5) && !d.MadeFromStuff);
+                        unspawnedThing40 = ThingMaker.MakeThing(ThingDefOf.Steel);
+                        int unspawnedSq = FastPawnTickPatches.ComputeMinSafeDistSq(new LocalTargetInfo(unspawnedThing40), PathEndMode.Touch);
+                        int cellOnSq = FastPawnTickPatches.ComputeMinSafeDistSq(new LocalTargetInfo(subject40.Position), PathEndMode.OnCell);
+                        int cellTouchSq = FastPawnTickPatches.ComputeMinSafeDistSq(new LocalTargetInfo(subject40.Position), PathEndMode.Touch);
+                        bool bigSqOk = true;
+                        if (bigDef40 != null)
+                        {
+                            IntVec3 bigSpot = CellFinder.StandableCellNear(new IntVec3(map.Size.x - 12, 0, map.Size.z - 12), map, 10f);
+                            if (bigSpot.IsValid)
+                            {
+                                largeBuilding40 = GenSpawn.Spawn(ThingMaker.MakeThing(bigDef40), bigSpot, map);
+                                int bigSq = FastPawnTickPatches.ComputeMinSafeDistSq(new LocalTargetInfo(largeBuilding40), PathEndMode.Touch);
+                                int maxDim = Math.Max(bigDef40.size.x, bigDef40.size.z);
+                                int minRequired = 2 * ((maxDim / 2) + 1) * ((maxDim / 2) + 1);
+                                bigSqOk = bigSq > 16 && bigSq > minRequired;
+                            }
+                        }
+                        largeBuildingDistSqOk = unspawnedSq == int.MaxValue && cellOnSq == 0 && cellTouchSq == 2 && bigSqOk;
+
+                        // 40d: Multi-faction Raider vs 3rd-party enemy far from colonists MUST NOT be skipped by Colonist bounding box
+                        Faction facA = Find.FactionManager.AllFactionsListForReading
+                            .FirstOrDefault(f => f != null && !f.IsPlayer && f.HostileTo(Faction.OfPlayer) && f.def.humanlikeFaction);
+                        Faction facB = Find.FactionManager.AllFactionsListForReading
+                            .FirstOrDefault(f => f != null && !f.IsPlayer && f != facA && facA != null && f.HostileTo(facA) && (f.def.humanlikeFaction || f == Faction.OfMechanoids || f == Faction.OfInsects));
+                        if (facA != null && facB != null)
+                        {
+                            MapSpatialCache.PrepareMapForTick(map, Find.TickManager.TicksGame);
+                            MapSpatialCache.MapData md40 = MapSpatialCache.GetOrCreate(map);
+                            // Pick a corner far (> 65 cells) from all colonists
+                            IntVec3[] corners =
+                            {
+                                new IntVec3(10, 0, 10),
+                                new IntVec3(map.Size.x - 11, 0, 10),
+                                new IntVec3(10, 0, map.Size.z - 11),
+                                new IntVec3(map.Size.x - 11, 0, map.Size.z - 11)
+                            };
+                            IntVec3 farCorner = IntVec3.Invalid;
+                            int bestCornerDistSq = -1;
+                            foreach (IntVec3 c in corners)
+                            {
+                                IntVec3 sc = CellFinder.StandableCellNear(c, map, 8f);
+                                if (!sc.IsValid) continue;
+                                int dx = sc.x < md40.ColonistMinX ? md40.ColonistMinX - sc.x : (sc.x > md40.ColonistMaxX ? sc.x - md40.ColonistMaxX : 0);
+                                int dz = sc.z < md40.ColonistMinZ ? md40.ColonistMinZ - sc.z : (sc.z > md40.ColonistMaxZ ? sc.z - md40.ColonistMaxZ : 0);
+                                int dSq = dx * dx + dz * dz;
+                                if (dSq > bestCornerDistSq)
+                                {
+                                    bestCornerDistSq = dSq;
+                                    farCorner = sc;
+                                }
+                            }
+                            if (farCorner.IsValid)
+                            {
+                                IntVec3 nearSpot = CellFinder.StandableCellNear(farCorner + new IntVec3(4, 0, 0), map, 5f);
+                                if (nearSpot.IsValid && nearSpot != farCorner)
+                                {
+                                    PawnKindDef kindA = DefDatabase<PawnKindDef>.GetNamedSilentFail("Pirate") ?? PawnKindDefOf.SpaceRefugee;
+                                    PawnKindDef kindB = facB == Faction.OfMechanoids
+                                        ? (DefDatabase<PawnKindDef>.GetNamedSilentFail("Mech_Scyther") ?? kindA)
+                                        : (facB == Faction.OfInsects
+                                            ? (DefDatabase<PawnKindDef>.GetNamedSilentFail("Megaspider") ?? kindA)
+                                            : (DefDatabase<PawnKindDef>.GetNamedSilentFail("Tribal_Warrior") ?? kindA));
+                                    raider40 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(kindA, facA, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false));
+                                    thirdParty40 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(kindB, facB, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false));
+                                    GenSpawn.Spawn(raider40, farCorner, map);
+                                    GenSpawn.Spawn(thirdParty40, nearSpot, map);
+                                    map.attackTargetsCache.UpdateTarget(raider40);
+                                    map.attackTargetsCache.UpdateTarget(thirdParty40);
+                                    MapSpatialCache.PrepareMapForTick(map, Find.TickManager.TicksGame + 1);
+                                    // PrepareMapForTick keyed to TicksGame; update for current tick by resetting PreparedTick
+                                    md40.PreparedTick = -1;
+                                    MapSpatialCache.PrepareMapForTick(map, Find.TickManager.TicksGame);
+                                    IAttackTarget found3p = AttackTargetFinder.BestAttackTarget(raider40, TargetScanFlags.NeedThreat | TargetScanFlags.NeedAutoTargetable, maxDist: 25f);
+                                    multiFactionRaiderTargetOk = md40.HasMultipleNonPlayerFactions && found3p == (IAttackTarget)thirdParty40;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            multiFactionRaiderTargetOk = true;
+                        }
+
+                        // 40e: External Harmony patch fallbacks for newly guarded hooks
+                        _extSkillIntervalHits40 = 0;
+                        _extAutoUndraftHits40 = 0;
+                        _extFoodFallHits40 = 0;
+                        _extEnemiesNearbyHits40 = 0;
+                        _extGrowthSeasonHits40 = 0;
+                        _extStanceBusyHits40 = 0;
+
+                        extHarm40.Patch(AccessTools.Method(typeof(SkillRecord), nameof(SkillRecord.Interval)),
+                            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtSkillIntervalPrefix40)));
+                        extHarm40.Patch(AccessTools.Method(typeof(AutoUndrafter), nameof(AutoUndrafter.AutoUndraftTickInterval)),
+                            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtAutoUndraftPrefix40)));
+                        extHarm40.Patch(AccessTools.Method(typeof(Need_Food), nameof(Need_Food.FoodFallPerTickAssumingCategory)),
+                            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtFoodFallPrefix40)));
+                        extHarm40.Patch(AccessTools.Method(typeof(PawnUtility), nameof(PawnUtility.EnemiesAreNearby)),
+                            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtEnemiesNearbyPrefix40)));
+                        extHarm40.Patch(AccessTools.Method(typeof(PlantUtility), nameof(PlantUtility.GrowthSeasonNow), new[] { typeof(IntVec3), typeof(Map), typeof(ThingDef) }),
+                            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtGrowthSeasonPrefix40)));
+                        extHarm40.Patch(AccessTools.Method(typeof(Stance_Busy), nameof(Stance_Busy.StanceTick)),
+                            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtStanceBusyPrefix40)));
+                        FastPawnTickPatches.RefreshExternalPatchFlags();
+                        FastWorkAndSearchPatches.RefreshExternalPatchFlags();
+                        FastColonyThoughtCache.RefreshExternalPatchFlags();
+
+                        // Trigger each guarded subsystem
+                        _ = PawnUtility.EnemiesAreNearby(subject40, 18, passDoors: true);
+                        _ = PlantUtility.GrowthSeasonNow(subject40.Position, map, DefDatabase<ThingDef>.GetNamed("Plant_Rice"));
+                        subject40.drafter.Drafted = true;
+                        SkillRecord shootRec = subject40.skills.GetSkill(SkillDefOf.Shooting);
+                        if (shootRec != null)
+                        {
+                            origShootLvl40 = shootRec.levelInt;
+                            origShootXp40 = shootRec.xpSinceLastLevel;
+                            shootRec.levelInt = 12;
+                        }
+                        subject40.stances.SetStance(new Stance_Cooldown(25, LocalTargetInfo.Invalid, null));
+                        FastPawnTickPatches.ExecuteFusedPawnTick(subject40, Find.TickManager.TicksGame);
+                        FastPawnTickPatches.ExecuteFusedPawnTickInterval(subject40, 15, Find.TickManager.TicksGame);
+                        // Force 150-tick and 200-tick interval execution directly via ExecuteFusedPawnTickInterval with delta=200 (fires all <=200 hash intervals!)
+                        FastPawnTickPatches.ExecuteFusedPawnTickInterval(subject40, 200, Find.TickManager.TicksGame);
+
+                        extHooks40Ok = _extSkillIntervalHits40 > 0 &&
+                                       _extAutoUndraftHits40 > 0 &&
+                                       _extFoodFallHits40 > 0 &&
+                                       _extEnemiesNearbyHits40 > 0 &&
+                                       _extGrowthSeasonHits40 > 0 &&
+                                       _extStanceBusyHits40 > 0;
+                    }
+                }
+                finally
+                {
+                    extHarm40.UnpatchAll("test.ext.review.t40");
+                    FastPawnTickPatches.RefreshExternalPatchFlags();
+                    FastWorkAndSearchPatches.RefreshExternalPatchFlags();
+                    FastColonyThoughtCache.RefreshExternalPatchFlags();
+                    if (raider40 != null && !raider40.Destroyed) { if (raider40.Spawned) raider40.DeSpawn(); raider40.Destroy(); }
+                    if (thirdParty40 != null && !thirdParty40.Destroyed) { if (thirdParty40.Spawned) thirdParty40.DeSpawn(); thirdParty40.Destroy(); }
+                    if (largeBuilding40 != null && !largeBuilding40.Destroyed) largeBuilding40.Destroy();
+                    if (unspawnedThing40 != null && !unspawnedThing40.Destroyed) unspawnedThing40.Destroy();
+                    if (subject40 != null && !subject40.Destroyed)
+                    {
+                        FieldAccess.StunTicksLeftField(subject40.stances.stunner) = 0;
+                        subject40.stances.CancelBusyStanceHard();
+                        subject40.jobs?.StopAll();
+                        if (subject40.drafter != null) subject40.drafter.Drafted = origDraft40;
+                        SkillRecord sr = subject40.skills?.GetSkill(SkillDefOf.Shooting);
+                        if (sr != null)
+                        {
+                            sr.levelInt = origShootLvl40;
+                            sr.xpSinceLastLevel = origShootXp40;
+                        }
+                    }
+                    MapSpatialCache.MapData mdClean = MapSpatialCache.GetOrCreate(map);
+                    if (mdClean != null) mdClean.PreparedTick = -1;
+                    RimTurboMod.Settings.enableOptimizations = prevOpt40;
+                    RimTurboMod.Settings.enableParallelTicking = prevPar40;
+                }
+            }
+            RecordTest("40_ReviewAuditParityAndHarmonyRegressions",
+                _errorCount == errBefore40 &&
+                stunnedCooldownPausedOk &&
+                interactionsClearOk &&
+                largeBuildingDistSqOk &&
+                multiFactionRaiderTargetOk &&
+                extHooks40Ok,
+                $"StunnedCooldownPaused={stunnedCooldownPausedOk}, InteractionsClear={interactionsClearOk}, LargeBuildingDistSq={largeBuildingDistSqOk}, MultiFactionRaiderTarget={multiFactionRaiderTargetOk}, ExtHooks40={extHooks40Ok} (skill={_extSkillIntervalHits40}, undraft={_extAutoUndraftHits40}, food={_extFoodFallHits40}, enemies={_extEnemiesNearbyHits40}, growth={_extGrowthSeasonHits40}, stance={_extStanceBusyHits40}), ErrorsDelta={_errorCount - errBefore40}");
+
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
             List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();
@@ -6303,11 +6543,23 @@ public static class BenchmarkRunner
     private static int _extBestTargetHits38;
     private static int _extRegionRebuildHits39;
     private static int _extPawnTickIntervalHits39;
+    private static int _extSkillIntervalHits40;
+    private static int _extAutoUndraftHits40;
+    private static int _extFoodFallHits40;
+    private static int _extEnemiesNearbyHits40;
+    private static int _extGrowthSeasonHits40;
+    private static int _extStanceBusyHits40;
 
     private static void ExtStyleDomPrefix38() => _extStyleDomHits38++;
     private static void ExtBestTargetPrefix38() => _extBestTargetHits38++;
     private static void ExtRegionRebuildPrefix39() => _extRegionRebuildHits39++;
     private static void ExtPawnTickIntervalPrefix39() => _extPawnTickIntervalHits39++;
+    private static void ExtSkillIntervalPrefix40() => _extSkillIntervalHits40++;
+    private static void ExtAutoUndraftPrefix40() => _extAutoUndraftHits40++;
+    private static void ExtFoodFallPrefix40() => _extFoodFallHits40++;
+    private static void ExtEnemiesNearbyPrefix40() => _extEnemiesNearbyHits40++;
+    private static void ExtGrowthSeasonPrefix40() => _extGrowthSeasonHits40++;
+    private static void ExtStanceBusyPrefix40() => _extStanceBusyHits40++;
 
     private static void ReadLanguageDataElementNames(string path, HashSet<string> target)
     {

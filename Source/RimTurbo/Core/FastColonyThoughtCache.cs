@@ -55,6 +55,8 @@ public static class FastColonyThoughtCache
     private static readonly PreObserveSlot[] PreObserveCache = new PreObserveSlot[ObserveSlotMask + 1];
     private static PreObserveSlot[] _workerPreObserveSlots = new PreObserveSlot[512];
     private static System.Reflection.MethodInfo _miObserveSurrounding;
+    private static System.Reflection.MethodInfo _miPawnGiveObservedThought;
+    private static System.Reflection.MethodInfo _miPawnGiveObservedHistoryEvent;
     private static volatile bool _extObserveSurrounding;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -65,7 +67,10 @@ public static class FastColonyThoughtCache
 
     public static void RefreshExternalPatchFlags()
     {
-        _extObserveSurrounding = ModCompatibility.HasExternalHarmonyPatch(_miObserveSurrounding);
+        _extObserveSurrounding =
+            ModCompatibility.HasExternalHarmonyPatch(_miObserveSurrounding) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPawnGiveObservedThought) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPawnGiveObservedHistoryEvent);
     }
 
     public static void ResetAll()
@@ -125,6 +130,8 @@ public static class FastColonyThoughtCache
 
         // 5. PawnObserver.ObserveSurroundingThings fast 89-cell radial scan (eliminates RegionTraverser + LOS/TerrorSource on walls/beds/normal pawns!)
         _miObserveSurrounding = AccessTools.Method(typeof(PawnObserver), "ObserveSurroundingThings");
+        _miPawnGiveObservedThought = AccessTools.Method(typeof(Pawn), nameof(Pawn.GiveObservedThought));
+        _miPawnGiveObservedHistoryEvent = AccessTools.Method(typeof(Pawn), nameof(Pawn.GiveObservedHistoryEvent));
         if (_miObserveSurrounding != null)
         {
             harmony.Patch(_miObserveSurrounding, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(ObserveSurroundingThingsPrefix)) { priority = Priority.Last });

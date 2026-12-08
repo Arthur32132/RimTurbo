@@ -778,7 +778,15 @@ public static class FastStatCache
     public static void OnThingOwnerItemChanged(ThingOwner __instance, Thing item)
     {
         if (item != null) BumpThingVersion(item);
-        if (__instance != null) InvalidateHolderOwner(__instance.Owner);
+        if (__instance != null)
+        {
+            IThingHolder owner = __instance.Owner;
+            InvalidateHolderOwner(owner);
+            if (ModsConfig.IdeologyActive && owner is CompRelicContainer crc && crc.parent != null)
+            {
+                MapSpatialCache.OnThingStyleChanged(crc.parent);
+            }
+        }
     }
 
     public static void OnThingSplitOff(Thing __instance, Thing __result)
