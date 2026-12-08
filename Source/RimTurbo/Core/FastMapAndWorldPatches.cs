@@ -19,30 +19,50 @@ public static class FastMapAndWorldPatches
 {
     // --- External Harmony patch flags (refreshed at startup & ExecuteWhenFinished) ---
     private static MethodInfo _miTempTerrainTick;
+    private static MethodInfo _miTempTerrainDoCell;
     private static MethodInfo _miFreezeDoCell;
     private static MethodInfo _miFreezeWater;
     private static MethodInfo _miFreezeMelt;
+    private static MethodInfo _miFreezeCanEver;
     private static volatile bool _extTempTerrain;
 
     private static MethodInfo _miWindTick;
     private static MethodInfo _miWindBaseSpeed;
+    private static MethodInfo _miWindGetAllConds;
     private static volatile bool _extWindTick;
 
     private static MethodInfo _miPlantTickLong;
+    private static MethodInfo _miThingWithCompsTickLong;
     private static MethodInfo _miPlantCheckLeafless;
     private static MethodInfo _miPlantMakeLeafless;
     private static MethodInfo _miPlantGrowthRate;
     private static MethodInfo _miPlantGrowthPerTick;
+    private static MethodInfo _miPlantFactorFert;
+    private static MethodInfo _miPlantFactorLight;
+    private static MethodInfo _miPlantFactorTemp;
+    private static MethodInfo _miPlantFactorHaze;
+    private static MethodInfo _miPlantFactorDrought;
+    private static MethodInfo _miPlantCurrentlyCultivated;
+    private static MethodInfo _miPlantLeaflessThresh;
     private static MethodInfo _miPlantDyingDmg;
+    private static MethodInfo _miPlantDyingLight;
+    private static MethodInfo _miPlantDyingVac;
+    private static MethodInfo _miPlantDyingTerrTags;
+    private static MethodInfo _miPlantDyingPol;
+    private static MethodInfo _miPlantDyingNoPol;
     private static MethodInfo _miPlantResting;
     private static MethodInfo _miPlantHasEnoughLight;
     private static MethodInfo _miPlantUtilGrowthSeason;
     private static MethodInfo _miPlantUtilFert;
     private static MethodInfo _miPlantUtilLight;
     private static MethodInfo _miPlantUtilTemp;
+    private static MethodInfo _miThingAmbientTemp;
+    private static MethodInfo _miTryGetTempForCell;
+    private static MethodInfo _miGetVacuum;
     private static MethodInfo _miNoxiousHaze;
     private static MethodInfo _miGlowGridGround;
     private static MethodInfo _miFertilityAt;
+    private static MethodInfo _miFertilityCalcAt;
     private static volatile bool _extPlantTickLong;
 
     private static MethodInfo _miFleckMgrTick;
@@ -59,10 +79,14 @@ public static class FastMapAndWorldPatches
     private static MethodInfo _miWildPlantDesiredAt;
     private static MethodInfo _miWildPlantBaseDesiredAt;
     private static MethodInfo _miWildPlantCheckSpawn;
+    private static MethodInfo _miWildPlantGoodCaveRoof;
+    private static MethodInfo _miWildPlantCanRegrow;
     private static volatile bool _extWildPlant;
 
     private static MethodInfo _miWildAnimalTick;
     private static MethodInfo _miWildAnimalDesiredDensity;
+    private static MethodInfo _miWildAnimalDesiredWeight;
+    private static MethodInfo _miWildAnimalEcoFull;
     private static MethodInfo _miWildAnimalCurrentWeight;
     private static MethodInfo _miWildAnimalSpawnAt;
     private static volatile bool _extWildAnimal;
@@ -87,7 +111,11 @@ public static class FastMapAndWorldPatches
     private static MethodInfo _miWorldObjectDoTick;
     private static MethodInfo _miWorldObjectTick;
     private static MethodInfo _miWorldObjectTickInterval;
+    private static MethodInfo _miMapParentTickInterval;
+    private static MethodInfo _miMapParentCheckRemove;
     private static MethodInfo _miSettlementTickInterval;
+    private static MethodInfo _miSettlementTraderTick;
+    private static MethodInfo _miSettlementCheckDefeated;
     private static MethodInfo _miWorldObjCompTick;
     private static MethodInfo _miWorldObjCompTickInterval;
     private static MethodInfo _miFormCaravanTickInterval;
@@ -95,6 +123,8 @@ public static class FastMapAndWorldPatches
     private static volatile bool _extWorldObjectsTick;
 
     private static MethodInfo _miWorldPathGridTick;
+    private static MethodInfo _miWorldPathRecalc1;
+    private static MethodInfo _miWorldPathRecalc2;
     private static volatile bool _extWorldPathGridTick;
 
     private static MethodInfo _miWorldPawnGCAccumulate;
@@ -102,6 +132,14 @@ public static class FastMapAndWorldPatches
     private static MethodInfo _miWorldPawnGCPass;
     private static MethodInfo _miWorldPawnGCAddRels;
     private static MethodInfo _miWorldPawnGCAddMems;
+    private static MethodInfo _miPawnUtilIsLeader;
+    private static MethodInfo _miPawnUtilIsKidnapped;
+    private static MethodInfo _miPawnUtilForSale;
+    private static MethodInfo _miTrainableBonds;
+    private static MethodInfo _miPlayLogAnyConcerns;
+    private static MethodInfo _miBattleLogAnyConcerns;
+    private static MethodInfo _miTaleMgrAnyConcerns;
+    private static MethodInfo _miQuestReserved;
     private static volatile bool _extWorldPawnGC;
 
     private static MethodInfo _miQuestMgrTick;
@@ -112,25 +150,27 @@ public static class FastMapAndWorldPatches
     private static MethodInfo _miMapCompBaseTick;
     private static volatile bool _extMapCompTick;
 
-    private static MethodInfo _miWorldCompUtilTick;
-    private static MethodInfo _miWorldCompBaseTick;
-    private static volatile bool _extWorldCompTick;
-
     private static MethodInfo _miPowerNetTick;
     private static MethodInfo _miPowerNetGainRate;
     private static MethodInfo _miPowerNetStored;
+    private static MethodInfo _miPowerNetChangeStored;
+    private static MethodInfo _miElecDisabled;
     private static volatile bool _extPowerNetTick;
 
     // --- Compiled zero-alloc delegate for draining TempTerrainManager.terrainToRemove (internal struct TerrainRemoveTick) ---
     private static Action<TempTerrainManager, int> _drainExpiredTempTerrains;
 
-    // --- Fast FieldRef delegates for generic FleckSystemBase<TFleck>.dataGametime (.NET 8 UnsafeAccessor doesn't bind closed generics) ---
+    // --- Fast FieldRef delegates for closed generics (.NET 8 UnsafeAccessor doesn't bind closed generics) ---
     private static readonly AccessTools.FieldRef<FleckSystemBase<FleckStatic>, List<FleckStatic>> GetFleckStaticGametime =
         AccessTools.FieldRefAccess<FleckSystemBase<FleckStatic>, List<FleckStatic>>("dataGametime");
     private static readonly AccessTools.FieldRef<FleckSystemBase<FleckThrown>, List<FleckThrown>> GetFleckThrownGametime =
         AccessTools.FieldRefAccess<FleckSystemBase<FleckThrown>, List<FleckThrown>>("dataGametime");
     private static readonly AccessTools.FieldRef<FleckSystemBase<FleckSplash>, List<FleckSplash>> GetFleckSplashGametime =
         AccessTools.FieldRefAccess<FleckSystemBase<FleckSplash>, List<FleckSplash>>("dataGametime");
+    private static readonly AccessTools.FieldRef<List<MapComponent>, int> GetMapCompListVersion =
+        AccessTools.FieldRefAccess<List<MapComponent>, int>("_version");
+    private static readonly AccessTools.FieldRef<List<WorldObjectComp>, int> GetWorldObjCompListVersion =
+        AccessTools.FieldRefAccess<List<WorldObjectComp>, int>("_version");
 
     // --- WindManager per-frame shader flush state ---
     private static bool _swayDirty = true;
@@ -140,10 +180,11 @@ public static class FastMapAndWorldPatches
 
     // --- WorldPathGrid O(1) day-change guard ---
     private static Game _lastPathGridGame;
+    private static WorldPathGrid _lastPathGridInstance;
     private static int _lastPathGridDayIndex = int.MinValue;
     private static int _lastPathGridLayerCount = -1;
 
-    // --- Ideo flat tick plan cache (indexed by ideo.id: zero CWT, zero GetType, zero ConcurrentDictionary, zero idle pointer chases!) ---
+    // --- Ideo flat tick plan cache (indexed by ideo.id: zero CWT, zero GetType, zero ConcurrentDictionary, zero stale mutation flags!) ---
     private sealed class IdeoTickPlan
     {
         public Ideo Owner;
@@ -151,32 +192,25 @@ public static class FastMapAndWorldPatches
         public Precept_RoleSingle[] SingleRoles;
         public Precept_RoleMulti[] MultiRoles;
         public Precept_Ritual[] DateOnlyRituals;
+        public int[] DateOnlyRitualTriggerCounts;
         public Precept[] AlwaysTickPrecepts;
-        public bool HasAnyAssignedRole;
-        public bool HasAnyActiveObligation;
-        public int LastVerifiedBelieverCount = int.MinValue;
     }
 
     private static IdeoTickPlan[] _ideoPlans = new IdeoTickPlan[32];
     private static readonly ConcurrentDictionary<Type, bool> PreceptOverridesTickCache = new();
 
-    // --- MapComponent / WorldComponent active-tick caches ---
+    // --- MapComponent active-tick cache (version-tracked via List._version!) ---
     private sealed class MapCompTickCache
     {
         public Map Map;
         public List<MapComponent> SourceList;
+        public int SourceVersion;
         public int SourceCount;
         public MapComponent[] Active;
     }
 
     private static MapCompTickCache[] _mapCompCaches = new MapCompTickCache[32];
     private static readonly ConcurrentDictionary<Type, bool> MapCompOverridesTickCache = new();
-
-    private static World _cachedWorldForComps;
-    private static List<WorldComponent> _cachedWorldCompList;
-    private static int _cachedWorldCompCount = -1;
-    private static WorldComponent[] _cachedActiveWorldComps;
-    private static readonly ConcurrentDictionary<Type, bool> WorldCompOverridesTickCache = new();
 
     // --- WorldObjectDef O(1) inert-without-map cache (indexed by def.index) ---
     // Kind: 0 = unknown, 1 = non-inert, 2 = inert mapless (no FormCaravan), 3 = inert mapless (check FormCaravanComp at FormCaravanIdx)
@@ -185,6 +219,7 @@ public static class FastMapAndWorldPatches
         public byte Kind;
         public byte ExpectedCompCount;
         public sbyte FormCaravanCompIdx;
+        public Type[] ExpectedCompTypes;
     }
 
     private static WoDefInertInfo[] _woDefInertCache;
@@ -213,16 +248,13 @@ public static class FastMapAndWorldPatches
         _lastPushedSwayMatCount = -1;
 
         _lastPathGridGame = null;
+        _lastPathGridInstance = null;
         _lastPathGridDayIndex = int.MinValue;
         _lastPathGridLayerCount = -1;
 
         Array.Clear(_ideoPlans, 0, _ideoPlans.Length);
         Array.Clear(_mapCompCaches, 0, _mapCompCaches.Length);
         _woDefInertCache = null;
-        _cachedWorldForComps = null;
-        _cachedWorldCompList = null;
-        _cachedWorldCompCount = -1;
-        _cachedActiveWorldComps = null;
 
         ClearGcScratch();
     }
@@ -264,30 +296,50 @@ public static class FastMapAndWorldPatches
     {
         _extTempTerrain =
             ModCompatibility.HasExternalHarmonyPatch(_miTempTerrainTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miTempTerrainDoCell) ||
             ModCompatibility.HasExternalHarmonyPatch(_miFreezeDoCell) ||
             ModCompatibility.HasExternalHarmonyPatch(_miFreezeWater) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miFreezeMelt);
+            ModCompatibility.HasExternalHarmonyPatch(_miFreezeMelt) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miFreezeCanEver);
 
         _extWindTick =
             ModCompatibility.HasExternalHarmonyPatch(_miWindTick) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miWindBaseSpeed);
+            ModCompatibility.HasExternalHarmonyPatch(_miWindBaseSpeed) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miWindGetAllConds);
 
         _extPlantTickLong =
             ModCompatibility.HasExternalHarmonyPatch(_miPlantTickLong) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsTickLong) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPlantCheckLeafless) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPlantMakeLeafless) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPlantGrowthRate) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPlantGrowthPerTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlantFactorFert) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlantFactorLight) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlantFactorTemp) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlantFactorHaze) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlantFactorDrought) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlantCurrentlyCultivated) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlantLeaflessThresh) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPlantDyingDmg) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlantDyingLight) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlantDyingVac) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlantDyingTerrTags) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlantDyingPol) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlantDyingNoPol) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPlantResting) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPlantHasEnoughLight) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPlantUtilGrowthSeason) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPlantUtilFert) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPlantUtilLight) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPlantUtilTemp) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miThingAmbientTemp) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miTryGetTempForCell) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miGetVacuum) ||
             ModCompatibility.HasExternalHarmonyPatch(_miNoxiousHaze) ||
             ModCompatibility.HasExternalHarmonyPatch(_miGlowGridGround) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miFertilityAt);
+            ModCompatibility.HasExternalHarmonyPatch(_miFertilityAt) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miFertilityCalcAt);
 
         _extFleckTick =
             ModCompatibility.HasExternalHarmonyPatch(_miFleckMgrTick) ||
@@ -304,11 +356,16 @@ public static class FastMapAndWorldPatches
             ModCompatibility.HasExternalHarmonyPatch(_miWildPlantDesiredAt) ||
             ModCompatibility.HasExternalHarmonyPatch(_miWildPlantBaseDesiredAt) ||
             ModCompatibility.HasExternalHarmonyPatch(_miWildPlantCheckSpawn) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miFertilityAt);
+            ModCompatibility.HasExternalHarmonyPatch(_miWildPlantGoodCaveRoof) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miWildPlantCanRegrow) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miFertilityAt) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miFertilityCalcAt);
 
         _extWildAnimal =
             ModCompatibility.HasExternalHarmonyPatch(_miWildAnimalTick) ||
             ModCompatibility.HasExternalHarmonyPatch(_miWildAnimalDesiredDensity) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miWildAnimalDesiredWeight) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miWildAnimalEcoFull) ||
             ModCompatibility.HasExternalHarmonyPatch(_miWildAnimalCurrentWeight) ||
             ModCompatibility.HasExternalHarmonyPatch(_miWildAnimalSpawnAt);
 
@@ -338,20 +395,35 @@ public static class FastMapAndWorldPatches
             ModCompatibility.HasExternalHarmonyPatch(_miWorldObjectDoTick) ||
             ModCompatibility.HasExternalHarmonyPatch(_miWorldObjectTick) ||
             ModCompatibility.HasExternalHarmonyPatch(_miWorldObjectTickInterval) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMapParentTickInterval) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMapParentCheckRemove) ||
             ModCompatibility.HasExternalHarmonyPatch(_miSettlementTickInterval) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSettlementTraderTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSettlementCheckDefeated) ||
             ModCompatibility.HasExternalHarmonyPatch(_miWorldObjCompTick) ||
             ModCompatibility.HasExternalHarmonyPatch(_miWorldObjCompTickInterval) ||
             ModCompatibility.HasExternalHarmonyPatch(_miFormCaravanTickInterval) ||
             ModCompatibility.HasExternalHarmonyPatch(_miTimedDetectTickInterval);
 
-        _extWorldPathGridTick = ModCompatibility.HasExternalHarmonyPatch(_miWorldPathGridTick);
+        _extWorldPathGridTick =
+            ModCompatibility.HasExternalHarmonyPatch(_miWorldPathGridTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miWorldPathRecalc1) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miWorldPathRecalc2);
 
         _extWorldPawnGC =
             ModCompatibility.HasExternalHarmonyPatch(_miWorldPawnGCAccumulate) ||
             ModCompatibility.HasExternalHarmonyPatch(_miWorldPawnGCCriticalReason) ||
             ModCompatibility.HasExternalHarmonyPatch(_miWorldPawnGCPass) ||
             ModCompatibility.HasExternalHarmonyPatch(_miWorldPawnGCAddRels) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miWorldPawnGCAddMems);
+            ModCompatibility.HasExternalHarmonyPatch(_miWorldPawnGCAddMems) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPawnUtilIsLeader) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPawnUtilIsKidnapped) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPawnUtilForSale) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miTrainableBonds) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPlayLogAnyConcerns) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miBattleLogAnyConcerns) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miTaleMgrAnyConcerns) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miQuestReserved);
 
         _extQuestMgrTick =
             ModCompatibility.HasExternalHarmonyPatch(_miQuestMgrTick) ||
@@ -361,14 +433,12 @@ public static class FastMapAndWorldPatches
             ModCompatibility.HasExternalHarmonyPatch(_miMapCompUtilTick) ||
             ModCompatibility.HasExternalHarmonyPatch(_miMapCompBaseTick);
 
-        _extWorldCompTick =
-            ModCompatibility.HasExternalHarmonyPatch(_miWorldCompUtilTick) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miWorldCompBaseTick);
-
         _extPowerNetTick =
             ModCompatibility.HasExternalHarmonyPatch(_miPowerNetTick) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPowerNetGainRate) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miPowerNetStored);
+            ModCompatibility.HasExternalHarmonyPatch(_miPowerNetStored) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPowerNetChangeStored) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miElecDisabled);
     }
 
     public static void Install(Harmony harmony)
@@ -376,9 +446,11 @@ public static class FastMapAndWorldPatches
         // 1. TempTerrainManager.Tick & FreezeManager (Odyssey)
         _drainExpiredTempTerrains = BuildDrainTempTerrainDelegate();
         _miTempTerrainTick = AccessTools.Method(typeof(TempTerrainManager), nameof(TempTerrainManager.Tick));
+        _miTempTerrainDoCell = AccessTools.Method(typeof(TempTerrainManager), "DoCellSteadyEffects", new[] { typeof(IntVec3) });
         _miFreezeDoCell = AccessTools.Method(typeof(FreezeManager), nameof(FreezeManager.DoCellSteadyEffects));
         _miFreezeWater = AccessTools.Method(typeof(FreezeManager), "DoWaterFreezing");
         _miFreezeMelt = AccessTools.Method(typeof(FreezeManager), "DoIceMelting");
+        _miFreezeCanEver = AccessTools.Method(typeof(FreezeManager), nameof(FreezeManager.CanEverFreeze));
         if (_miTempTerrainTick != null && _drainExpiredTempTerrains != null)
         {
             harmony.Patch(_miTempTerrainTick,
@@ -388,6 +460,7 @@ public static class FastMapAndWorldPatches
         // 2. WindManager.WindManagerTick + Map.MapUpdate once-per-frame shader flush
         _miWindTick = AccessTools.Method(typeof(WindManager), nameof(WindManager.WindManagerTick));
         _miWindBaseSpeed = AccessTools.Method(typeof(WindManager), "BaseWindSpeedAt");
+        _miWindGetAllConds = AccessTools.Method(typeof(GameConditionManager), nameof(GameConditionManager.GetAllGameConditionsAffectingMap));
         if (_miWindTick != null)
         {
             harmony.Patch(_miWindTick,
@@ -402,20 +475,37 @@ public static class FastMapAndWorldPatches
 
         // 3. Plant.TickLong
         _miPlantTickLong = AccessTools.Method(typeof(Plant), nameof(Plant.TickLong));
+        _miThingWithCompsTickLong = AccessTools.Method(typeof(ThingWithComps), nameof(ThingWithComps.TickLong));
         _miPlantCheckLeafless = AccessTools.Method(typeof(Plant), "CheckMakeLeafless");
         _miPlantMakeLeafless = AccessTools.Method(typeof(Plant), nameof(Plant.MakeLeafless));
         _miPlantGrowthRate = AccessTools.PropertyGetter(typeof(Plant), nameof(Plant.GrowthRate));
         _miPlantGrowthPerTick = AccessTools.PropertyGetter(typeof(Plant), "GrowthPerTick");
+        _miPlantFactorFert = AccessTools.PropertyGetter(typeof(Plant), nameof(Plant.GrowthRateFactor_Fertility));
+        _miPlantFactorLight = AccessTools.PropertyGetter(typeof(Plant), nameof(Plant.GrowthRateFactor_Light));
+        _miPlantFactorTemp = AccessTools.PropertyGetter(typeof(Plant), nameof(Plant.GrowthRateFactor_Temperature));
+        _miPlantFactorHaze = AccessTools.PropertyGetter(typeof(Plant), nameof(Plant.GrowthRateFactor_NoxiousHaze));
+        _miPlantFactorDrought = AccessTools.PropertyGetter(typeof(Plant), nameof(Plant.GrowthRateFactor_Drought));
+        _miPlantCurrentlyCultivated = AccessTools.Method(typeof(Plant), "CurrentlyCultivated");
+        _miPlantLeaflessThresh = AccessTools.PropertyGetter(typeof(Plant), "LeaflessTemperatureThresh");
         _miPlantDyingDmg = AccessTools.PropertyGetter(typeof(Plant), nameof(Plant.CurrentDyingDamagePerTick));
+        _miPlantDyingLight = AccessTools.PropertyGetter(typeof(Plant), nameof(Plant.DyingBecauseExposedToLight));
+        _miPlantDyingVac = AccessTools.PropertyGetter(typeof(Plant), nameof(Plant.DyingBecauseExposedToVacuum));
+        _miPlantDyingTerrTags = AccessTools.PropertyGetter(typeof(Plant), nameof(Plant.DyingBecauseOfTerrainTags));
+        _miPlantDyingPol = AccessTools.PropertyGetter(typeof(Plant), nameof(Plant.DyingFromPollution));
+        _miPlantDyingNoPol = AccessTools.PropertyGetter(typeof(Plant), nameof(Plant.DyingFromNoPollution));
         _miPlantResting = AccessTools.PropertyGetter(typeof(Plant), "Resting");
         _miPlantHasEnoughLight = AccessTools.PropertyGetter(typeof(Plant), "HasEnoughLightToGrow");
         _miPlantUtilGrowthSeason = AccessTools.Method(typeof(PlantUtility), nameof(PlantUtility.GrowthSeasonNow), new[] { typeof(IntVec3), typeof(Map), typeof(ThingDef) });
         _miPlantUtilFert = AccessTools.Method(typeof(PlantUtility), nameof(PlantUtility.GrowthRateFactorFor_Fertility));
         _miPlantUtilLight = AccessTools.Method(typeof(PlantUtility), nameof(PlantUtility.GrowthRateFactorFor_Light));
         _miPlantUtilTemp = AccessTools.Method(typeof(PlantUtility), nameof(PlantUtility.GrowthRateFactorFor_Temperature));
+        _miThingAmbientTemp = AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.AmbientTemperature));
+        _miTryGetTempForCell = AccessTools.Method(typeof(GenTemperature), nameof(GenTemperature.TryGetTemperatureForCell));
+        _miGetVacuum = AccessTools.Method(typeof(VacuumUtility), nameof(VacuumUtility.GetVacuum));
         _miNoxiousHaze = AccessTools.Method(typeof(NoxiousHazeUtility), nameof(NoxiousHazeUtility.IsExposedToNoxiousHaze), new[] { typeof(Thing), typeof(IntVec3), typeof(Map) });
         _miGlowGridGround = AccessTools.Method(typeof(GlowGrid), nameof(GlowGrid.GroundGlowAt), new[] { typeof(IntVec3), typeof(bool), typeof(bool) });
         _miFertilityAt = AccessTools.Method(typeof(FertilityGrid), nameof(FertilityGrid.FertilityAt), new[] { typeof(IntVec3) });
+        _miFertilityCalcAt = AccessTools.Method(typeof(FertilityGrid), "CalculateFertilityAt", new[] { typeof(IntVec3) });
         if (_miPlantTickLong != null)
         {
             harmony.Patch(_miPlantTickLong,
@@ -442,6 +532,8 @@ public static class FastMapAndWorldPatches
         _miWildPlantDesiredAt = AccessTools.Method(typeof(WildPlantSpawner), nameof(WildPlantSpawner.GetDesiredPlantsCountAt));
         _miWildPlantBaseDesiredAt = AccessTools.Method(typeof(WildPlantSpawner), nameof(WildPlantSpawner.GetBaseDesiredPlantsCountAt));
         _miWildPlantCheckSpawn = AccessTools.Method(typeof(WildPlantSpawner), nameof(WildPlantSpawner.CheckSpawnWildPlantAt));
+        _miWildPlantGoodCaveRoof = AccessTools.Method(typeof(WildPlantSpawner), "GoodRoofForCavePlant");
+        _miWildPlantCanRegrow = AccessTools.Method(typeof(WildPlantSpawner), "CanRegrowAt");
         if (_miWildPlantTickInternal != null)
         {
             harmony.Patch(_miWildPlantTickInternal,
@@ -451,6 +543,8 @@ public static class FastMapAndWorldPatches
         // 6. WildAnimalSpawner.WildAnimalSpawnerTick
         _miWildAnimalTick = AccessTools.Method(typeof(WildAnimalSpawner), nameof(WildAnimalSpawner.WildAnimalSpawnerTick));
         _miWildAnimalDesiredDensity = AccessTools.PropertyGetter(typeof(WildAnimalSpawner), "DesiredAnimalDensity");
+        _miWildAnimalDesiredWeight = AccessTools.PropertyGetter(typeof(WildAnimalSpawner), "DesiredTotalAnimalWeight");
+        _miWildAnimalEcoFull = AccessTools.PropertyGetter(typeof(WildAnimalSpawner), nameof(WildAnimalSpawner.AnimalEcosystemFull));
         _miWildAnimalCurrentWeight = AccessTools.PropertyGetter(typeof(WildAnimalSpawner), "CurrentTotalAnimalWeight");
         _miWildAnimalSpawnAt = AccessTools.Method(typeof(WildAnimalSpawner), nameof(WildAnimalSpawner.SpawnRandomWildAnimalAt));
         if (_miWildAnimalTick != null)
@@ -490,12 +584,6 @@ public static class FastMapAndWorldPatches
             if (miCopyP != null) harmony.Patch(miCopyP, postfix: new HarmonyMethod(typeof(FastMapAndWorldPatches), nameof(InvalidateIdeoTickCacheCopyTo)));
             MethodInfo miRecacheP = AccessTools.Method(typeof(Ideo), nameof(Ideo.RecachePrecepts));
             if (miRecacheP != null) harmony.Patch(miRecacheP, postfix: new HarmonyMethod(typeof(FastMapAndWorldPatches), nameof(InvalidateIdeoTickCache)));
-            MethodInfo miAddObl = AccessTools.Method(typeof(Precept_Ritual), nameof(Precept_Ritual.AddObligation));
-            if (miAddObl != null) harmony.Patch(miAddObl, postfix: new HarmonyMethod(typeof(FastMapAndWorldPatches), nameof(OnRitualObligationAdded)));
-            MethodInfo miAssignSingle = AccessTools.Method(typeof(Precept_RoleSingle), nameof(Precept_RoleSingle.Assign));
-            if (miAssignSingle != null) harmony.Patch(miAssignSingle, postfix: new HarmonyMethod(typeof(FastMapAndWorldPatches), nameof(OnRoleAssigned)));
-            MethodInfo miAssignMulti = AccessTools.Method(typeof(Precept_RoleMulti), nameof(Precept_RoleMulti.Assign));
-            if (miAssignMulti != null) harmony.Patch(miAssignMulti, postfix: new HarmonyMethod(typeof(FastMapAndWorldPatches), nameof(OnRoleAssigned)));
         }
 
         // 8. WorldObjectsHolder.WorldObjectsHolderTick (inert mapless/stockless vanilla Settlement skip)
@@ -503,7 +591,11 @@ public static class FastMapAndWorldPatches
         _miWorldObjectDoTick = AccessTools.Method(typeof(WorldObject), nameof(WorldObject.DoTick));
         _miWorldObjectTick = AccessTools.Method(typeof(WorldObject), "Tick");
         _miWorldObjectTickInterval = AccessTools.Method(typeof(WorldObject), "TickInterval", new[] { typeof(int) });
+        _miMapParentTickInterval = AccessTools.Method(typeof(MapParent), "TickInterval", new[] { typeof(int) });
+        _miMapParentCheckRemove = AccessTools.Method(typeof(MapParent), nameof(MapParent.CheckRemoveMapNow));
         _miSettlementTickInterval = AccessTools.Method(typeof(Settlement), "TickInterval", new[] { typeof(int) });
+        _miSettlementTraderTick = AccessTools.Method(typeof(Settlement_TraderTracker), nameof(Settlement_TraderTracker.TraderTrackerTick));
+        _miSettlementCheckDefeated = AccessTools.Method(typeof(SettlementDefeatUtility), nameof(SettlementDefeatUtility.CheckDefeated));
         _miWorldObjCompTick = AccessTools.Method(typeof(WorldObjectComp), nameof(WorldObjectComp.CompTick));
         _miWorldObjCompTickInterval = AccessTools.Method(typeof(WorldObjectComp), nameof(WorldObjectComp.CompTickInterval), new[] { typeof(int) });
         _miFormCaravanTickInterval = AccessTools.Method(typeof(FormCaravanComp), nameof(FormCaravanComp.CompTickInterval), new[] { typeof(int) });
@@ -514,12 +606,23 @@ public static class FastMapAndWorldPatches
                 prefix: new HarmonyMethod(typeof(FastMapAndWorldPatches), nameof(WorldObjectsHolderTickPrefix)) { priority = Priority.Last });
         }
 
-        // 9. WorldPathGrid.WorldPathGridTick (O(1) day guard)
+        // 9. WorldPathGrid.WorldPathGridTick (O(1) day guard with layer/preview invalidation)
         _miWorldPathGridTick = AccessTools.Method(typeof(WorldPathGrid), nameof(WorldPathGrid.WorldPathGridTick));
+        _miWorldPathRecalc1 = AccessTools.Method(typeof(WorldPathGrid), nameof(WorldPathGrid.RecalculateLayerPerceivedPathCosts), new[] { typeof(PlanetLayer) });
+        _miWorldPathRecalc2 = AccessTools.Method(typeof(WorldPathGrid), nameof(WorldPathGrid.RecalculateLayerPerceivedPathCosts), new[] { typeof(PlanetLayer), typeof(int?) });
         if (_miWorldPathGridTick != null)
         {
             harmony.Patch(_miWorldPathGridTick,
                 prefix: new HarmonyMethod(typeof(FastMapAndWorldPatches), nameof(WorldPathGridTickPrefix)) { priority = Priority.Last });
+            MethodInfo miLayerAdded = AccessTools.Method(typeof(WorldPathGrid), "OnPlanetLayerAdded");
+            if (miLayerAdded != null)
+            {
+                harmony.Patch(miLayerAdded, postfix: new HarmonyMethod(typeof(FastMapAndWorldPatches), nameof(InvalidateWorldPathGridGuard)));
+            }
+            if (_miWorldPathRecalc2 != null)
+            {
+                harmony.Patch(_miWorldPathRecalc2, postfix: new HarmonyMethod(typeof(FastMapAndWorldPatches), nameof(InvalidateWorldPathGridGuard)));
+            }
         }
 
         // 10. WorldPawnGC.AccumulatePawnGCData (O(P + M) critical pawn pre-index)
@@ -528,6 +631,14 @@ public static class FastMapAndWorldPatches
         _miWorldPawnGCPass = AccessTools.Method(typeof(WorldPawnGC), nameof(WorldPawnGC.PawnGCPass));
         _miWorldPawnGCAddRels = AccessTools.Method(typeof(WorldPawnGC), nameof(WorldPawnGC.AddAllRelationships));
         _miWorldPawnGCAddMems = AccessTools.Method(typeof(WorldPawnGC), nameof(WorldPawnGC.AddAllMemories));
+        _miPawnUtilIsLeader = AccessTools.Method(typeof(PawnUtility), nameof(PawnUtility.IsFactionLeader));
+        _miPawnUtilIsKidnapped = AccessTools.Method(typeof(PawnUtility), nameof(PawnUtility.IsKidnappedPawn));
+        _miPawnUtilForSale = AccessTools.Method(typeof(PawnUtility), nameof(PawnUtility.ForSaleBySettlement));
+        _miTrainableBonds = AccessTools.Method(typeof(TrainableUtility), nameof(TrainableUtility.GetAllColonistBondsFor));
+        _miPlayLogAnyConcerns = AccessTools.Method(typeof(PlayLog), nameof(PlayLog.AnyEntryConcerns));
+        _miBattleLogAnyConcerns = AccessTools.Method(typeof(BattleLog), nameof(BattleLog.AnyEntryConcerns));
+        _miTaleMgrAnyConcerns = AccessTools.Method(typeof(TaleManager), nameof(TaleManager.AnyActiveTaleConcerns));
+        _miQuestReserved = AccessTools.Method(typeof(QuestUtility), nameof(QuestUtility.IsReservedByQuestOrQuestBeingGenerated));
         if (_miWorldPawnGCAccumulate != null)
         {
             harmony.Patch(_miWorldPawnGCAccumulate,
@@ -543,7 +654,7 @@ public static class FastMapAndWorldPatches
                 prefix: new HarmonyMethod(typeof(FastMapAndWorldPatches), nameof(QuestManagerTickPrefix)) { priority = Priority.Last });
         }
 
-        // 12. MapComponentUtility.MapComponentTick & WorldComponentUtility.WorldComponentTick
+        // 12. MapComponentUtility.MapComponentTick (List._version tracked; WorldComponentTick intentionally left vanilla as it gave ~0ms speedup)
         _miMapCompUtilTick = AccessTools.Method(typeof(MapComponentUtility), nameof(MapComponentUtility.MapComponentTick));
         _miMapCompBaseTick = AccessTools.Method(typeof(MapComponent), nameof(MapComponent.MapComponentTick));
         if (_miMapCompUtilTick != null)
@@ -552,18 +663,12 @@ public static class FastMapAndWorldPatches
                 prefix: new HarmonyMethod(typeof(FastMapAndWorldPatches), nameof(MapComponentTickPrefix)) { priority = Priority.Last });
         }
 
-        _miWorldCompUtilTick = AccessTools.Method(typeof(WorldComponentUtility), nameof(WorldComponentUtility.WorldComponentTick));
-        _miWorldCompBaseTick = AccessTools.Method(typeof(WorldComponent), nameof(WorldComponent.WorldComponentTick));
-        if (_miWorldCompUtilTick != null)
-        {
-            harmony.Patch(_miWorldCompUtilTick,
-                prefix: new HarmonyMethod(typeof(FastMapAndWorldPatches), nameof(WorldComponentTickPrefix)) { priority = Priority.Last });
-        }
-
         // 13. PowerNet.PowerNetTick
         _miPowerNetTick = AccessTools.Method(typeof(PowerNet), nameof(PowerNet.PowerNetTick));
         _miPowerNetGainRate = AccessTools.Method(typeof(PowerNet), nameof(PowerNet.CurrentEnergyGainRate));
         _miPowerNetStored = AccessTools.Method(typeof(PowerNet), nameof(PowerNet.CurrentStoredEnergy));
+        _miPowerNetChangeStored = AccessTools.Method(typeof(PowerNet), "ChangeStoredEnergy");
+        _miElecDisabled = AccessTools.Method(typeof(GameConditionManager), nameof(GameConditionManager.ElectricityDisabled));
         if (_miPowerNetTick != null)
         {
             harmony.Patch(_miPowerNetTick,
@@ -746,7 +851,7 @@ public static class FastMapAndWorldPatches
         bool anyThinIce = mapData == null || mapData.HasAnyThinIce;
 
         // Exact temperature short-circuit: when there is NO ThinIce AND OutdoorTemp > -7C, only an indoor cold room (<= -7C)
-        // that actually contains freezeable water can freeze. Cache per-Room freezeable-water presence by TerrainChangeEpoch!
+        // that actually contains freezeable terrain can freeze. Cache per-Room freezeable presence, cleared on ANY TerrainChangeEpoch or ObstacleEpoch change!
         if (!anyThinIce && anyFreeze && map.mapTemperature.OutdoorTemp > -7f)
         {
             if (map.regionAndRoomUpdater.AnythingToRebuild)
@@ -756,6 +861,13 @@ public static class FastMapAndWorldPatches
             bool anyColdRoomWithFreezeable = false;
             IReadOnlyList<Room> allRooms = map.regionGrid.AllRooms;
             int terrEpoch = mapData?.TerrainChangeEpoch ?? 0;
+            int obstEpoch = mapData?.ObstacleEpoch ?? 0;
+            if (mapData != null && (mapData.RoomFreezeableCacheTerrEpoch != terrEpoch || mapData.RoomFreezeableCacheObstEpoch != obstEpoch))
+            {
+                mapData.RoomFreezeableCache.Clear();
+                mapData.RoomFreezeableCacheTerrEpoch = terrEpoch;
+                mapData.RoomFreezeableCacheObstEpoch = obstEpoch;
+            }
             TerrainGrid tgCheck = map.terrainGrid;
             for (int r = 0; r < allRooms.Count; r++)
             {
@@ -764,21 +876,19 @@ public static class FastMapAndWorldPatches
                 {
                     if (mapData != null && tgCheck != null)
                     {
-                        if (!mapData.RoomFreezeableCache.TryGetValue(rm.ID, out var entry) || entry.epoch != terrEpoch)
+                        int cellCount = rm.CellCount;
+                        if (!mapData.RoomFreezeableCache.TryGetValue(rm.ID, out var entry) || entry.cellCount != cellCount)
                         {
                             bool hasFr = false;
-                            if (tgCheck.AnyWaterCells)
+                            foreach (IntVec3 rc in rm.Cells)
                             {
-                                foreach (IntVec3 rc in rm.Cells)
+                                if (tgCheck.TerrainAt(rc).canFreeze)
                                 {
-                                    if (tgCheck.TerrainAt(rc).canFreeze)
-                                    {
-                                        hasFr = true;
-                                        break;
-                                    }
+                                    hasFr = true;
+                                    break;
                                 }
                             }
-                            entry = (terrEpoch, hasFr);
+                            entry = (cellCount, hasFr);
                             mapData.RoomFreezeableCache[rm.ID] = entry;
                         }
                         if (entry.hasFreezeable)
@@ -1047,22 +1157,8 @@ public static class FastMapAndWorldPatches
     // =========================================================================
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void PreparePlantTickForMap(MapSpatialCache.MapData data, Map map, int ticksGame)
+    private static void RefreshMinOutdoorRoomTemp(MapSpatialCache.MapData data, Map map)
     {
-        data.PlantTickPreparedTick = ticksGame;
-
-        PlanetTile mapTile = map.Tile;
-        if (!data.HasCachedLocalTicksOffset || data.CachedLocalTicksTile != mapTile)
-        {
-            float lon = mapTile.Valid && Find.WorldGrid != null ? Find.WorldGrid.LongLatOf(mapTile).x : 0f;
-            data.CachedLocalTicksOffset = GenDate.LocalTicksOffsetFromLongitude(lon);
-            data.CachedLocalTicksTile = mapTile;
-            data.HasCachedLocalTicksOffset = true;
-        }
-        int dayTick = (int)GenMath.PositiveMod(GenTicks.TicksAbs + data.CachedLocalTicksOffset, 60000L);
-        float dayPct = dayTick / 60000f;
-        data.PlantTickResting = dayPct < 0.25f || dayPct > 0.8f;
-        data.PlantTickSkyGlow = map.skyManager.CurSkyGlow;
         float outTemp = map.mapTemperature.OutdoorTemp;
         data.PlantTickOutdoorTemp = outTemp;
         float minOutRoomTemp = outTemp;
@@ -1080,6 +1176,26 @@ public static class FastMapAndWorldPatches
             }
         }
         data.PlantTickMinOutdoorRoomTemp = minOutRoomTemp;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PreparePlantTickForMap(MapSpatialCache.MapData data, Map map, int ticksGame)
+    {
+        data.PlantTickPreparedTick = ticksGame;
+
+        PlanetTile mapTile = map.Tile;
+        if (!data.HasCachedLocalTicksOffset || data.CachedLocalTicksTile != mapTile)
+        {
+            float lon = mapTile.Valid && Find.WorldGrid != null ? Find.WorldGrid.LongLatOf(mapTile).x : 0f;
+            data.CachedLocalTicksOffset = GenDate.LocalTicksOffsetFromLongitude(lon);
+            data.CachedLocalTicksTile = mapTile;
+            data.HasCachedLocalTicksOffset = true;
+        }
+        int dayTick = (int)GenMath.PositiveMod(GenTicks.TicksAbs + data.CachedLocalTicksOffset, 60000L);
+        float dayPct = dayTick / 60000f;
+        data.PlantTickResting = dayPct < 0.25f || dayPct > 0.8f;
+        data.PlantTickSkyGlow = map.skyManager.CurSkyGlow;
+        RefreshMinOutdoorRoomTemp(data, map);
         data.PlantTickHasPollution = ModsConfig.BiotechActive && map.pollutionGrid != null && map.pollutionGrid.TotalPollution > 0;
         data.PlantTickHasVacuum = ModsConfig.OdysseyActive && map.Biome?.inVacuum == true;
 
@@ -1105,7 +1221,7 @@ public static class FastMapAndWorldPatches
         if (!pp.Sowable) return false;
         if (map.zoneManager.ZoneAt(c) is Zone_Growing) return true;
         Building ed = map.edificeGrid[cIdx];
-        return ed != null && ed.def.building.SupportsPlants;
+        return ed != null && ed.def.building != null && ed.def.building.SupportsPlants;
     }
 
     public static bool PlantTickLongPrefix(Plant __instance)
@@ -1119,15 +1235,21 @@ public static class FastMapAndWorldPatches
         MapSpatialCache.MapData data = MapSpatialCache.GetOrCreate(map);
         if (data == null) return true;
 
+        bool rebuiltRooms = false;
+        if (map.regionAndRoomUpdater.AnythingToRebuild)
+        {
+            map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+            rebuiltRooms = true;
+        }
+
         int ticksGame = Find.TickManager.TicksGame;
         if (data.PlantTickPreparedTick != ticksGame)
         {
             PreparePlantTickForMap(data, map, ticksGame);
         }
-
-        if (map.regionAndRoomUpdater.AnythingToRebuild)
+        else if (rebuiltRooms)
         {
-            map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+            RefreshMinOutdoorRoomTemp(data, map);
         }
 
         ThingDef def = __instance.def;
@@ -1206,16 +1328,19 @@ public static class FastMapAndWorldPatches
             }
 
             bool hasRoomOrAdj;
+            bool gotTemp;
             float cellTemp;
             if (room != null)
             {
                 hasRoomOrAdj = true;
+                gotTemp = true;
                 cellTemp = room.Temperature;
             }
             else
             {
                 hasRoomOrAdj = c.GetRoomOrAdjacent(map, RegionType.Set_All) != null;
-                cellTemp = GenTemperature.TryGetTemperatureForCell(c, map, out float tRes) ? tRes : 21f;
+                gotTemp = GenTemperature.TryGetTemperatureForCell(c, map, out float tRes);
+                cellTemp = gotTemp ? tRes : 21f;
             }
 
             if (hasRoomOrAdj && cellTemp > pp.minGrowthTemperature && cellTemp < pp.maxGrowthTemperature)
@@ -1249,7 +1374,7 @@ public static class FastMapAndWorldPatches
                             fertFactor = fert * pp.fertilitySensitivity + (1f - pp.fertilitySensitivity);
                         }
 
-                        float tempFactor = PlantUtility.GrowthRateFactorFor_Temperature(def, cellTemp);
+                        float tempFactor = gotTemp ? PlantUtility.GrowthRateFactorFor_Temperature(def, cellTemp) : 1f;
 
                         float hazeFactor = 1f;
                         if (data.PlantTickHasNoxiousHaze)
@@ -1267,7 +1392,7 @@ public static class FastMapAndWorldPatches
                             if (pp.Sowable)
                             {
                                 Building ed = map.edificeGrid[cIdx];
-                                if (ed != null && ed.def.building.SupportsPlants)
+                                if (ed != null && ed.def.building != null && ed.def.building.SupportsPlants)
                                 {
                                     supportedByEdifice = true;
                                 }
@@ -1417,26 +1542,52 @@ public static class FastMapAndWorldPatches
         const float dt = 1f / 60f;
         foreach (FleckSystem sys in systems.Values)
         {
-            if (sys is FleckSystemBase<FleckThrown> thrownSys)
+            if (sys == null) continue;
+            Type st = sys.GetType();
+            if (st == typeof(FleckSystemThrown))
             {
-                List<FleckThrown> list = GetFleckThrownGametime(thrownSys);
-                int count = list.Count;
-                if (count == 0) continue;
+                List<FleckThrown> list = GetFleckThrownGametime((FleckSystemBase<FleckThrown>)sys);
+                int curCount = list.Count;
+                if (curCount == 0) continue;
                 Span<FleckThrown> span = CollectionsMarshal.AsSpan(list);
-                int writeEnd = count;
-                for (int i = count - 1; i >= 0; i--)
+                int writeEnd = curCount;
+                for (int i = curCount - 1; i >= 0; i--)
                 {
-                    if (span[i].TimeInterval(dt, map))
+                    bool remove = span[i].TimeInterval(dt, map);
+                    if (list.Count != curCount)
+                    {
+                        int appended = list.Count - curCount;
+                        if (writeEnd < curCount && appended > 0)
+                        {
+                            span = CollectionsMarshal.AsSpan(list);
+                            for (int a = 0; a < appended; a++)
+                            {
+                                span[writeEnd + a] = span[curCount + a];
+                            }
+                            list.RemoveRange(writeEnd + appended, curCount - writeEnd);
+                        }
+                        writeEnd += appended;
+                        curCount = list.Count;
+                        if (remove && i < list.Count)
+                        {
+                            list.RemoveAt(i);
+                            writeEnd--;
+                            curCount--;
+                        }
+                        span = CollectionsMarshal.AsSpan(list);
+                        continue;
+                    }
+                    if (remove)
                     {
                         writeEnd--;
                         if (i != writeEnd) span[i] = span[writeEnd];
                     }
                 }
-                if (writeEnd < count) list.RemoveRange(writeEnd, count - writeEnd);
+                if (writeEnd < curCount) list.RemoveRange(writeEnd, curCount - writeEnd);
             }
-            else if (sys is FleckSystemBase<FleckStatic> staticSys)
+            else if (st == typeof(FleckSystemStatic))
             {
-                List<FleckStatic> list = GetFleckStaticGametime(staticSys);
+                List<FleckStatic> list = GetFleckStaticGametime((FleckSystemBase<FleckStatic>)sys);
                 int count = list.Count;
                 if (count == 0) continue;
                 Span<FleckStatic> span = CollectionsMarshal.AsSpan(list);
@@ -1451,9 +1602,9 @@ public static class FastMapAndWorldPatches
                 }
                 if (writeEnd < count) list.RemoveRange(writeEnd, count - writeEnd);
             }
-            else if (sys is FleckSystemBase<FleckSplash> splashSys)
+            else if (st == typeof(FleckSystemSplash))
             {
-                List<FleckSplash> list = GetFleckSplashGametime(splashSys);
+                List<FleckSplash> list = GetFleckSplashGametime((FleckSystemBase<FleckSplash>)sys);
                 int count = list.Count;
                 if (count == 0) continue;
                 Span<FleckSplash> span = CollectionsMarshal.AsSpan(list);
@@ -1649,36 +1800,6 @@ public static class FastMapAndWorldPatches
         InvalidateIdeoTickCache(ideo);
     }
 
-    public static void OnRitualObligationAdded(Precept_Ritual __instance)
-    {
-        Ideo ideo = __instance?.ideo;
-        if (ideo == null) return;
-        int id = ideo.id;
-        if ((uint)id < (uint)_ideoPlans.Length)
-        {
-            IdeoTickPlan plan = _ideoPlans[id];
-            if (plan != null && plan.Owner == ideo)
-            {
-                plan.HasAnyActiveObligation = true;
-            }
-        }
-    }
-
-    public static void OnRoleAssigned(Precept_Role __instance)
-    {
-        Ideo ideo = __instance?.ideo;
-        if (ideo == null) return;
-        int id = ideo.id;
-        if ((uint)id < (uint)_ideoPlans.Length)
-        {
-            IdeoTickPlan plan = _ideoPlans[id];
-            if (plan != null && plan.Owner == ideo)
-            {
-                plan.HasAnyAssignedRole = true;
-            }
-        }
-    }
-
     private static bool PreceptTypeOverridesTick(Type t)
     {
         return PreceptOverridesTickCache.GetOrAdd(t, static type =>
@@ -1702,10 +1823,8 @@ public static class FastMapAndWorldPatches
         List<Precept_RoleSingle> singles = null;
         List<Precept_RoleMulti> multis = null;
         List<Precept_Ritual> dateOnlyRituals = null;
+        List<int> dateOnlyTrigCounts = null;
         List<Precept> alwaysTick = null;
-
-        bool anyAssignedRole = false;
-        bool anyActiveObligation = false;
 
         for (int i = 0; i < precepts.Count; i++)
         {
@@ -1716,20 +1835,15 @@ public static class FastMapAndWorldPatches
 
             if (pt == typeof(Precept_RoleSingle))
             {
-                Precept_RoleSingle rs = (Precept_RoleSingle)p;
-                if (rs.ChosenPawnValue != null) anyAssignedRole = true;
-                (singles ??= new List<Precept_RoleSingle>(4)).Add(rs);
+                (singles ??= new List<Precept_RoleSingle>(4)).Add((Precept_RoleSingle)p);
             }
             else if (pt == typeof(Precept_RoleMulti))
             {
-                Precept_RoleMulti rm = (Precept_RoleMulti)p;
-                if (rm.chosenPawns.Count > 0) anyAssignedRole = true;
-                (multis ??= new List<Precept_RoleMulti>(4)).Add(rm);
+                (multis ??= new List<Precept_RoleMulti>(4)).Add((Precept_RoleMulti)p);
             }
             else if (pt == typeof(Precept_Ritual))
             {
                 Precept_Ritual pr = (Precept_Ritual)p;
-                if (pr.activeObligations != null && pr.activeObligations.Count > 0) anyActiveObligation = true;
                 bool hasCustomTickingTrig = false;
                 List<RitualObligationTrigger> trigs = pr.obligationTriggers;
                 if (trigs != null)
@@ -1753,6 +1867,7 @@ public static class FastMapAndWorldPatches
                 else
                 {
                     (dateOnlyRituals ??= new List<Precept_Ritual>(16)).Add(pr);
+                    (dateOnlyTrigCounts ??= new List<int>(16)).Add(trigs?.Count ?? 0);
                 }
             }
             else
@@ -1768,10 +1883,8 @@ public static class FastMapAndWorldPatches
             SingleRoles = singles != null ? singles.ToArray() : Array.Empty<Precept_RoleSingle>(),
             MultiRoles = multis != null ? multis.ToArray() : Array.Empty<Precept_RoleMulti>(),
             DateOnlyRituals = dateOnlyRituals != null ? dateOnlyRituals.ToArray() : Array.Empty<Precept_Ritual>(),
-            AlwaysTickPrecepts = alwaysTick != null ? alwaysTick.ToArray() : Array.Empty<Precept>(),
-            HasAnyAssignedRole = anyAssignedRole,
-            HasAnyActiveObligation = anyActiveObligation,
-            LastVerifiedBelieverCount = int.MinValue
+            DateOnlyRitualTriggerCounts = dateOnlyTrigCounts != null ? dateOnlyTrigCounts.ToArray() : Array.Empty<int>(),
+            AlwaysTickPrecepts = alwaysTick != null ? alwaysTick.ToArray() : Array.Empty<Precept>()
         };
     }
 
@@ -1797,14 +1910,11 @@ public static class FastMapAndWorldPatches
             }
 
             bool allowRoleFast = !_extPreceptRoleFast;
-            int believersRaw = FieldAccess.IdeoColonistBelieverCountCached(__instance);
-
-            if (!allowRoleFast || plan.HasAnyAssignedRole || believersRaw == -1 || plan.LastVerifiedBelieverCount != believersRaw)
+            Precept_RoleSingle[] singles = plan.SingleRoles;
+            Precept_RoleMulti[] multis = plan.MultiRoles;
+            if (singles.Length > 0)
             {
                 int believers = allowRoleFast ? __instance.ColonistBelieverCountCached : 0;
-                bool stillHasAssigned = false;
-
-                Precept_RoleSingle[] singles = plan.SingleRoles;
                 for (int i = 0; i < singles.Length; i++)
                 {
                     Precept_RoleSingle rs = singles[i];
@@ -1817,51 +1927,38 @@ public static class FastMapAndWorldPatches
                         if (!wouldDeactivate && !wouldActivate) continue;
                     }
                     rs.Tick();
-                    if (rs.ChosenPawnValue != null) stillHasAssigned = true;
                 }
-
-                Precept_RoleMulti[] multis = plan.MultiRoles;
-                for (int i = 0; i < multis.Length; i++)
-                {
-                    Precept_RoleMulti rm = multis[i];
-                    if (allowRoleFast && rm.chosenPawns.Count == 0) continue;
-                    rm.Tick();
-                    if (rm.chosenPawns.Count > 0) stillHasAssigned = true;
-                }
-
-                if (allowRoleFast)
-                {
-                    plan.HasAnyAssignedRole = stillHasAssigned;
-                    plan.LastVerifiedBelieverCount = FieldAccess.IdeoColonistBelieverCountCached(__instance);
-                }
+            }
+            for (int i = 0; i < multis.Length; i++)
+            {
+                Precept_RoleMulti rm = multis[i];
+                if (allowRoleFast && rm.chosenPawns.Count == 0) continue;
+                rm.Tick();
             }
 
             Precept_Ritual[] rituals = plan.DateOnlyRituals;
             if (rituals.Length > 0)
             {
                 bool allowRitualFast = !_extPreceptRitualFast;
-                bool isDayStartTick = !allowRitualFast || (GenTicks.TicksAbs % 60000 == 0);
-                if (!allowRitualFast || isDayStartTick || plan.HasAnyActiveObligation)
+                int ticksAbs = GenTicks.TicksAbs;
+                bool isDayStartTick = !allowRitualFast || (ticksAbs % 60000 == 0);
+                bool verifyTriggers = (ticksAbs & 255) == 0;
+                int[] trigCounts = verifyTriggers ? plan.DateOnlyRitualTriggerCounts : null;
+                for (int i = 0; i < rituals.Length; i++)
                 {
-                    bool stillHasObl = false;
-                    for (int i = 0; i < rituals.Length; i++)
+                    Precept_Ritual pr = rituals[i];
+                    if (verifyTriggers && (pr.obligationTriggers?.Count ?? 0) != trigCounts[i])
                     {
-                        Precept_Ritual pr = rituals[i];
-                        bool hasObl = pr.activeObligations != null && pr.activeObligations.Count > 0;
-                        if (allowRitualFast && !isDayStartTick && !hasObl)
-                        {
-                            continue;
-                        }
+                        _ideoPlans[id] = null;
                         pr.Tick();
-                        if (pr.activeObligations != null && pr.activeObligations.Count > 0)
-                        {
-                            stillHasObl = true;
-                        }
+                        continue;
                     }
-                    if (allowRitualFast)
+                    if (allowRitualFast && !isDayStartTick)
                     {
-                        plan.HasAnyActiveObligation = stillHasObl;
+                        List<RitualObligation> obls = pr.activeObligations;
+                        if (obls == null || obls.Count == 0) continue;
                     }
+                    pr.Tick();
                 }
             }
 
@@ -1895,6 +1992,18 @@ public static class FastMapAndWorldPatches
                 mInterval.DeclaringType != typeof(WorldObject) &&
                 mInterval.DeclaringType != typeof(MapParent) &&
                 mInterval.DeclaringType != typeof(Settlement))
+            {
+                return false;
+            }
+            MethodInfo mGetChild = t.GetMethod(nameof(IThingHolder.GetChildHolders), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(List<IThingHolder>) }, null);
+            if (mGetChild != null &&
+                mGetChild.DeclaringType != typeof(MapParent) &&
+                mGetChild.DeclaringType != typeof(Settlement))
+            {
+                return false;
+            }
+            MethodInfo mGetDirect = t.GetMethod(nameof(IThingHolder.GetDirectlyHeldThings), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+            if (mGetDirect != null && mGetDirect.DeclaringType != typeof(MapParent))
             {
                 return false;
             }
@@ -1946,12 +2055,14 @@ public static class FastMapAndWorldPatches
             int compCount = defComps?.Count ?? 0;
             bool allInert = compCount <= 255;
             sbyte fcIdx = -1;
+            Type[] expectedTypes = compCount > 0 ? new Type[compCount] : Array.Empty<Type>();
             for (int i = 0; i < compCount && allInert; i++)
             {
                 Type cc = defComps[i]?.compClass;
                 if (cc == null) { allInert = false; break; }
                 byte ck = GetInertWorldCompKind(cc);
                 if (ck == 0) { allInert = false; break; }
+                expectedTypes[i] = cc;
                 if (ck == 2)
                 {
                     if (fcIdx >= 0 || i > 127) { allInert = false; break; }
@@ -1963,6 +2074,7 @@ public static class FastMapAndWorldPatches
                 info.Kind = fcIdx >= 0 ? (byte)3 : (byte)2;
                 info.ExpectedCompCount = (byte)compCount;
                 info.FormCaravanCompIdx = fcIdx;
+                info.ExpectedCompTypes = expectedTypes;
             }
         }
         arr[idx] = info;
@@ -1975,14 +2087,31 @@ public static class FastMapAndWorldPatches
         if (wo == null || wo.def == null) return false;
         WoDefInertInfo info = GetWoDefInertInfo(wo.def);
         if (info.Kind <= 1) return false;
+        if (wo.GetType() != wo.def.worldObjectClass) return false;
 
         MapParent mp = wo as MapParent;
         if (mp == null || mp.HasMap) return false;
-        if (mp is Settlement s && s.trader != null && FieldAccess.SettlementTraderStock(s.trader) != null) return false;
+        if (mp is Settlement s && s.trader != null)
+        {
+            if (s.trader.GetType() != typeof(Settlement_TraderTracker) || FieldAccess.SettlementTraderStock(s.trader) != null)
+            {
+                return false;
+            }
+        }
 
         List<WorldObjectComp> comps = FieldAccess.WorldObjectComps(mp);
         int count = comps?.Count ?? 0;
         if (count != info.ExpectedCompCount) return false;
+        // InitializeComps() only calls comps.Add() count times -> _version == count iff never mutated since creation!
+        if (count > 0 && GetWorldObjCompListVersion(comps) != count)
+        {
+            Type[] expectedTypes = info.ExpectedCompTypes;
+            for (int i = 0; i < count; i++)
+            {
+                WorldObjectComp c = comps[i];
+                if (c == null || c.GetType() != expectedTypes[i]) return false;
+            }
+        }
 
         if (info.Kind == 3)
         {
@@ -2013,23 +2142,29 @@ public static class FastMapAndWorldPatches
     }
 
     // =========================================================================
-    // 9. WorldPathGrid.WorldPathGridTick (O(1) day-change guard)
+    // 9. WorldPathGrid.WorldPathGridTick (O(1) day-change guard with layer/preview invalidation)
     // =========================================================================
 
-    public static bool WorldPathGridTickPrefix()
+    public static void InvalidateWorldPathGridGuard()
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _extWorldPathGridTick) return true;
+        _lastPathGridDayIndex = int.MinValue;
+    }
+
+    public static bool WorldPathGridTickPrefix(WorldPathGrid __instance)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || _extWorldPathGridTick || __instance == null) return true;
         WorldGrid wg = Find.WorldGrid;
         if (wg == null) return true;
 
         Game game = Current.Game;
         int dayIndex = GenTicks.TicksAbs / 60000;
         int layerCount = wg.PlanetLayers.Count;
-        if (game == _lastPathGridGame && dayIndex == _lastPathGridDayIndex && layerCount == _lastPathGridLayerCount)
+        if (game == _lastPathGridGame && __instance == _lastPathGridInstance && dayIndex == _lastPathGridDayIndex && layerCount == _lastPathGridLayerCount)
         {
             return false;
         }
         _lastPathGridGame = game;
+        _lastPathGridInstance = __instance;
         _lastPathGridDayIndex = dayIndex;
         _lastPathGridLayerCount = layerCount;
         return true;
@@ -2104,16 +2239,23 @@ public static class FastMapAndWorldPatches
                     {
                         LogEntry entry = playEntries[i];
                         if (entry == null) continue;
-                        IEnumerable<Thing> concerns = entry.GetConcerns();
-                        if (concerns != null)
+                        Type et = entry.GetType();
+                        if (et == typeof(PlayLogEntry_Interaction) ||
+                            et == typeof(PlayLogEntry_InteractionSinglePawn) ||
+                            et == typeof(PlayLogEntry_InteractionWithMany))
                         {
-                            foreach (Thing th in concerns)
+                            IEnumerable<Thing> concerns = entry.GetConcerns();
+                            if (concerns != null)
                             {
-                                if (th is Pawn p) GcPlayLogPawns.Add(p);
+                                foreach (Thing th in concerns)
+                                {
+                                    if (th is Pawn p) GcPlayLogPawns.Add(p);
+                                }
                             }
                         }
                         else
                         {
+                            // Modded LogEntry subclass: fall back to virtual entry.Concerns(pawn) for 100% parity!
                             GcUnknownPlayLogEntries.Add(entry);
                         }
                     }
@@ -2150,7 +2292,7 @@ public static class FastMapAndWorldPatches
                             Pawn tp = FieldAccess.TaleSinglePawnData((Tale_SinglePawn)tale)?.pawn;
                             if (tp != null) GcActiveTalePawns.Add(tp);
                         }
-                        else if (tt == typeof(Tale_DoublePawn) || tt == typeof(Tale_DoublePawnAndDef))
+                        else if (tt == typeof(Tale_DoublePawn) || tt == typeof(Tale_DoublePawnAndDef) || tt == typeof(Tale_DoublePawnKilledBy))
                         {
                             Tale_DoublePawn dp = (Tale_DoublePawn)tale;
                             Pawn tp1 = FieldAccess.TaleDoubleFirstPawnData(dp)?.pawn;
@@ -2295,7 +2437,8 @@ public static class FastMapAndWorldPatches
         for (int i = 0; i < historical.Count; i++)
         {
             Quest hq = historical[i];
-            if (FieldAccess.QuestCleanedUp(hq) && FieldAccess.QuestParts(hq).Count == 0)
+            if (hq == null) continue;
+            if (hq.Historical && FieldAccess.QuestCleanedUp(hq) && FieldAccess.QuestParts(hq).Count == 0)
             {
                 // Fully cleaned-up historical quest with 0 parts remaining: QuestTick() is a pure no-op!
                 continue;
@@ -2308,6 +2451,11 @@ public static class FastMapAndWorldPatches
         for (int j = 0; j < active.Count; j++)
         {
             Quest aq = active[j];
+            if (aq == null)
+            {
+                anyBecameHistorical = true;
+                continue;
+            }
             aq.QuestTick();
             if (aq.Historical)
             {
@@ -2339,7 +2487,7 @@ public static class FastMapAndWorldPatches
     }
 
     // =========================================================================
-    // 12. MapComponentUtility.MapComponentTick & WorldComponentUtility.WorldComponentTick
+    // 12. MapComponentUtility.MapComponentTick (List._version tracked active cache)
     // =========================================================================
 
     private static bool MapCompTypeOverridesTick(Type t)
@@ -2348,15 +2496,6 @@ public static class FastMapAndWorldPatches
         {
             MethodInfo m = type.GetMethod(nameof(MapComponent.MapComponentTick), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
             return m != null && m.DeclaringType != typeof(MapComponent);
-        });
-    }
-
-    private static bool WorldCompTypeOverridesTick(Type t)
-    {
-        return WorldCompOverridesTickCache.GetOrAdd(t, static type =>
-        {
-            MethodInfo m = type.GetMethod(nameof(WorldComponent.WorldComponentTick), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
-            return m != null && m.DeclaringType != typeof(WorldComponent);
         });
     }
 
@@ -2374,8 +2513,9 @@ public static class FastMapAndWorldPatches
             Array.Resize(ref _mapCompCaches, Math.Max(idx + 16, _mapCompCaches.Length * 2));
         }
 
+        int ver = GetMapCompListVersion(comps);
         MapCompTickCache cache = _mapCompCaches[idx];
-        if (cache == null || cache.Map != map || cache.SourceList != comps || cache.SourceCount != comps.Count)
+        if (cache == null || cache.Map != map || cache.SourceList != comps || cache.SourceVersion != ver || cache.SourceCount != comps.Count)
         {
             int count = 0;
             for (int i = 0; i < comps.Count; i++)
@@ -2390,7 +2530,7 @@ public static class FastMapAndWorldPatches
                 MapComponent mc = comps[i];
                 if (mc != null && MapCompTypeOverridesTick(mc.GetType())) active[w++] = mc;
             }
-            cache = new MapCompTickCache { Map = map, SourceList = comps, SourceCount = comps.Count, Active = active };
+            cache = new MapCompTickCache { Map = map, SourceList = comps, SourceVersion = ver, SourceCount = comps.Count, Active = active };
             _mapCompCaches[idx] = cache;
         }
 
@@ -2405,48 +2545,11 @@ public static class FastMapAndWorldPatches
             {
                 Log.Error(ex.ToString());
             }
-        }
-        return false;
-    }
-
-    public static bool WorldComponentTickPrefix(World world)
-    {
-        if (!RimTurboMod.Settings.enableOptimizations || _extWorldCompTick || world == null) return true;
-
-        List<WorldComponent> comps = world.components;
-        if (comps == null) return false;
-
-        if (_cachedWorldForComps != world || _cachedWorldCompList != comps || _cachedWorldCompCount != comps.Count)
-        {
-            int count = 0;
-            for (int i = 0; i < comps.Count; i++)
+            if (GetMapCompListVersion(comps) != ver)
             {
-                WorldComponent wc = comps[i];
-                if (wc != null && WorldCompTypeOverridesTick(wc.GetType())) count++;
-            }
-            WorldComponent[] active = count == 0 ? Array.Empty<WorldComponent>() : new WorldComponent[count];
-            int w = 0;
-            for (int i = 0; i < comps.Count; i++)
-            {
-                WorldComponent wc = comps[i];
-                if (wc != null && WorldCompTypeOverridesTick(wc.GetType())) active[w++] = wc;
-            }
-            _cachedWorldForComps = world;
-            _cachedWorldCompList = comps;
-            _cachedWorldCompCount = comps.Count;
-            _cachedActiveWorldComps = active;
-        }
-
-        WorldComponent[] arr = _cachedActiveWorldComps;
-        for (int i = 0; i < arr.Length; i++)
-        {
-            try
-            {
-                arr[i].WorldComponentTick();
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex.ToString());
+                // Rare: a MapComponent mutated map.components mid-tick; invalidate cache so next tick rebuilds immediately.
+                _mapCompCaches[idx] = null;
+                ver = GetMapCompListVersion(comps);
             }
         }
         return false;

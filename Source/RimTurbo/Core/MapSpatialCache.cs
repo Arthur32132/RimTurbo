@@ -97,7 +97,13 @@ public static class MapSpatialCache
         public bool HasSpecialSteadyTerrain;
         public int ThinIceRescanTick = -1;
         public int TerrainChangeEpoch = 1;
-        public readonly Dictionary<int, (int epoch, bool hasFreezeable)> RoomFreezeableCache = new(16);
+        public int RoomFreezeableCacheTerrEpoch = -1;
+        public int RoomFreezeableCacheObstEpoch = -1;
+        public readonly Dictionary<int, (int cellCount, bool hasFreezeable)> RoomFreezeableCache = new(16);
+
+        // Per-map ground-truth SnowGrid / SandGrid non-empty flags (immune to vanilla ExposeData leaving TotalDepth == 0 & AddDepth drift!)
+        public bool SnowSandFlagsDirty = true;
+        public bool HasAnySand;
 
         // Per-map per-tick precomputed Plant.TickLong metadata
         public int PlantTickPreparedTick = -1;
@@ -130,11 +136,19 @@ public static class MapSpatialCache
     private static System.Reflection.MethodInfo _miSteadyTick;
     private static System.Reflection.MethodInfo _miDoCellSteady;
     private static System.Reflection.MethodInfo _miTryDoDeteriorate;
+    private static System.Reflection.MethodInfo _miSteadyMeltAmountAt;
+    private static System.Reflection.MethodInfo _miSteadyProtectedByEdifice;
+    private static System.Reflection.MethodInfo _miSteadyDoDeterDamage;
+    private static System.Reflection.MethodInfo _miGasDoSteady;
+    private static System.Reflection.MethodInfo _miGameCondDoSteady;
     private static System.Reflection.MethodInfo _miFinalDeteriorationRate4;
     private static System.Reflection.MethodInfo _miFinalDeteriorationRate5;
     private static System.Reflection.MethodInfo _miEnvTransformValue;
     private static System.Reflection.MethodInfo _miStatGetValueReq;
     private static System.Reflection.MethodInfo _miStatGetValueThing;
+    private static System.Reflection.MethodInfo _miStatGetValueUnfinalized;
+    private static System.Reflection.MethodInfo _miStatFinalizeValue;
+    private static System.Reflection.MethodInfo _miStatExtGetValue;
     private static volatile bool _extStyleDominance;
     private static volatile bool _extSteadyEnv;
     private static volatile bool _canSkipZeroEnvDeterioration;
@@ -151,15 +165,23 @@ public static class MapSpatialCache
         _extSteadyEnv =
             ModCompatibility.HasExternalHarmonyPatch(_miSteadyTick) ||
             ModCompatibility.HasExternalHarmonyPatch(_miDoCellSteady) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miTryDoDeteriorate);
+            ModCompatibility.HasExternalHarmonyPatch(_miTryDoDeteriorate) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSteadyMeltAmountAt) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSteadyProtectedByEdifice) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miGasDoSteady) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miGameCondDoSteady);
 
         bool extDeterStat =
             _extSteadyEnv ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSteadyDoDeterDamage) ||
             ModCompatibility.HasExternalHarmonyPatch(_miFinalDeteriorationRate4) ||
             ModCompatibility.HasExternalHarmonyPatch(_miFinalDeteriorationRate5) ||
             ModCompatibility.HasExternalHarmonyPatch(_miEnvTransformValue) ||
             ModCompatibility.HasExternalHarmonyPatch(_miStatGetValueReq) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miStatGetValueThing);
+            ModCompatibility.HasExternalHarmonyPatch(_miStatGetValueThing) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miStatGetValueUnfinalized) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miStatFinalizeValue) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miStatExtGetValue);
         bool allPartsMult = false;
         _canSkipZeroEnvDeterioration = !extDeterStat && VerifyVanillaMultiplicativeDeteriorationStat(out allPartsMult);
         _canSkipZeroBaseDeterioration = _canSkipZeroEnvDeterioration && allPartsMult;
@@ -213,7 +235,7 @@ public static class MapSpatialCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsGuaranteedZeroBaseDeterioration(Thing thing)
     {
-        if (thing.Stuff != null) return false;
+        if (thing.Stuff != null || thing is Pawn) return false;
         ThingDef def = thing.def;
         int idx = def.index;
         byte[] arr = _defZeroBaseDeterCache;
@@ -317,6 +339,51 @@ public static class MapSpatialCache
         data.HasAnyTempTerrain = anyTemp;
         data.HasAnyFreezeableTerrain = anyFreeze;
         data.HasSpecialSteadyTerrain = anySpecial;
+    }
+
+    internal static void EnsureSnowSandFlags(MapData data, Map map)
+    {
+        if (data == null || map == null || !data.SnowSandFlagsDirty) return;
+        data.SnowSandFlagsDirty = false;
+
+        bool anySnow = false;
+        SnowGrid sg = map.snowGrid;
+        if (sg != null)
+        {
+            var arr = FieldAccess.SnowGridDepthGrid(sg);
+            if (arr.IsCreated)
+            {
+                int len = arr.Length;
+                for (int i = 0; i < len; i++)
+                {
+                    if (arr[i] > 0f)
+                    {
+                        anySnow = true;
+                        break;
+                    }
+                }
+            }
+        }
+        data.HasAnySnow = anySnow;
+
+        bool anySand = false;
+        if (ModsConfig.OdysseyActive && map.sandGrid != null)
+        {
+            var arr = FieldAccess.SandGridDepthGrid(map.sandGrid);
+            if (arr.IsCreated)
+            {
+                int len = arr.Length;
+                for (int i = 0; i < len; i++)
+                {
+                    if (arr[i] > 0f)
+                    {
+                        anySand = true;
+                        break;
+                    }
+                }
+            }
+        }
+        data.HasAnySand = anySand;
     }
 
     private static int NextMapEpochBase()
@@ -677,7 +744,7 @@ public static class MapSpatialCache
         {
             data.HasSkullspikes = false;
         }
-        data.HasAnySnow = map.snowGrid != null && map.snowGrid.TotalDepth > 0.0001f;
+        EnsureSnowSandFlags(data, map);
         if (data.FireCountDirty)
         {
             data.FireCount = map.listerThings.ThingsOfDef(ThingDefOf.Fire).Count;
@@ -822,12 +889,35 @@ public static class MapSpatialCache
         _miSteadyTick = AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.SteadyEnvironmentEffectsTick));
         _miDoCellSteady = AccessTools.Method(typeof(SteadyEnvironmentEffects), "DoCellSteadyEffects", new[] { typeof(IntVec3) });
         _miTryDoDeteriorate = AccessTools.Method(typeof(SteadyEnvironmentEffects), "TryDoDeteriorate");
+        _miSteadyMeltAmountAt = AccessTools.Method(typeof(SteadyEnvironmentEffects), "MeltAmountAt", new[] { typeof(float) });
+        _miSteadyProtectedByEdifice = AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.ProtectedByEdifice));
+        _miSteadyDoDeterDamage = AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.DoDeteriorationDamage));
+        _miGasDoSteady = AccessTools.Method(typeof(GasUtility), nameof(GasUtility.DoSteadyEffects));
+        _miGameCondDoSteady = AccessTools.Method(typeof(GameConditionManager), nameof(GameConditionManager.DoSteadyEffects));
         _miFinalDeteriorationRate4 = AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.FinalDeteriorationRate), new[] { typeof(Thing), typeof(List<string>) });
         _miFinalDeteriorationRate5 = AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.FinalDeteriorationRate), new[] { typeof(Thing), typeof(bool), typeof(bool), typeof(TerrainDef), typeof(List<string>) });
         _miEnvTransformValue = AccessTools.Method(typeof(StatPart_EnvironmentalEffects), nameof(StatPart_EnvironmentalEffects.TransformValue));
         _miStatGetValueReq = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetValue), new[] { typeof(StatRequest), typeof(bool) });
         _miStatGetValueThing = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetValue), new[] { typeof(Thing), typeof(bool), typeof(int) });
+        _miStatGetValueUnfinalized = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetValueUnfinalized), new[] { typeof(StatRequest), typeof(bool) });
+        _miStatFinalizeValue = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.FinalizeValue));
+        _miStatExtGetValue = AccessTools.Method(typeof(StatExtension), nameof(StatExtension.GetStatValue), new[] { typeof(Thing), typeof(StatDef), typeof(bool), typeof(int) });
         if (_miSteadyTick != null) harmony.Patch(_miSteadyTick, prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(SteadyEnvironmentEffectsTickPrefix)) { priority = Priority.Last });
+
+        // Track SnowGrid / SandGrid non-empty state accurately across save-loads & runtime writes
+        var miSnowAdd = AccessTools.Method(typeof(SnowGrid), nameof(SnowGrid.AddDepth));
+        if (miSnowAdd != null) harmony.Patch(miSnowAdd, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnSnowDepthWritten)));
+        var miSnowSet = AccessTools.Method(typeof(SnowGrid), nameof(SnowGrid.SetDepth));
+        if (miSnowSet != null) harmony.Patch(miSnowSet, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnSnowDepthWritten)));
+        var miSnowExp = AccessTools.Method(typeof(SnowGrid), nameof(SnowGrid.ExposeData));
+        if (miSnowExp != null) harmony.Patch(miSnowExp, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnSnowExposed)));
+
+        var miSandAdd = AccessTools.Method(typeof(SandGrid), nameof(SandGrid.AddDepth));
+        if (miSandAdd != null) harmony.Patch(miSandAdd, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnSandDepthWritten)));
+        var miSandSet = AccessTools.Method(typeof(SandGrid), nameof(SandGrid.SetDepth));
+        if (miSandSet != null) harmony.Patch(miSandSet, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnSandDepthWritten)));
+        var miSandExp = AccessTools.Method(typeof(SandGrid), nameof(SandGrid.ExposeData));
+        if (miSandExp != null) harmony.Patch(miSandExp, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnSandExposed)));
 
         RefreshExternalPatchFlags();
     }
@@ -875,6 +965,7 @@ public static class MapSpatialCache
 
         MapData mapData = GetOrCreate(map);
         EnsureTerrainFlags(mapData, map, ticksGame);
+        EnsureSnowSandFlags(mapData, map);
 
         int num = UnityEngine.Mathf.CeilToInt(map.Area * 0.0006f);
         int area = map.Area;
@@ -887,9 +978,9 @@ public static class MapSpatialCache
         SnowGrid snowGrid = map.snowGrid;
         SandGrid sandGrid = ModsConfig.OdysseyActive ? map.sandGrid : null;
 
-        bool hasAnySnow = snowGrid != null && snowGrid.TotalDepth > 0f;
+        bool hasAnySnow = snowGrid != null && (mapData == null || mapData.HasAnySnow);
         bool needSnow = snowRate > 0.001f || hasAnySnow;
-        bool hasAnySand = sandGrid != null && sandGrid.TotalDepth > 0f;
+        bool hasAnySand = sandGrid != null && (mapData == null || mapData.HasAnySand);
         bool needSand = sandGrid != null && (sandRate > 0.001f || hasAnySand);
         bool hasSpecialTerrain = mapData == null || mapData.HasSpecialSteadyTerrain;
         bool hasGas = map.gasGrid?.CalculateGasEffects == true;
@@ -932,6 +1023,10 @@ public static class MapSpatialCache
             if (cycleIndex >= area)
             {
                 cycleIndex = 0;
+                if (mapData != null && ((hasAnySnow && snowRate <= 0.001f) || (hasAnySand && sandRate <= 0.001f)))
+                {
+                    mapData.SnowSandFlagsDirty = true;
+                }
             }
             IntVec3 c = allRandomCells[cycleIndex];
             cycleIndex++;
@@ -1012,7 +1107,7 @@ public static class MapSpatialCache
                                         continue;
                                     }
                                     terrainFast ??= terrainGrid.TerrainAt(cIdx);
-                                    if (skipZeroEnvDeter && thing.Spawned && thing.def.deteriorateFromEnvironmentalEffects)
+                                    if (skipZeroEnvDeter && thing.Spawned && thing.Position == c && thing.def.deteriorateFromEnvironmentalEffects)
                                     {
                                         if (roofedFast && !usesOutdoorFast && terrainFast.extraDeteriorationFactor == 0f)
                                         {
@@ -1146,7 +1241,7 @@ public static class MapSpatialCache
                         {
                             continue;
                         }
-                        if (skipZeroEnvDeter && thing.Spawned && thing.def.deteriorateFromEnvironmentalEffects)
+                        if (skipZeroEnvDeter && thing.Spawned && thing.Position == c && thing.def.deteriorateFromEnvironmentalEffects)
                         {
                             if (roofed && !usesOutdoorTemp && terrain.extraDeteriorationFactor == 0f)
                             {
@@ -1527,6 +1622,38 @@ public static class MapSpatialCache
 
     public static void OnGravshipTerrainRemoved(TerrainGrid __instance, IntVec3 cell) =>
         OnTerrainChanged(__instance, cell);
+
+    public static void OnSnowDepthWritten(SnowGrid __instance, float __1)
+    {
+        if (__1 <= 0f || __instance == null) return;
+        Map map = FieldAccess.SnowGridMap(__instance);
+        MapData data = GetOrCreate(map);
+        if (data != null) data.HasAnySnow = true;
+    }
+
+    public static void OnSnowExposed(SnowGrid __instance)
+    {
+        if (__instance == null) return;
+        Map map = FieldAccess.SnowGridMap(__instance);
+        MapData data = GetOrCreate(map);
+        if (data != null) data.SnowSandFlagsDirty = true;
+    }
+
+    public static void OnSandDepthWritten(SandGrid __instance, float __1)
+    {
+        if (__1 <= 0f || __instance == null) return;
+        Map map = FieldAccess.SandGridMap(__instance);
+        MapData data = GetOrCreate(map);
+        if (data != null) data.HasAnySand = true;
+    }
+
+    public static void OnSandExposed(SandGrid __instance)
+    {
+        if (__instance == null) return;
+        Map map = FieldAccess.SandGridMap(__instance);
+        MapData data = GetOrCreate(map);
+        if (data != null) data.SnowSandFlagsDirty = true;
+    }
 
     public static void ReindexMap(Map map)
     {

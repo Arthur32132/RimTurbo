@@ -790,4 +790,27 @@ internal static class FieldAccess
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ChangeStoredEnergy")]
     public static extern void CallPowerNetChangeStoredEnergy(PowerNet instance, float extra);
+
+    // SnowGrid & SandGrid
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
+    public static extern ref Map SnowGridMap(SnowGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "depthGrid")]
+    public static extern ref Unity.Collections.NativeArray<float> SnowGridDepthGrid(SnowGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "totalDepth")]
+    public static extern ref double SnowGridTotalDepth(SnowGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
+    public static extern ref Map SandGridMap(SandGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "depthGrid")]
+    public static extern ref Unity.Collections.NativeArray<float> SandGridDepthGrid(SandGrid instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "totalDepth")]
+    public static extern ref double SandGridTotalDepth(SandGrid instance);
+
+    // WorldPathGrid
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "layerAllPathCostsRecalculatedDayOfYear")]
+    public static extern ref Dictionary<RimWorld.Planet.PlanetLayer, int> WorldPathGridDayMap(RimWorld.Planet.WorldPathGrid instance);
 }
