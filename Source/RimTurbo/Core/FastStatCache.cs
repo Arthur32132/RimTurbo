@@ -649,6 +649,26 @@ public static class FastStatCache
                 postfix: new HarmonyMethod(typeof(FastStatCache), nameof(SkillLearnPostfix)));
         }
 
+        // Map-lifecycle & Odyssey Gravship transit invalidation (ConditionalStatAffecter_InSpace / NotInSpace, MapHeld, etc.)
+        MethodInfo thingPostSwap = AccessTools.Method(typeof(Thing), "PostSwapMap");
+        if (thingPostSwap != null) harmony.Patch(thingPostSwap, postfix: new HarmonyMethod(typeof(FastStatCache), nameof(OnThingPostSwapMap)));
+
+        MethodInfo pawnSpawn = AccessTools.Method(typeof(Pawn), nameof(Pawn.SpawnSetup), new[] { typeof(Map), typeof(bool) });
+        if (pawnSpawn != null) harmony.Patch(pawnSpawn, postfix: new HarmonyMethod(typeof(FastStatCache), nameof(OnPawnSpawnSetup)));
+
+        MethodInfo pawnDespawn = AccessTools.Method(typeof(Pawn), nameof(Pawn.DeSpawn), new[] { typeof(DestroyMode) });
+        if (pawnDespawn != null) harmony.Patch(pawnDespawn, postfix: new HarmonyMethod(typeof(FastStatCache), nameof(OnPawnDeSpawn)));
+
+        MethodInfo bldgSpawn = AccessTools.Method(typeof(Building), nameof(Building.SpawnSetup), new[] { typeof(Map), typeof(bool) });
+        if (bldgSpawn != null) harmony.Patch(bldgSpawn, postfix: new HarmonyMethod(typeof(FastStatCache), nameof(OnBuildingSpawnOrDespawn)));
+
+        MethodInfo bldgDespawn = AccessTools.Method(typeof(Building), nameof(Building.DeSpawn), new[] { typeof(DestroyMode) });
+        if (bldgDespawn != null) harmony.Patch(bldgDespawn, postfix: new HarmonyMethod(typeof(FastStatCache), nameof(OnBuildingSpawnOrDespawn)));
+
+        Type gravPlacementType = AccessTools.TypeByName("RimWorld.GravshipPlacementUtility");
+        MethodInfo gravPostSwap = gravPlacementType != null ? AccessTools.Method(gravPlacementType, "PostSwapMap") : null;
+        if (gravPostSwap != null) harmony.Patch(gravPostSwap, postfix: new HarmonyMethod(typeof(FastStatCache), nameof(OnGravshipPlacementPostSwapMap)));
+
         // Prevent concurrent worker threads from racing on PawnCapacitiesHandler's non-thread-safe CacheStatus.Caching state
         MethodInfo getCapLevel = AccessTools.Method(typeof(PawnCapacitiesHandler), nameof(PawnCapacitiesHandler.GetLevel));
         if (getCapLevel != null)
@@ -796,6 +816,74 @@ public static class FastStatCache
     public static void OnClearCaches() => ResetAllCachesGlobal();
 
     public static void OnRoofChanged() => BumpEnvEpoch();
+
+    public static void OnGravshipPlacementPostSwapMap() => BumpEnvEpoch();
+
+    private static void InvalidatePawnAndHeldThings(Pawn p, bool dirtySituationalThoughts)
+    {
+        if (p == null) return;
+        BumpThingVersion(p);
+        List<Apparel> worn = p.apparel?.WornApparel;
+        if (worn != null)
+        {
+            for (int i = 0; i < worn.Count; i++) BumpThingVersion(worn[i]);
+        }
+        List<ThingWithComps> equip = p.equipment?.AllEquipmentListForReading;
+        if (equip != null)
+        {
+            for (int i = 0; i < equip.Count; i++) BumpThingVersion(equip[i]);
+        }
+        ThingOwner inv = p.inventory?.innerContainer;
+        if (inv != null)
+        {
+            for (int i = 0; i < inv.Count; i++) BumpThingVersion(inv[i]);
+        }
+        ThingOwner carried = p.carryTracker?.innerContainer;
+        if (carried != null)
+        {
+            for (int i = 0; i < carried.Count; i++) BumpThingVersion(carried[i]);
+        }
+        FastPawnTickPatches.NotifyPawnMapContextChanged(p, dirtySituationalThoughts);
+    }
+
+    public static void OnPawnSpawnSetup(Pawn __instance, bool respawningAfterLoad) =>
+        InvalidatePawnAndHeldThings(__instance, dirtySituationalThoughts: !respawningAfterLoad && __instance != null && __instance.Spawned && !__instance.Dead);
+
+    public static void OnPawnDeSpawn(Pawn __instance) =>
+        InvalidatePawnAndHeldThings(__instance, dirtySituationalThoughts: false);
+
+    public static void OnBuildingSpawnOrDespawn(Building __instance) =>
+        InvalidateThingAndLinkedFacilities(__instance);
+
+    public static void OnThingPostSwapMap(Thing __instance)
+    {
+        if (__instance == null) return;
+        if (__instance is Pawn p)
+        {
+            InvalidatePawnAndHeldThings(p, dirtySituationalThoughts: !p.Dead);
+            return;
+        }
+        InvalidateThingAndLinkedFacilities(__instance);
+        if (__instance is IThingHolder holder)
+        {
+            ThingOwner inner = holder.GetDirectlyHeldThings();
+            if (inner != null)
+            {
+                for (int i = 0; i < inner.Count; i++)
+                {
+                    Thing item = inner[i];
+                    if (item is Pawn innerPawn)
+                    {
+                        InvalidatePawnAndHeldThings(innerPawn, dirtySituationalThoughts: !innerPawn.Dead);
+                    }
+                    else
+                    {
+                        BumpThingVersion(item);
+                    }
+                }
+            }
+        }
+    }
 
     public static void SkillLearnPrefix(SkillRecord __instance, out int __state) => __state = __instance.levelInt;
 

@@ -2,6 +2,21 @@
 
 All notable changes to **RimTurbo 1.7** are documented in this file.
 
+## [1.0.3] - 2026-12-08
+
+### Fixed
+- **Odyssey Gravship Transit & Landing Instant Stat / Thought Invalidation (`FastStatCache` & `FastPawnTickPatches`)**:
+  - Hooked `Thing.PostSwapMap`, `Pawn.SpawnSetup`, `Pawn.DeSpawn`, `Building.SpawnSetup`, and `Building.DeSpawn` in `FastStatCache` (invalidating pawn, worn apparel, equipped weapons, inventory/carried items, and `IThingHolder` container occupants) plus `BumpEnvEpoch()` on `GravshipPlacementUtility.PostSwapMap`, ensuring orbital/planetary `ConditionalStatAffecter_InSpace` / `ConditionalStatAffecter_NotInSpace` and `MapHeld`-dependent stats update on the exact tick a gravship lands or takes off.
+  - Added SeqLock-guarded `ContextKey` (encoding `Spawned` state, `Map` identity, and `ExpectationsUtility.CurrentExpectationFor(map)` index) to `ApplicableThoughtsSlot` and `PreEvalThoughtsSlot` in `FastPawnTickPatches`, and dirtied situational thoughts on pawn spawn / `PostSwapMap` so `!validWhileDespawned` and `minExpectation`-filtered thoughts refresh immediately upon landing instead of remaining cached from flight for up to 1,200 ticks (20 seconds).
+- **Odyssey Gravship Substructure Foundation & Same-Tick `PathFinder` Grid Refresh (`MapSpatialCache`, `FastWorkAndSearchPatches`, `FastPathFinderPatches`)**:
+  - Hooked `TerrainGrid.SetFoundation`, `RemoveFoundation`, `RemoveTopLayer`, `SetUnderTerrain`, `SetTempTerrain`, `RemoveTempTerrain`, and `RemoveGravshipTerrainUnsafe` in `MapSpatialCache` so gravship substructure foundations immediately invalidate per-cell beauty and room style dominance caches.
+  - Added a safe null-checked Postfix on `GravshipPlacementUtility.PostSwapMap` that bumps all `FastWorkAndSearchPatches` reachability/scanner/filth/storage epochs, clears `FastColonyThoughtCache` for the landing map, reindexes `MapSpatialCache`, recycles `FastPathFinderPatches` cached `gridJobLookup` grids / collider snapshots, and resets `PathFinderMapData.lastGatherTick = -1` so ship hulls and walls placed on a paused landing tick are never skipped by `lastGatherTick == ticksGame` in `PathFinderGatherDataPrefix`.
+- **70+ Colonist Portrait Bar Auto-Collapse After `GravshipLandingMarker` (`ColonistBarGrouping`)**:
+  - Preserved `_needsInitialAutoFocus = true` and prevented `_expandAllOverride = true` from latching when viewing an empty focus map (`!worldSelected && focusMapColonistCount == 0`, such as while placing `GravshipLandingMarker` with 70+ colonists still inside `Current.Game.Gravship.Pawns`), and separated manual `[Expand All]` clicks (`_userExplicitlyExpandedAll`) from auto-threshold expansion (`<= 24` colonists) so landing > 24 colonists onto either a new map or an existing `GravAnchor` base automatically collapses groups cleanly.
+
+### Added
+- **New Odyssey Gravship Regression Test (`BenchmarkRunner` `edgecases`, 37/37 total)**: Added `37_OdysseyGravshipPostSwapMapAndColonistBarAutoCollapse` verifying full `PreSwapMap` / `DeSpawn` -> despawned stat & thought queries -> empty-map `ColonistBarGrouping` recache -> `TerrainGrid.SetFoundation` + 100-colonist & hull-wall landing + `GravshipPlacementUtility.PostSwapMap` -> 0-tick `FastStatCache` / `ApplicableThoughtsCache` refresh, same-tick `PathFinder.FindPathNow` hull-wall detour, and 70+ pawn `ColonistBarGrouping` auto-collapse.
+
 ## [1.0.2] - 2026-12-08
 
 ### Added

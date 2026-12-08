@@ -96,6 +96,7 @@ public static class FastPawnTickPatches
         public int Version;
         public int IdeoId;
         public int RoleEpoch;
+        public int ContextKey;
         public int ExpireTick;
         public ThoughtDef[] Defs;
     }
@@ -104,6 +105,8 @@ public static class FastPawnTickPatches
     {
         public int PawnId;
         public ushort Epoch;
+        public int Version;
+        public int ContextKey;
         public int ValidTick;
         public ThoughtDef[] Defs;
         public ThoughtState[] States;
@@ -3161,12 +3164,46 @@ public static class FastPawnTickPatches
 
             slot.Defs = candidateDefs;
             slot.Epoch = FastStatCache.GlobalEpoch;
+            slot.Version = FastStatCache.GetThingVersion(pawn);
+            slot.ContextKey = ComputeApplicableThoughtsContextKey(pawn);
             slot.PawnId = pawn.thingIDNumber;
             Volatile.Write(ref slot.ValidTick, ticksGame);
         }
         catch
         {
             // Any exception in CanGetThought or metadata defers cleanly to Main Thread UpdateAllMoodThoughtsFast
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int ComputeApplicableThoughtsContextKey(Pawn pawn)
+    {
+        if (pawn == null || !pawn.Spawned)
+        {
+            return -1;
+        }
+        Map map = pawn.Map;
+        if (map == null)
+        {
+            return -1;
+        }
+        int expIdx = (Current.ProgramState == ProgramState.Playing && map.wealthWatcher != null)
+            ? (ExpectationsUtility.CurrentExpectationFor(map)?.index ?? 0)
+            : 0;
+        int mapPart = (map.uniqueID ^ (map.Index << 16)) & 0x7FFFFF;
+        return (mapPart << 8) | (expIdx & 0xFF);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void NotifyPawnMapContextChanged(Pawn pawn, bool dirtySituationalThoughts)
+    {
+        if (pawn == null) return;
+        int slot = SlotOf(pawn.thingIDNumber);
+        LastThoughtUpdateTick[slot] = -1;
+        PreEvalThoughtsCache[slot].ValidTick = -1;
+        if (dirtySituationalThoughts && Current.ProgramState == ProgramState.Playing)
+        {
+            pawn.needs?.mood?.thoughts?.situational?.Notify_SituationalThoughtsDirty();
         }
     }
 
@@ -3259,6 +3296,8 @@ public static class FastPawnTickPatches
                           ticksGame >= 0 &&
                           preSlot.PawnId == pawn.thingIDNumber &&
                           preSlot.Epoch == FastStatCache.GlobalEpoch &&
+                          preSlot.Version == FastStatCache.GetThingVersion(pawn) &&
+                          preSlot.ContextKey == ComputeApplicableThoughtsContextKey(pawn) &&
                           Volatile.Read(ref preSlot.ValidTick) == ticksGame &&
                           preSlot.Defs != null;
 
@@ -3380,7 +3419,7 @@ public static class FastPawnTickPatches
         }
     }
 
-    private static ThoughtDef[] GetApplicableNonSocialThoughtDefs(Pawn pawn, List<ThoughtDef> allDefs, int ticksGame)
+    internal static ThoughtDef[] GetApplicableNonSocialThoughtDefs(Pawn pawn, List<ThoughtDef> allDefs, int ticksGame)
     {
         if (pawn == null || ticksGame < 0) return allDefs.ToArray();
         int slotIdx = SlotOf(pawn.thingIDNumber);
@@ -3388,6 +3427,7 @@ public static class FastPawnTickPatches
         Ideo ideo = ModsConfig.IdeologyActive ? pawn.Ideo : null;
         int ideoId = ideo?.id ?? -1;
         int roleEpoch = OverlayAndSpeedPatches.CurrentRoleEpoch;
+        int contextKey = ComputeApplicableThoughtsContextKey(pawn);
 
         ref ApplicableThoughtsSlot slot = ref ApplicableThoughtsCache[slotIdx];
         uint seq1 = Volatile.Read(ref slot.Seq);
@@ -3397,6 +3437,7 @@ public static class FastPawnTickPatches
             int sv = slot.Version;
             int iid = slot.IdeoId;
             int re = slot.RoleEpoch;
+            int ck = slot.ContextKey;
             int exp = slot.ExpireTick;
             ThoughtDef[] cachedDefs = slot.Defs;
             Thread.MemoryBarrier();
@@ -3405,6 +3446,7 @@ public static class FastPawnTickPatches
                 sv == ver &&
                 iid == ideoId &&
                 re == roleEpoch &&
+                ck == contextKey &&
                 FieldAccess.IsTickValid(ticksGame, exp, 1200) &&
                 cachedDefs != null)
             {
@@ -3436,6 +3478,7 @@ public static class FastPawnTickPatches
             slot.Version = ver;
             slot.IdeoId = ideoId;
             slot.RoleEpoch = roleEpoch;
+            slot.ContextKey = contextKey;
             slot.ExpireTick = ticksGame + 1200;
             slot.Defs = arr;
             Volatile.Write(ref slot.Seq, cur + 2u);

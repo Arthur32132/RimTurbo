@@ -216,6 +216,7 @@ public static class ColonistBarGrouping
     private static bool _lastWorldSelected;
     private static ColonistGroupMode _lastMode = (ColonistGroupMode)(-1);
     private static bool _expandAllOverride;
+    private static bool _userExplicitlyExpandedAll;
     private static bool _userExplicitlyCollapsed;
     private static int _dismissedAlertCount;
     private static int _pendingJumpExpandedKey;
@@ -258,6 +259,8 @@ public static class ColonistBarGrouping
     internal static int ActiveGroupsCount => ActiveBuckets.Count;
     internal static int TotalTrackedColonists => AllOrderedColonists.Count;
     internal static float LastHeaderBottomY => _lastHeaderBottomY;
+    internal static bool IsExpandAllOverrideActive => _expandAllOverride;
+    internal static bool NeedsInitialAutoFocus => _needsInitialAutoFocus;
 
     private const int ExternalPatchRecheckIntervalFrames = 120;
     private static MethodInfo _miCheckRecacheEntries;
@@ -346,6 +349,7 @@ public static class ColonistBarGrouping
         _lastWorldSelected = false;
         _lastMode = (ColonistGroupMode)(-1);
         _expandAllOverride = false;
+        _userExplicitlyExpandedAll = false;
         _userExplicitlyCollapsed = false;
         _dismissedAlertCount = 0;
         _pendingJumpExpandedKey = 0;
@@ -637,6 +641,7 @@ public static class ColonistBarGrouping
         }
 
         _expandAllOverride = false;
+        _userExplicitlyExpandedAll = false;
         bool wasOnlyUnpinnedExpanded = !caravanNeedsWorldSelect &&
                                        ExpandedKeys.Contains(key) &&
                                        CountExpandedUnpinnedActive() == 1 &&
@@ -673,6 +678,7 @@ public static class ColonistBarGrouping
         if (_expandAllOverride)
         {
             _expandAllOverride = false;
+            _userExplicitlyExpandedAll = false;
             ExpandedKeys.Clear();
             for (int i = 0; i < ActiveBuckets.Count; i++)
             {
@@ -714,6 +720,7 @@ public static class ColonistBarGrouping
         if (allCurrentlyExpanded)
         {
             _expandAllOverride = false;
+            _userExplicitlyExpandedAll = false;
             _userExplicitlyCollapsed = PinnedKeys.Count == 0;
             ExpandedKeys.Clear();
             foreach (int pin in PinnedKeys)
@@ -731,6 +738,7 @@ public static class ColonistBarGrouping
         else
         {
             _expandAllOverride = true;
+            _userExplicitlyExpandedAll = true;
             _userExplicitlyCollapsed = false;
             ExpandedKeys.Clear();
             for (int i = 0; i < ActiveBuckets.Count; i++)
@@ -880,6 +888,7 @@ public static class ColonistBarGrouping
             ExpandedKeys.Clear();
             foreach (int pin in PinnedKeys) ExpandedKeys.Add(pin);
             _expandAllOverride = false;
+            _userExplicitlyExpandedAll = false;
             _userExplicitlyCollapsed = false;
             if (_pendingJumpExpandedKey != 0)
             {
@@ -990,24 +999,46 @@ public static class ColonistBarGrouping
 
         // Apply smart initial auto-focus when entering a map or switching modes, or fallback if non-collapsed active bucket vanished
         int relevantCount = worldSelected ? AllOrderedColonists.Count : focusMapColonistCount;
-        if (_needsInitialAutoFocus)
+        if (!worldSelected && focusMapColonistCount == 0)
+        {
+            // Viewing an empty focus map (e.g. Odyssey GravshipLandingMarker while all 70+ colonists are still inside Current.Game.Gravship.Pawns):
+            // do NOT burn _needsInitialAutoFocus and do NOT latch _expandAllOverride = true from 0 <= 24!
+            if (!_userExplicitlyExpandedAll && !_userExplicitlyCollapsed)
+            {
+                _needsInitialAutoFocus = true;
+                _expandAllOverride = false;
+            }
+        }
+        else if (_needsInitialAutoFocus)
         {
             _needsInitialAutoFocus = false;
             if (relevantCount <= AutoCollapseColonistThreshold && (!worldSelected || AllOrderedColonists.Count <= AutoCollapseColonistThreshold))
             {
                 _expandAllOverride = true;
+                _userExplicitlyExpandedAll = false;
             }
             else
             {
                 _expandAllOverride = false;
+                _userExplicitlyExpandedAll = false;
                 SelectDefaultAutoFocusBucket(worldSelected);
             }
+        }
+        else if (_expandAllOverride && !_userExplicitlyExpandedAll && relevantCount > AutoCollapseColonistThreshold)
+        {
+            // Colony on focus map crossed above AutoCollapseColonistThreshold (e.g. Gravship landed 70 pawns onto a GravAnchor base that had <= 24 stay-behind pawns):
+            // release auto-threshold expansion and auto-focus the default active group!
+            _expandAllOverride = false;
+            ExpandedKeys.Clear();
+            foreach (int pin in PinnedKeys) ExpandedKeys.Add(pin);
+            SelectDefaultAutoFocusBucket(worldSelected);
         }
         else if (!_userExplicitlyCollapsed && !_expandAllOverride)
         {
             if (relevantCount > 0 && relevantCount <= AutoCollapseColonistThreshold && (!worldSelected || AllOrderedColonists.Count <= AutoCollapseColonistThreshold))
             {
                 _expandAllOverride = true;
+                _userExplicitlyExpandedAll = false;
             }
             else
             {
@@ -1020,11 +1051,12 @@ public static class ColonistBarGrouping
                         break;
                     }
                 }
-                if (!anyActiveExpanded)
+                if (!anyActiveExpanded && ActiveBuckets.Count > 0)
                 {
-                    if (AllOrderedColonists.Count <= AutoCollapseColonistThreshold)
+                    if (relevantCount > 0 && relevantCount <= AutoCollapseColonistThreshold && AllOrderedColonists.Count <= AutoCollapseColonistThreshold)
                     {
                         _expandAllOverride = true;
+                        _userExplicitlyExpandedAll = false;
                     }
                     else
                     {
@@ -1135,12 +1167,24 @@ public static class ColonistBarGrouping
             return;
         }
 
+        int firstFocusIdx = -1;
+        int focusBucketCount = 0;
         for (int i = 0; i < ActiveBuckets.Count; i++)
         {
             if (!ActiveBuckets[i].IsOffFocusMapOrCaravan)
             {
-                ExpandedKeys.Add(ActiveBuckets[i].Key);
-                return;
+                if (firstFocusIdx < 0) firstFocusIdx = i;
+                focusBucketCount++;
+            }
+        }
+        if (firstFocusIdx >= 0)
+        {
+            // If all 70+ focus-map colonists land into a single homogeneous bucket (e.g. ByStatus on tick 0 of Gravship landing where all 70 pawns are Drafted or Unassigned),
+            // do NOT auto-expand that single >24-pawn mega-bucket across the whole screen unless it is an emergency Alert category!
+            GroupBucket fb = ActiveBuckets[firstFocusIdx];
+            if (focusBucketCount > 1 || fb.IsAlertCategory || fb.Pawns.Count <= AutoCollapseColonistThreshold)
+            {
+                ExpandedKeys.Add(fb.Key);
             }
         }
     }

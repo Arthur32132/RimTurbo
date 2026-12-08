@@ -2352,6 +2352,20 @@ public static class FastWorkAndSearchPatches
         if (_cleanFilthEpoch <= 0) _cleanFilthEpoch = 1;
     }
 
+    internal static int CurrentReachEpoch => _reachEpoch;
+    internal static int CurrentWorkEpoch => _workEpoch;
+    internal static int CurrentCleanFilthEpoch => _cleanFilthEpoch;
+    internal static int CurrentStorageEpoch => _storageEpoch;
+
+    public static void OnGravshipLanded()
+    {
+        BumpReachEpoch();
+        BumpWorkEpoch();
+        BumpCleanFilthEpoch();
+        _storageEpoch++;
+        if (_storageEpoch <= 0) _storageEpoch = 1;
+    }
+
     public static void OnAreaMarkedDirty()
     {
         BumpWorkEpoch();

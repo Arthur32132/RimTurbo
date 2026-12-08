@@ -116,6 +116,7 @@ public static class FastPathFinderPatches
     internal static int ActiveMapColliderSetCount => MapColliders.Count;
     internal static bool HasMapColliderSet(Map map) => map != null && MapColliders.ContainsKey(map);
     internal static bool HasGridMetaFor(PathFinder pf) => pf != null && GridMetas.ContainsKey(pf);
+    internal static int GetGridMetaCountFor(PathFinder pf) => pf != null && GridMetas.TryGetValue(pf, out var d) ? d.Count : 0;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsFastPathFinderEnabled() =>
@@ -629,6 +630,43 @@ public static class FastPathFinderPatches
     }
 
     public static void OnPathFinderDisposed(PathFinder __instance) => CleanupSinglePathFinder(__instance, beforeNativeDispose: false);
+
+    public static void InvalidateMapForGravshipLanding(Map map)
+    {
+        if (map == null) return;
+
+        if (MapColliders.TryGetValue(map, out var colSet))
+        {
+            colSet.Slots[0].Tick = -1;
+            colSet.Slots[1].Tick = -1;
+            colSet.DoorsWarmedCount = -1;
+            colSet.DoorsWarmedExpireTick = -1;
+        }
+
+        foreach (var kv in DoorTrackers)
+        {
+            if (ReferenceEquals(kv.Value.OwnerMap, map))
+            {
+                kv.Value.ForceFullClear = true;
+            }
+        }
+
+        PathFinder pf = map.pathFinder;
+        if (pf == null || FieldAccess.PathFinderDisposed(pf)) return;
+
+        CompleteScheduledHandles(pf);
+        CallRecycleGridJobData?.Invoke(pf);
+        if (GridMetas.TryGetValue(pf, out var dict))
+        {
+            dict.Clear();
+        }
+
+        PathFinderMapData mapData = FieldAccess.PathFinderMapDataField(pf);
+        if (mapData != null)
+        {
+            FieldAccess.PathMapDataLastGatherTick(mapData) = -1;
+        }
+    }
 
     public static void FindPathNowPrefix(PathFinder __instance, TraverseParms traverseParms)
     {

@@ -413,6 +413,28 @@ public static class MapSpatialCache
             AccessTools.Method(typeof(TerrainGrid), nameof(TerrainGrid.SetTerrain)),
             postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnTerrainChanged)));
 
+        foreach (string terrainMethod in new[] { "SetFoundation", "RemoveFoundation", "RemoveTopLayer", "SetUnderTerrain", "SetTempTerrain", "RemoveTempTerrain" })
+        {
+            var tm = AccessTools.Method(typeof(TerrainGrid), terrainMethod);
+            if (tm != null)
+            {
+                harmony.Patch(tm, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnTerrainChanged)));
+            }
+        }
+
+        var remGravTerr = AccessTools.Method(typeof(TerrainGrid), "RemoveGravshipTerrainUnsafe");
+        if (remGravTerr != null)
+        {
+            harmony.Patch(remGravTerr, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnGravshipTerrainRemoved)));
+        }
+
+        var gravPlacementType = AccessTools.TypeByName("RimWorld.GravshipPlacementUtility");
+        var gravPostSwap = gravPlacementType != null ? AccessTools.Method(gravPlacementType, "PostSwapMap") : null;
+        if (gravPostSwap != null)
+        {
+            harmony.Patch(gravPostSwap, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnGravshipPostSwapMap)));
+        }
+
         var stackChanged = AccessTools.Method(typeof(ListerMergeables), nameof(ListerMergeables.Notify_ThingStackChanged));
         if (stackChanged != null)
         {
@@ -806,6 +828,59 @@ public static class MapSpatialCache
             data.StyleEpoch = (data.StyleEpoch + 1) & 0xFFFFF;
             if (data.StyleEpoch == 0) data.StyleEpoch = 1;
         }
+    }
+
+    public static void OnGravshipTerrainRemoved(TerrainGrid __instance, IntVec3 cell) =>
+        OnTerrainChanged(__instance, cell);
+
+    public static void ReindexMap(Map map)
+    {
+        if (map == null) return;
+        RemoveMap(map);
+        if (UnityData.IsInMainThread && FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            PrepareMapForTick(map, ticksGame);
+        }
+        else
+        {
+            GetOrCreate(map);
+        }
+    }
+
+    public static void OnGravshipPostSwapMap(object __0, List<Thing> __1)
+    {
+        Map landingMap = null;
+        if (__0 is Gravship gs)
+        {
+            landingMap = gs.Engine?.Map ?? gs.Engine?.MapHeld;
+            if (landingMap == null && gs.Pawns != null)
+            {
+                foreach (Pawn p in gs.Pawns)
+                {
+                    landingMap = p?.Map ?? p?.MapHeld;
+                    if (landingMap != null) break;
+                }
+            }
+        }
+        if (landingMap == null && __1 != null)
+        {
+            for (int i = 0; i < __1.Count; i++)
+            {
+                Thing t = __1[i];
+                landingMap = t?.Map ?? t?.MapHeld;
+                if (landingMap != null) break;
+            }
+        }
+        landingMap ??= Find.CurrentMap;
+
+        FastWorkAndSearchPatches.OnGravshipLanded();
+        if (landingMap != null)
+        {
+            FastColonyThoughtCache.RemoveMap(landingMap);
+            FastPathFinderPatches.InvalidateMapForGravshipLanding(landingMap);
+            ReindexMap(landingMap);
+        }
+        Find.ColonistBar?.MarkColonistsDirty();
     }
 
     public static bool AverageBeautyPerceptiblePrefix(IntVec3 root, Map map, ref float __result)
