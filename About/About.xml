@@ -4,7 +4,7 @@
   <shortName>RimTurbo</shortName>
   <author>Arthur32132</author>
   <packageId>rimturbo.perf17</packageId>
-  <modVersion>1.0.1</modVersion>
+  <modVersion>1.0.2</modVersion>
   <url>https://github.com/Arthur32132/RimTurbo</url>
   <supportedVersions>
     <li>1.7</li>
@@ -26,6 +26,10 @@
     <li>Ludeon.RimWorld.Anomaly</li>
     <li>Ludeon.RimWorld.Odyssey</li>
   </loadAfter>
+  <incompatibleWith>
+    <li>majorhoff.rimthreaded</li>
+    <li>rwmt.multiplayer</li>
+  </incompatibleWith>
   <description>Multi-core simulation &amp; late-game TPS optimizer for RimWorld 1.7 — built for 50–100+ pawn colonies without tick-throttling or AI delays.
 
 IMPORTANT:

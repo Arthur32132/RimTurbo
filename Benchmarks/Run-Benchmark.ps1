@@ -22,6 +22,15 @@ $configDir = Join-Path $saveDataDir "Config"
 $savesDir = Join-Path $saveDataDir "Saves"
 $resultsDir = Join-Path $benchRoot "Results"
 
+$localModsRoot = Join-Path $rimworldRoot "Mods"
+$workshopHarmonyDir = [System.IO.Path]::GetFullPath((Join-Path $rimworldRoot "..\..\workshop\content\294100\2009463077"))
+$tempHarmonyJunction = Join-Path $localModsRoot "_Harmony_BenchTmp"
+$createdHarmonyJunction = $false
+if (-not (Test-Path (Join-Path $localModsRoot "Harmony")) -and -not (Test-Path $tempHarmonyJunction) -and (Test-Path $workshopHarmonyDir)) {
+    New-Item -ItemType Junction -Path $tempHarmonyJunction -Target $workshopHarmonyDir | Out-Null
+    $createdHarmonyJunction = $true
+}
+
 New-Item -ItemType Directory -Force -Path $configDir, $savesDir, $resultsDir | Out-Null
 Remove-Item -Path (Join-Path $configDir "Mod_*RimTurbo*.xml") -Force -ErrorAction SilentlyContinue
 
@@ -128,6 +137,9 @@ if (-not $proc.WaitForExit(120000)) {
     $proc.WaitForExit(120000) | Out-Null
 }
 $sw.Stop()
+if ($createdHarmonyJunction -and (Test-Path $tempHarmonyJunction)) {
+    cmd /c rmdir "$tempHarmonyJunction" | Out-Null
+}
 Start-Sleep -Milliseconds 1200
 Write-Host "RimWorld exited with code $($proc.ExitCode) in $([math]::Round($sw.Elapsed.TotalSeconds, 1))s."
 

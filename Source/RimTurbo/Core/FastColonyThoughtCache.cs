@@ -49,27 +49,41 @@ public static class FastColonyThoughtCache
         VeneratedCache.Clear();
     }
 
+    public static void RemoveMap(Map map)
+    {
+        if (map == null) return;
+        int mapIdx = map.Index;
+        for (int i = 0; i < _mapStats.Length; i++)
+        {
+            if (_mapStats[i].Map == map || (mapIdx >= 0 && i == mapIdx))
+            {
+                _mapStats[i] = default;
+            }
+        }
+        VeneratedCache.Clear();
+    }
+
     public static void Install(Harmony harmony)
     {
         // 1. ThoughtWorker_YoungstersMoodBase (YoungstersHappy + YoungstersSad = 200x O(N) scans per 150 ticks!)
         var youngstersMethod = AccessTools.Method(typeof(ThoughtWorker_YoungstersMoodBase), "ChildrenWithMoodInColony");
         if (youngstersMethod != null)
         {
-            harmony.Patch(youngstersMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(ChildrenWithMoodPrefix)));
+            harmony.Patch(youngstersMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(ChildrenWithMoodPrefix)) { priority = Priority.Last });
         }
 
         // 2. ThoughtWorker_JoyousPresence (100x O(N) trait scans per 150 ticks!)
         var joyousMethod = AccessTools.Method(typeof(ThoughtWorker_JoyousPresence), "CurrentStateInternal");
         if (joyousMethod != null)
         {
-            harmony.Patch(joyousMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(JoyousPresencePrefix)));
+            harmony.Patch(joyousMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(JoyousPresencePrefix)) { priority = Priority.Last });
         }
 
         // 3. ThoughtWorker_BedroomJealous (only scans rooms when a Jealous colonist actually queries it!)
         var jealousMethod = AccessTools.Method(typeof(ThoughtWorker_BedroomJealous), "CurrentStateInternal");
         if (jealousMethod != null)
         {
-            harmony.Patch(jealousMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(BedroomJealousPrefix)));
+            harmony.Patch(jealousMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(BedroomJealousPrefix)) { priority = Priority.Last });
         }
 
         // 4. PawnUtility.PlayerVeneratedAnimalBodySizePerCapitaOnMapOrCaravan (100x O(N) pawn scans per 150 ticks!)
@@ -77,22 +91,22 @@ public static class FastColonyThoughtCache
         if (veneratedMethod != null)
         {
             harmony.Patch(veneratedMethod,
-                prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(VeneratedDensityPrefix)),
-                postfix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(VeneratedDensityPostfix)));
+                prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(VeneratedDensityPrefix)) { priority = Priority.Last },
+                postfix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(VeneratedDensityPostfix)) { priority = Priority.Last });
         }
 
         // 5. PawnObserver.ObserveSurroundingThings fast 89-cell radial scan (eliminates RegionTraverser + LOS/TerrorSource on walls/beds/normal pawns!)
         var observeMethod = AccessTools.Method(typeof(PawnObserver), "ObserveSurroundingThings");
         if (observeMethod != null)
         {
-            harmony.Patch(observeMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(ObserveSurroundingThingsPrefix)));
+            harmony.Patch(observeMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(ObserveSurroundingThingsPrefix)) { priority = Priority.Last });
         }
 
         // 6. ThoughtWorker_MusicalInstrumentListening O(1) skip when map has 0 spawned musical instruments (eliminates 3 ClosestThingReachable calls per pawn!)
         var musicMethod = AccessTools.Method(typeof(ThoughtWorker_MusicalInstrumentListeningBase), "CurrentStateInternal");
         if (musicMethod != null)
         {
-            harmony.Patch(musicMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(MusicalInstrumentListeningPrefix)));
+            harmony.Patch(musicMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(MusicalInstrumentListeningPrefix)) { priority = Priority.Last });
         }
 
         // 7. Need_RoomSize.SpacePerceptibleNow single-rebuild + 100-cell curve-ceiling stop + ObstacleEpoch cell cache
@@ -100,13 +114,13 @@ public static class FastColonyThoughtCache
         var spaceMethod = AccessTools.Method(typeof(Need_RoomSize), nameof(Need_RoomSize.SpacePerceptibleNow));
         if (spaceMethod != null)
         {
-            harmony.Patch(spaceMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(SpacePerceptibleNowPrefix)));
+            harmony.Patch(spaceMethod, prefix: new HarmonyMethod(typeof(FastColonyThoughtCache), nameof(SpacePerceptibleNowPrefix)) { priority = Priority.Last });
         }
     }
 
     public static bool SpacePerceptibleNowPrefix(Need_RoomSize __instance, ref float __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableRoomAndGlowFastPath || __instance == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableRoomAndGlowFastPath || ModCompatibility.MultiFloorSingleMapActive || __instance == null)
         {
             return true;
         }
@@ -269,7 +283,7 @@ public static class FastColonyThoughtCache
 
     public static bool ObserveSurroundingThingsPrefix(PawnObserver __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || __instance == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || ModCompatibility.MultiFloorSingleMapActive || __instance == null)
         {
             return true;
         }

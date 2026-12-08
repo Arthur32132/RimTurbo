@@ -17,6 +17,7 @@ using Unity.Jobs;
 using UnityEngine;
 using Verse;
 using Verse.AI;
+using Verse.AI.Group;
 
 namespace RimTurbo.Core;
 
@@ -31,6 +32,7 @@ public static class FastPathFinderPatches
 
     private sealed class DoorBlockedTracker
     {
+        public Map OwnerMap;
         public readonly int[] DirtyCostIndices = new int[2048];
         public int DirtyCostCount;
         public readonly int[] DirtyBlockedIndices = new int[1024];
@@ -52,30 +54,74 @@ public static class FastPathFinderPatches
     private struct CachedGridMeta
     {
         public Faction Faction;
+        public Verse.AI.Group.Lord Lord;
         public bool IsDrafted;
         public bool HasLordOrCustomOrAvoid;
         public int LastComputedCallId;
         public PathFinder.GridJobOutput Output;
     }
 
+    private const ushort ColFlagMoving = 1 << 0;
+    private const ushort ColFlagJobCollides = 1 << 1;
+    private const ushort ColFlagSimpleFactionMember = 1 << 2;
+    private const ushort ColFlagHasPsychInvisibility = 1 << 3;
+    private const ushort ColFlagHostileToPlayer = 1 << 4;
+
+    internal struct ColliderSnapshot
+    {
+        public int ThingId;
+        public IntVec3 Position;
+        public IntVec3 NextCell;
+        public float BodySize;
+        public int FactionLoadId;
+        public int IndexInJobPawns;
+        public ushort Flags;
+    }
+
+    internal sealed class ColliderBufferSlot
+    {
+        public ColliderSnapshot[] Buffer = new ColliderSnapshot[256];
+        public int Count;
+        public int Tick = -1;
+    }
+
+    internal sealed class MapColliderBufferSet
+    {
+        public readonly ColliderBufferSlot[] Slots = { new ColliderBufferSlot(), new ColliderBufferSlot() };
+        public int ActiveSlotIndex;
+        public int DoorsWarmedCount = -1;
+        public int DoorsWarmedExpireTick = -1;
+    }
+
     private static readonly ConcurrentDictionary<IntPtr, CalcGridTracker> CalcTrackers = new();
     private static readonly ConcurrentDictionary<IntPtr, DoorBlockedTracker> DoorTrackers = new();
     private static readonly ConcurrentDictionary<PathFinder, Dictionary<PathFinder.MapGridRequest, CachedGridMeta>> GridMetas = new();
+    private static readonly ConcurrentDictionary<Map, MapColliderBufferSet> MapColliders = new();
     private static int _schedBatchCallId;
     [ThreadStatic]
     private static NativeArray<int> _lastSingleScheduledGrid;
+    [ThreadStatic]
+    private static bool _forceRecycleForFindPathNow;
     private static volatile bool _lastOptEnabled = true;
+
+    private static readonly FieldInfo FiPathFinderBatches = AccessTools.Field(typeof(PathFinder), "batches");
+    private static readonly FieldInfo FiPathFinderImmediateBatch = AccessTools.Field(typeof(PathFinder), "immediateBatch");
+    private static readonly FieldInfo FiBatchCalcGrid = FiPathFinderImmediateBatch != null
+        ? AccessTools.Field(FiPathFinderImmediateBatch.FieldType, "calcGrid")
+        : null;
 
     private static readonly sbyte[] OffsetX = { 0, 0, 1, -1, 1, 1, -1, -1 };
     private static readonly sbyte[] OffsetZ = { 1, -1, 0, 0, 1, -1, -1, 1 };
 
-    private static Pawn[] _activeColliders = new Pawn[256];
-    private static volatile Map _cachedColliderMap;
-    private static volatile int _cachedColliderTick = -1;
-    private static volatile int _cachedColliderCount = -1;
-    private static Map _doorsWarmedMap;
-    private static int _doorsWarmedCount = -1;
-    private static int _doorsWarmedExpireTick = -1;
+    internal static int ActiveMapColliderSetCount => MapColliders.Count;
+    internal static bool HasMapColliderSet(Map map) => map != null && MapColliders.ContainsKey(map);
+    internal static bool HasGridMetaFor(PathFinder pf) => pf != null && GridMetas.ContainsKey(pf);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsFastPathFinderEnabled() =>
+        RimTurboMod.Settings.enableOptimizations &&
+        RimTurboMod.Settings.enableWorkGiverOptimizations &&
+        !ModCompatibility.MultiFloorSingleMapActive;
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "normalCost")]
     private static extern ref CostSource MapDataNormalCost(PathFinderMapData instance);
@@ -370,13 +416,66 @@ public static class FastPathFinderPatches
         CalcTrackers.Clear();
         DoorTrackers.Clear();
         GridMetas.Clear();
-        _cachedColliderMap = null;
-        _cachedColliderTick = -1;
-        _cachedColliderCount = -1;
-        _doorsWarmedMap = null;
-        _doorsWarmedCount = -1;
-        _doorsWarmedExpireTick = -1;
-        Array.Clear(_activeColliders, 0, _activeColliders.Length);
+        MapColliders.Clear();
+    }
+
+    private static unsafe void RemoveCalcGridTrackerFromBatchObj(object batchObj)
+    {
+        if (batchObj == null || FiBatchCalcGrid == null) return;
+        try
+        {
+            if (FiBatchCalcGrid.GetValue(batchObj) is NativeArray<PathFinderJob.CalcNode> calcGrid && calcGrid.IsCreated)
+            {
+                IntPtr ptr = (IntPtr)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(calcGrid);
+                if (ptr != IntPtr.Zero)
+                {
+                    CalcTrackers.TryRemove(ptr, out _);
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static void CleanupSinglePathFinder(PathFinder pf, bool beforeNativeDispose)
+    {
+        if (pf == null) return;
+        GridMetas.TryRemove(pf, out _);
+
+        Map map = FieldAccess.PathFinderMap(pf);
+        if (map != null)
+        {
+            MapColliders.TryRemove(map, out _);
+            foreach (var kv in DoorTrackers)
+            {
+                if (ReferenceEquals(kv.Value.OwnerMap, map))
+                {
+                    DoorTrackers.TryRemove(kv.Key, out _);
+                }
+            }
+        }
+
+        if (beforeNativeDispose)
+        {
+            try
+            {
+                if (FiPathFinderImmediateBatch != null)
+                {
+                    RemoveCalcGridTrackerFromBatchObj(FiPathFinderImmediateBatch.GetValue(pf));
+                }
+                if (FiPathFinderBatches?.GetValue(pf) is IList batchList)
+                {
+                    for (int i = 0; i < batchList.Count; i++)
+                    {
+                        RemoveCalcGridTrackerFromBatchObj(batchList[i]);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -405,13 +504,34 @@ public static class FastPathFinderPatches
         var pfTick = AccessTools.Method(typeof(PathFinder), nameof(PathFinder.PathFinderTick));
         if (pfTick != null && GetScheduledPathJobsList != null)
         {
-            harmony.Patch(pfTick, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(PathFinderTickPrefix)));
+            harmony.Patch(pfTick, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(PathFinderTickPrefix)) { priority = Priority.Last });
         }
 
         var pfDispose = AccessTools.Method(typeof(PathFinder), nameof(PathFinder.Dispose));
         if (pfDispose != null)
         {
-            harmony.Patch(pfDispose, postfix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(OnPathFinderDisposed)));
+            harmony.Patch(pfDispose,
+                prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(OnPathFinderDisposingPrefix)),
+                postfix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(OnPathFinderDisposed)));
+        }
+
+        var findPathNow = AccessTools.Method(
+            typeof(PathFinder),
+            nameof(PathFinder.FindPathNow),
+            new[]
+            {
+                typeof(IntVec3),
+                typeof(LocalTargetInfo),
+                typeof(TraverseParms),
+                typeof(PathFinderCostTuning?),
+                typeof(PathEndMode),
+                typeof(PathRequest.IPathGridCustomizer)
+            });
+        if (findPathNow != null)
+        {
+            harmony.Patch(findPathNow,
+                prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(FindPathNowPrefix)),
+                finalizer: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(FindPathNowFinalizer)));
         }
 
         var recycleGrids = AccessTools.Method(typeof(PathFinder), "RecycleGridJobData");
@@ -431,7 +551,7 @@ public static class FastPathFinderPatches
             var schedGrids = AccessTools.Method(typeof(PathFinder), "ScheduleGridJobs");
             if (schedGrids != null)
             {
-                harmony.Patch(schedGrids, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobsPrefix)));
+                harmony.Patch(schedGrids, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobsPrefix)) { priority = Priority.Last });
             }
 
             var schedSingleGrid = AccessTools.Method(typeof(PathFinder), "ScheduleGridJob");
@@ -446,7 +566,7 @@ public static class FastPathFinderPatches
         var schedBatched = AccessTools.Method(typeof(PathFinder), "ScheduleBatchedPathJobs");
         if (schedBatched != null)
         {
-            harmony.Patch(schedBatched, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleBatchedPathJobsPrefix)));
+            harmony.Patch(schedBatched, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleBatchedPathJobsPrefix)) { priority = Priority.Last });
         }
 
         if (GetScheduledPathJobsList != null && GetScheduledGridJobsList != null && GetScheduledPathHandleAt != null && GetScheduledGridHandleAt != null)
@@ -454,24 +574,63 @@ public static class FastPathFinderPatches
             var forceComplete = AccessTools.Method(typeof(PathFinder), "ForceCompleteScheduledJobs");
             if (forceComplete != null)
             {
-                harmony.Patch(forceComplete, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ForceCompleteScheduledJobsPrefix)));
+                harmony.Patch(forceComplete, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ForceCompleteScheduledJobsPrefix)) { priority = Priority.Last });
             }
         }
 
         var doorsBlockedExec = AccessTools.Method(typeof(PathGridDoorsBlockedJob), nameof(PathGridDoorsBlockedJob.Execute));
         if (doorsBlockedExec != null)
         {
-            harmony.Patch(doorsBlockedExec, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(PathGridDoorsBlockedJobExecutePrefix)));
+            harmony.Patch(doorsBlockedExec, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(PathGridDoorsBlockedJobExecutePrefix)) { priority = Priority.Last });
         }
 
         var pathJobExec = AccessTools.Method(typeof(PathFinderJob), nameof(PathFinderJob.Execute));
         if (pathJobExec != null)
         {
-            harmony.Patch(pathJobExec, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(PathFinderJobExecutePrefix)));
+            harmony.Patch(pathJobExec, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(PathFinderJobExecutePrefix)) { priority = Priority.Last });
         }
     }
 
-    public static void OnPathFinderDisposed() => ResetAll();
+    public static void OnPathFinderDisposingPrefix(PathFinder __instance) => CleanupSinglePathFinder(__instance, beforeNativeDispose: true);
+
+    public static void OnPathFinderDisposed(PathFinder __instance) => CleanupSinglePathFinder(__instance, beforeNativeDispose: false);
+
+    public static void FindPathNowPrefix(PathFinder __instance, TraverseParms traverseParms)
+    {
+        _forceRecycleForFindPathNow = false;
+        if (__instance == null || !GridMetas.TryGetValue(__instance, out var metaDict) || metaDict.Count == 0)
+        {
+            return;
+        }
+        Pawn pawn = traverseParms.pawn;
+        Faction wantFac = pawn?.Faction;
+        bool wantDrafted = pawn != null && pawn.Drafted;
+        var wantLord = pawn?.GetLord();
+        bool wantHasLordGrid = wantLord?.LordJob != null && wantLord.LordJob.GetWalkGrid(pawn).IsCreated;
+        if (wantHasLordGrid)
+        {
+            _forceRecycleForFindPathNow = true;
+            return;
+        }
+        foreach (var kv in metaDict)
+        {
+            CachedGridMeta meta = kv.Value;
+            if (meta.HasLordOrCustomOrAvoid ||
+                !ReferenceEquals(meta.Faction, wantFac) ||
+                meta.IsDrafted != wantDrafted ||
+                !ReferenceEquals(meta.Lord, wantLord))
+            {
+                _forceRecycleForFindPathNow = true;
+                return;
+            }
+        }
+    }
+
+    public static Exception FindPathNowFinalizer(Exception __exception)
+    {
+        _forceRecycleForFindPathNow = false;
+        return __exception;
+    }
 
     public static void OnRecycleGridJobData(PathFinder __instance)
     {
@@ -515,7 +674,7 @@ public static class FastPathFinderPatches
 
     public static void MapGridRequestForPostfix(PathRequest request, ref PathFinder.MapGridRequest __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || request == null)
+        if (!IsFastPathFinderEnabled() || request == null)
         {
             return;
         }
@@ -539,6 +698,11 @@ public static class FastPathFinderPatches
 
     internal static bool TryPatchCachedGridsIncrementally(PathFinder pf, PathFinderMapData mapData, List<IntVec3> cellDeltas)
     {
+        if (!IsFastPathFinderEnabled() || _forceRecycleForFindPathNow)
+        {
+            _forceRecycleForFindPathNow = false;
+            return false;
+        }
         if (pf == null || mapData == null || GetScheduledGridJobsList == null) return false;
         int schedCount = GetScheduledGridJobsList(pf).Count;
         if (schedCount == 0) return true; // Nothing cached to recycle!
@@ -636,8 +800,7 @@ public static class FastPathFinderPatches
     public static JobHandle ScheduleOrComputePathGrid(PathGridJob job, int arrayLength, int innerloopBatchCount, JobHandle dependsOn)
     {
         _lastSingleScheduledGrid = job.grid;
-        if (RimTurboMod.Settings.enableOptimizations &&
-            RimTurboMod.Settings.enableWorkGiverOptimizations &&
+        if (IsFastPathFinderEnabled() &&
             _bitPtrVerified &&
             job.grid.IsCreated &&
             job.grid.Length == arrayLength &&
@@ -654,8 +817,7 @@ public static class FastPathFinderPatches
     {
         NativeArray<int> grid = _lastSingleScheduledGrid;
         _lastSingleScheduledGrid = default;
-        if (!RimTurboMod.Settings.enableOptimizations ||
-            !RimTurboMod.Settings.enableWorkGiverOptimizations ||
+        if (!IsFastPathFinderEnabled() ||
             !_bitPtrVerified ||
             __instance == null ||
             request == null ||
@@ -664,22 +826,19 @@ public static class FastPathFinderPatches
             return;
         }
 
-        Map map = FieldAccess.PathFinderMap(__instance);
-        bool hasBpOrFrame = map != null &&
-                            (map.listerThings.ThingsInGroup(ThingRequestGroup.Blueprint).Count > 0 ||
-                             map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingFrame).Count > 0);
         PathFinder.MapGridRequest query = PathFinder.MapGridRequest.For(request);
         bool isDrafted = request.pawn != null && request.pawn.Drafted;
-        Faction effectiveFac = hasBpOrFrame ? request.RequesterFaction : null;
+        Faction reqFac = request.RequesterFaction;
         var requesterLord = request.RequesterLord;
         bool hasLordWalkGrid = requesterLord?.LordJob != null && requesterLord.LordJob.GetWalkGrid(request.pawn).IsCreated;
 
         Dictionary<PathFinder.MapGridRequest, CachedGridMeta> metaDict = GridMetas.GetOrAdd(__instance, static _ => new Dictionary<PathFinder.MapGridRequest, CachedGridMeta>(8));
         metaDict[query] = new CachedGridMeta
         {
-            Faction = effectiveFac,
+            Faction = reqFac,
+            Lord = requesterLord,
             IsDrafted = isDrafted,
-            HasLordOrCustomOrAvoid = hasLordWalkGrid,
+            HasLordOrCustomOrAvoid = hasLordWalkGrid || query.customizer != null || query.avoidGrid != null,
             LastComputedCallId = _schedBatchCallId,
             Output = new PathFinder.GridJobOutput { grid = grid }
         };
@@ -687,7 +846,7 @@ public static class FastPathFinderPatches
 
     public static bool ForceCompleteScheduledJobsPrefix(PathFinder __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || __instance == null)
+        if (!IsFastPathFinderEnabled() || __instance == null)
         {
             return true;
         }
@@ -706,7 +865,7 @@ public static class FastPathFinderPatches
 
     public static bool ScheduleGridJobsPrefix(PathFinder __instance, ref JobHandle __result)
     {
-        bool opt = RimTurboMod.Settings.enableOptimizations && RimTurboMod.Settings.enableWorkGiverOptimizations && _bitPtrVerified;
+        bool opt = IsFastPathFinderEnabled() && _bitPtrVerified;
         if (!opt || __instance == null)
         {
             return true;
@@ -726,8 +885,6 @@ public static class FastPathFinderPatches
         int numCells = map.cellIndices.NumGridCells;
         int ticksGame = GenTicks.TicksGame;
         int callId = ++_schedBatchCallId;
-        bool hasBpOrFrame = map.listerThings.ThingsInGroup(ThingRequestGroup.Blueprint).Count > 0 ||
-                            map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingFrame).Count > 0;
 
         Dictionary<PathFinder.MapGridRequest, CachedGridMeta> metaDict = GridMetas.GetOrAdd(__instance, static _ => new Dictionary<PathFinder.MapGridRequest, CachedGridMeta>(8));
 
@@ -736,9 +893,11 @@ public static class FastPathFinderPatches
             PathRequest req = currentWork[i];
             PathFinder.MapGridRequest query = PathFinder.MapGridRequest.For(req);
             bool isDrafted = req.pawn != null && req.pawn.Drafted;
-            Faction effectiveFac = hasBpOrFrame ? req.RequesterFaction : null;
+            Faction reqFac = req.RequesterFaction;
             var reqLord = req.RequesterLord;
-            bool hasLordWalkGrid = reqLord?.LordJob != null && reqLord.LordJob.GetWalkGrid(req.pawn).IsCreated;
+            bool hasLordOrCustom = (reqLord?.LordJob != null && reqLord.LordJob.GetWalkGrid(req.pawn).IsCreated) ||
+                                   query.customizer != null ||
+                                   query.avoidGrid != null;
 
             if (!GridLookupContainsKey(__instance, query))
             {
@@ -752,9 +911,10 @@ public static class FastPathFinderPatches
                 StoreScheduledGridJob(__instance, query, output, ticksGame);
                 metaDict[query] = new CachedGridMeta
                 {
-                    Faction = effectiveFac,
+                    Faction = reqFac,
+                    Lord = reqLord,
                     IsDrafted = isDrafted,
-                    HasLordOrCustomOrAvoid = hasLordWalkGrid,
+                    HasLordOrCustomOrAvoid = hasLordOrCustom,
                     LastComputedCallId = callId,
                     Output = output
                 };
@@ -762,20 +922,23 @@ public static class FastPathFinderPatches
             else if (metaDict.TryGetValue(query, out CachedGridMeta existing) &&
                      existing.LastComputedCallId != callId &&
                      existing.Output.grid.IsCreated &&
-                     (existing.IsDrafted != isDrafted || existing.Faction != effectiveFac) &&
-                     !hasLordWalkGrid &&
-                     !existing.HasLordOrCustomOrAvoid)
+                     (existing.IsDrafted != isDrafted ||
+                      !ReferenceEquals(existing.Faction, reqFac) ||
+                      !ReferenceEquals(existing.Lord, reqLord) ||
+                      existing.HasLordOrCustomOrAvoid ||
+                      hasLordOrCustom))
             {
-                // Refresh cross-tick cached grid at most once per ScheduleGridJobs batch when Drafted/effectiveFaction changed!
+                // Refresh cross-tick cached grid whenever Faction, Drafted, or Lord/Custom/Avoid state differs!
                 PathFinder.GridJobOutput output = existing.Output;
                 PathGridJob job = default;
                 mapData.ParameterizeGridJob(req, ref query, ref job, ref output);
                 ComputePathGridFast(ref job, numCells);
                 metaDict[query] = new CachedGridMeta
                 {
-                    Faction = effectiveFac,
+                    Faction = reqFac,
+                    Lord = reqLord,
                     IsDrafted = isDrafted,
-                    HasLordOrCustomOrAvoid = false,
+                    HasLordOrCustomOrAvoid = hasLordOrCustom,
                     LastComputedCallId = callId,
                     Output = output
                 };
@@ -788,7 +951,7 @@ public static class FastPathFinderPatches
 
     public static bool ScheduleBatchedPathJobsPrefix(PathFinder __instance)
     {
-        bool opt = RimTurboMod.Settings.enableOptimizations && RimTurboMod.Settings.enableWorkGiverOptimizations;
+        bool opt = IsFastPathFinderEnabled();
         CheckOptTransition(opt);
         if (!opt || __instance == null)
         {
@@ -802,13 +965,18 @@ public static class FastPathFinderPatches
         }
 
         Map map = FieldAccess.PathFinderMap(__instance);
+        if (map == null)
+        {
+            return true;
+        }
         int ticksGame = GenTicks.TicksGame;
+        MapColliderBufferSet bufSet = MapColliders.GetOrAdd(map, static _ => new MapColliderBufferSet());
 
-        // Snapshot doors/providers/pawns once on Main Thread, warm DoorOpenSpeed in FastStatCache every 90 ticks,
-        // and pre-filter active pawn colliders (0 colliders in peaceful Colony!) before async Waylith jobs launch!
+        // Snapshot doors/providers/pawns once on Main Thread, warm DoorOpenSpeed in FastStatCache every 90 ticks per map,
+        // and build an immutable double-buffered value-type ColliderSnapshot[] per map (zero Pawn references!).
         FieldAccess.CallPathFinderEnsureDoorsPawnsCached(__instance);
         List<Thing> doors = FieldAccess.PathFinderCachedDoors(__instance);
-        if (_doorsWarmedMap != map || _doorsWarmedCount != doors.Count || !FieldAccess.IsTickValid(ticksGame, _doorsWarmedExpireTick, 90))
+        if (bufSet.DoorsWarmedCount != doors.Count || !FieldAccess.IsTickValid(ticksGame, bufSet.DoorsWarmedExpireTick, 90))
         {
             for (int i = 0; i < doors.Count; i++)
             {
@@ -817,37 +985,67 @@ public static class FastPathFinderPatches
                     _ = bd.TicksToOpenNow;
                 }
             }
-            _doorsWarmedMap = map;
-            _doorsWarmedCount = doors.Count;
-            _doorsWarmedExpireTick = ticksGame + 90;
+            bufSet.DoorsWarmedCount = doors.Count;
+            bufSet.DoorsWarmedExpireTick = ticksGame + 90;
         }
 
         List<Pawn> allPawns = FieldAccess.PathFinderCachedPawns(__instance);
         int pTotal = allPawns.Count;
-        Pawn[] colliders = _activeColliders;
-        if (colliders.Length < pTotal)
+        int writeSlotIdx = (Volatile.Read(ref bufSet.ActiveSlotIndex) ^ 1) & 1;
+        ColliderBufferSlot slot = bufSet.Slots[writeSlotIdx];
+        ColliderSnapshot[] snaps = slot.Buffer;
+        if (snaps.Length < pTotal)
         {
-            colliders = _activeColliders = new Pawn[Math.Max(pTotal * 2, 256)];
+            snaps = slot.Buffer = new ColliderSnapshot[Math.Max(pTotal * 2, 256)];
         }
+
+        Faction playerFac = Faction.OfPlayerSilentFail;
         int colliderCount = 0;
         for (int i = 0; i < pTotal; i++)
         {
             Pawn p = allPawns[i];
-            if (p != null && !p.Destroyed && !p.Discarded && p.Spawned && PawnUtility.ShouldCollideWithPawns(p))
+            if (p == null || p.Destroyed || p.Discarded || !p.Spawned || p.kindDef == null || !p.kindDef.collidesWithPawns)
             {
-                colliders[colliderCount++] = p;
+                continue;
             }
-        }
-        if (colliderCount < colliders.Length)
-        {
-            colliders[colliderCount] = null;
+            if (!PawnUtility.ShouldCollideWithPawns(p))
+            {
+                continue;
+            }
+
+            ushort flags = 0;
+            Pawn_PathFollower pather = p.pather;
+            bool isMoving = pather != null && FieldAccess.PatherMoving(pather);
+            if (isMoving) flags |= ColFlagMoving;
+
+            Job otherJob = p.CurJob;
+            if (otherJob != null && (otherJob.collideWithPawns || otherJob.def.collideWithPawns || (p.jobs?.curDriver != null && p.jobs.curDriver.collideWithPawns)))
+            {
+                flags |= ColFlagJobCollides;
+            }
+
+            Faction pFac = p.Faction;
+            bool simpleFac = pFac != null && !p.IsShambler && !p.IsMutant && !p.InMentalState && !p.IsSlave && p.HostFaction == null && !p.kindDef.hostileToAll;
+            if (simpleFac) flags |= ColFlagSimpleFactionMember;
+            if (InvisibilityUtility.IsPsychologicallyInvisible(p)) flags |= ColFlagHasPsychInvisibility;
+            if (playerFac != null && p.HostileTo(playerFac)) flags |= ColFlagHostileToPlayer;
+
+            snaps[colliderCount++] = new ColliderSnapshot
+            {
+                ThingId = p.thingIDNumber,
+                Position = p.Position,
+                NextCell = isMoving ? pather.nextCell : p.Position,
+                BodySize = p.BodySize,
+                FactionLoadId = pFac?.loadID ?? -1,
+                IndexInJobPawns = i,
+                Flags = flags
+            };
         }
 
-        _cachedColliderMap = map;
-        _cachedColliderCount = colliderCount;
-        _cachedColliderTick = ticksGame;
+        slot.Count = colliderCount;
+        Volatile.Write(ref slot.Tick, ticksGame);
+        Volatile.Write(ref bufSet.ActiveSlotIndex, writeSlotIdx);
 
-        // Let vanilla schedule DoorBlocked + PathFinderJob asynchronously across background cores while Main Thread + TurboSpinPool advance!
         return true;
     }
 
@@ -1074,7 +1272,7 @@ public static class FastPathFinderPatches
 
     public static bool PathFinderTickPrefix(PathFinder __instance)
     {
-        bool opt = RimTurboMod.Settings.enableOptimizations && RimTurboMod.Settings.enableWorkGiverOptimizations;
+        bool opt = IsFastPathFinderEnabled();
         CheckOptTransition(opt);
         if (!opt || __instance == null) return true;
         if (FieldAccess.PathFinderDisposed(__instance)) return false;
@@ -1087,23 +1285,36 @@ public static class FastPathFinderPatches
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CanShareCellByBodySizeFast(float b1, float b2)
+    {
+        if (b1 >= 1.5f || b2 >= 1.5f || b1 <= 0f || b2 <= 0f) return false;
+        float ratio = b1 / b2;
+        if (ratio < 1f) ratio = 1f / ratio;
+        return ratio > 3.57f;
+    }
+
     public static bool PathGridDoorsBlockedJobExecutePrefix(PathGridDoorsBlockedJob __instance)
     {
-        bool opt = RimTurboMod.Settings.enableOptimizations && RimTurboMod.Settings.enableWorkGiverOptimizations;
+        bool opt = IsFastPathFinderEnabled();
         CheckOptTransition(opt);
         if (!opt || __instance == null || __instance.map == null) return true;
 
-        Pawn[] preFiltered = null;
+        ColliderSnapshot[] preFiltered = null;
         int colCnt = -1;
-        if (__instance.map == _cachedColliderMap && _cachedColliderTick == GenTicks.TicksGame && __instance.pawns is List<Pawn>)
+        if (__instance.pawns is List<Pawn> && MapColliders.TryGetValue(__instance.map, out MapColliderBufferSet bufSet))
         {
-            preFiltered = _activeColliders;
-            colCnt = _cachedColliderCount;
+            ColliderBufferSlot slot = bufSet.Slots[Volatile.Read(ref bufSet.ActiveSlotIndex)];
+            if (Volatile.Read(ref slot.Tick) >= 0)
+            {
+                preFiltered = slot.Buffer;
+                colCnt = slot.Count;
+            }
         }
         return !ExecuteDoorBlockedFast(__instance, preFiltered, colCnt);
     }
 
-    private static unsafe bool ExecuteDoorBlockedFast(PathGridDoorsBlockedJob job, Pawn[] preFilteredColliders, int colliderCount)
+    private static unsafe bool ExecuteDoorBlockedFast(PathGridDoorsBlockedJob job, ColliderSnapshot[] preFilteredColliders, int colliderCount)
     {
         int numCells = job.providerCost.Length;
         ushort* pCost = (ushort*)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(job.providerCost);
@@ -1113,6 +1324,7 @@ public static class FastPathFinderPatches
         DoorBlockedTracker tracker = DoorTrackers.GetOrAdd((IntPtr)pCost, static _ => new DoorBlockedTracker());
         lock (tracker)
         {
+            tracker.OwnerMap = job.map;
             if (!tracker.Initialized || tracker.ForceFullClear || tracker.Length != numCells)
             {
                 new Span<ushort>(pCost, numCells).Clear();
@@ -1291,12 +1503,21 @@ public static class FastPathFinderPatches
 
             if (preFilteredColliders != null)
             {
+                int thisId = thisPawn.thingIDNumber;
+                float thisBodySize = thisPawn.BodySize;
+                int myFacId = myFac?.loadID ?? -2;
+                Faction playerFac = Faction.OfPlayerSilentFail;
+                bool thisIsSimplePlayerPawn = canSkipSameFac && playerFac != null && ReferenceEquals(myFac, playerFac);
+                bool thisIsShambler = thisPawn.IsShambler;
+                IReadOnlyList<Pawn> jobPawns = job.pawns;
+                int jobPawnsCount = jobPawns?.Count ?? 0;
+
                 for (int i = 0; i < colliderCount; i++)
                 {
-                    Pawn other = preFilteredColliders[i];
-                    if (other == thisPawn) continue;
+                    ref readonly ColliderSnapshot snap = ref preFilteredColliders[i];
+                    if (snap.ThingId == thisId) continue;
 
-                    IntVec3 op = other.Position;
+                    IntVec3 op = snap.Position;
                     int cIdx = op.z * mapX + op.x;
                     if ((uint)cIdx >= (uint)numCells || pBlocked[cIdx]) continue;
 
@@ -1310,19 +1531,38 @@ public static class FastPathFinderPatches
                         }
                     }
 
-                    if (canSkipSameFac &&
-                        other.Faction == myFac &&
-                        !other.IsShambler &&
-                        !other.IsMutant &&
-                        !other.InMentalState &&
-                        !other.IsSlave &&
-                        other.HostFaction == null &&
-                        !other.kindDef.hostileToAll)
+                    if (CanShareCellByBodySizeFast(snap.BodySize, thisBodySize))
                     {
                         continue;
                     }
 
-                    if (PawnUtility.PawnBlockedBy(thisPawn, other, collideOnlyWithStandingPawns: false, collideWithNonHostile, forPathFinder: true))
+                    ushort flags = snap.Flags;
+                    if (canSkipSameFac && snap.FactionLoadId == myFacId && (flags & ColFlagSimpleFactionMember) != 0)
+                    {
+                        continue;
+                    }
+
+                    bool blocked;
+                    if (!thisIsShambler && (flags & ColFlagHasPsychInvisibility) == 0 && thisIsSimplePlayerPawn && (flags & ColFlagSimpleFactionMember) != 0)
+                    {
+                        // Pure value-type hostility & job-collision evaluation without dereferencing any other Pawn pointer!
+                        blocked = (flags & ColFlagHostileToPlayer) != 0 || (collideWithNonHostile && (flags & ColFlagJobCollides) != 0);
+                    }
+                    else if (!thisIsShambler && (flags & ColFlagHasPsychInvisibility) == 0 && collideWithNonHostile && snap.FactionLoadId == myFacId && (flags & ColFlagSimpleFactionMember) != 0)
+                    {
+                        blocked = (flags & ColFlagJobCollides) != 0;
+                    }
+                    else
+                    {
+                        Pawn other = (uint)snap.IndexInJobPawns < (uint)jobPawnsCount ? jobPawns[snap.IndexInJobPawns] : null;
+                        if (other == null || other.thingIDNumber != snap.ThingId || other.Destroyed || other.Discarded || !other.Spawned)
+                        {
+                            continue;
+                        }
+                        blocked = PawnUtility.PawnBlockedBy(thisPawn, other, collideOnlyWithStandingPawns: false, collideWithNonHostile, forPathFinder: true);
+                    }
+
+                    if (blocked)
                     {
                         pBlocked[cIdx] = true;
                         if (blkCount < dirtyBlocked.Length) dirtyBlocked[blkCount++] = cIdx;
@@ -1403,7 +1643,7 @@ public static class FastPathFinderPatches
 
     public static bool PathFinderJobExecutePrefix(ref PathFinderJob __instance)
     {
-        bool opt = RimTurboMod.Settings.enableOptimizations && RimTurboMod.Settings.enableWorkGiverOptimizations;
+        bool opt = IsFastPathFinderEnabled();
         CheckOptTransition(opt);
         if (!opt) return true;
         return !ExecutePathFinderJobFast(ref __instance);
@@ -1678,6 +1918,15 @@ public static class FastPathFinderPatches
                                 }
                                 qElem[cur] = nIdx;
                                 qPrio[cur] = newF;
+                            }
+                            else
+                            {
+                                *rawQ.CountPtr = qCount;
+                                job.frontier.Enqueue(nIdx, newF);
+                                qElem = rawQ.ElementBuffer;
+                                qPrio = rawQ.PriorityBuffer;
+                                qCap = rawQ.Capacity;
+                                qCount = *rawQ.CountPtr;
                             }
                         }
                         else

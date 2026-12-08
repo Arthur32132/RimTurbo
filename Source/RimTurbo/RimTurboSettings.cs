@@ -58,10 +58,24 @@ public class RimTurboSettings : ModSettings
 
         Listing_Standard listing = new Listing_Standard();
         listing.Begin(viewRect);
+        bool prevMaster = enableOptimizations;
         listing.CheckboxLabeled(
             WorkAutoAssigner.Tr("RimTurbo_Settings_Master", "Enable RimTurbo 1.7 Master Switch"),
             ref enableOptimizations,
             WorkAutoAssigner.Tr("RimTurbo_Settings_MasterDesc", "Master toggle for all RimTurbo simulation & multi-core optimizations."));
+        if (prevMaster != enableOptimizations)
+        {
+            if (RimTurboMod.BenchMode == null)
+            {
+                RimTurboMod.OptimizationsActive = enableOptimizations;
+            }
+            Core.TurboSpinPool.ApplyRuntimeOptimizationState(enableOptimizations && RimTurboMod.OptimizationsActive);
+            if (!enableOptimizations)
+            {
+                ColonistBarGrouping.ResetAll();
+            }
+            Find.ColonistBar?.MarkColonistsDirty();
+        }
         listing.GapLine();
         listing.CheckboxLabeled(
             WorkAutoAssigner.Tr("RimTurbo_Settings_Parallel", "Multi-Core Parallel Pre-Tick & Pawn Subsystem Batching"),
@@ -100,6 +114,10 @@ public class RimTurboSettings : ModSettings
             WorkAutoAssigner.Tr("RimTurbo_Settings_PortraitGroupsDesc", "Groups colonist portraits into compact clickable category tabs (Roles, Combat, Status, Squads) so 100+ portraits stay large and don't block half the screen."));
         if (prevBarGroup != enableColonistBarGrouping)
         {
+            if (!enableColonistBarGrouping)
+            {
+                ColonistBarGrouping.ResetAll();
+            }
             Find.ColonistBar?.MarkColonistsDirty();
         }
         if (enableColonistBarGrouping)

@@ -92,7 +92,8 @@ Managing 100 pawns in vanilla also eats UI FPS and [i]JobGiver_Work[/i] TPS:
 [h2]Load Order & Compatibility[/h2]
 [list]
 [*][b]Load Order:[/b] [i]Harmony[/i] -> [i]Core[/i] -> [i]Official DLCs (all optional)[/i] -> [i]Other Mods[/i] -> [b]RimTurbo 1.7[/b] (at the bottom).
-[*][b]Compatible with:[/b] All 5 official DLCs ([i]Royalty, Ideology, Biotech, Anomaly, Odyssey[/i]), [i]Dubs Performance Analyzer[/i], [i][CM] Color Coded Mood Bar[/i], [i]Graphics Settings[/i], [i]Smarter Construction[/i], [i]RimHUD[/i], [i]Vanilla Expanded[/i], and general content mods.
+[*][b]Compatible with:[/b] All 5 official DLCs ([i]Royalty, Ideology, Biotech, Anomaly, Odyssey[/i]), [i]Combat Extended[/i], [i]Vanilla Expanded Framework[/i], [i]Hospitality[/i], [i]Dubs Performance Analyzer[/i], [i][CM] Color Coded Mood Bar[/i], [i]Graphics Settings[/i], [i]Smarter Construction[/i], [i]RimHUD[/i], and general content mods.
+[*][b]Multi-Floor / Z-Level Safe Mode:[/b] Automatically detects [i]dd.Logical Floors[/i] ([i]MultiFloors[/i]) and switches off flat 2D cell/path/LOS/culling caches so stacked floors on a single [i]Map[/i] never collide, while keeping P-core multithreading, non-positional [i]StatDef[/i] caching, Pawn/Comp accelerators, and UI active.
 [*][b]Overlapping Performance / UI Mods:[/b] RimTurbo already includes its own thread-safe StatDef cache; if stacking with [i]Missile Girl / RocketMan[/i], disable one of the stat caches in Mod Settings to avoid double-patching. If using [i][LTO] Colony Groups[/i] or a custom [i]Work Tab[/i] overhaul, toggle off RimTurbo's Colonist Bar Grouping or Work Tab button in Mod Settings.
 [*][b]Incompatible with:[/b] [i]RimThreaded[/i], [i]Multiplayer[/i].
 [/list]

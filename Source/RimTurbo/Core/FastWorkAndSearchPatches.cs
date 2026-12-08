@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using RimWorld;
@@ -43,11 +44,31 @@ public static class FastWorkAndSearchPatches
     private static int _pendingNegTick;
     [ThreadStatic]
     private static int _pendingNegEpoch;
+    [ThreadStatic]
+    private static int _inJobGiverWorkTryIssueDepth;
 
     private static readonly List<IntVec3> SharedGrowCellsBuffer = new(2048);
     private static readonly List<int> SharedGrowSegmentBoundaries = new(32);
-    private static readonly GrowerSegmentedCellEnumerable SharedGrowEnumerable = new();
+    private static readonly GrowerSegmentedCellEnumerable SharedGrowEnumerable = new(SharedGrowCellsBuffer, SharedGrowSegmentBoundaries, isShared: true);
+    private static bool _sharedGrowBufferInUse;
+
     private static readonly List<Thing> SharedBillGiversBuffer = new(64);
+    private static readonly ReentrantThingListEnumerable SharedBillGiversEnumerable = new(SharedBillGiversBuffer);
+    private static bool _sharedBillBufferInUse;
+
+    private static MethodInfo _miTryFindCastPosition;
+    private static MethodInfo _miTryFindBestBillIngredients;
+    private static MethodInfo _miTryFindBestBillIngredientsInSet;
+    private static volatile bool _extTryFindCastPosition;
+    private static volatile bool _extTryFindBestBillIngredients;
+
+    public static void RefreshExternalPatchFlags()
+    {
+        _extTryFindCastPosition = ModCompatibility.HasExternalHarmonyPatch(_miTryFindCastPosition);
+        _extTryFindBestBillIngredients =
+            ModCompatibility.HasExternalHarmonyPatch(_miTryFindBestBillIngredients) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miTryFindBestBillIngredientsInSet);
+    }
 
     // Region-level EnemiesAreNearby cache + lock-free Seq-guarded Verb.CanHitTargetFrom aiming cache
     private const int EnemiesCacheMask = 4095;
@@ -67,17 +88,95 @@ public static class FastWorkAndSearchPatches
     private static readonly UnstorableSlot[] NoAutoTargetCache = new UnstorableSlot[4096];
     private static bool _inDirectCanSee;
 
+    private sealed class ReentrantThingListEnumerable : IEnumerable<Thing>
+    {
+        private readonly List<Thing> _buffer;
+
+        public ReentrantThingListEnumerable(List<Thing> buffer)
+        {
+            _buffer = buffer;
+        }
+
+        public IEnumerator<Thing> GetEnumerator() => new Enumerator(_buffer);
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        private sealed class Enumerator : IEnumerator<Thing>
+        {
+            private readonly List<Thing> _list;
+            private readonly bool _ownsSharedFlag;
+            private int _index = -1;
+            private Thing _current;
+
+            public Enumerator(List<Thing> list)
+            {
+                if (!_sharedBillBufferInUse)
+                {
+                    _sharedBillBufferInUse = true;
+                    _ownsSharedFlag = true;
+                    _list = list;
+                }
+                else
+                {
+                    _ownsSharedFlag = false;
+                    _list = new List<Thing>(list);
+                }
+            }
+
+            public Thing Current => _current;
+            object IEnumerator.Current => _current;
+
+            public bool MoveNext()
+            {
+                int next = _index + 1;
+                if (next >= _list.Count) return false;
+                _index = next;
+                _current = _list[next];
+                return true;
+            }
+
+            public void Reset() => _index = -1;
+
+            public void Dispose()
+            {
+                if (_ownsSharedFlag)
+                {
+                    _sharedBillBufferInUse = false;
+                }
+            }
+        }
+    }
+
     private sealed class GrowerSegmentedCellEnumerable : IEnumerable<IntVec3>, IEnumerator<IntVec3>
     {
+        private readonly List<IntVec3> _cells;
+        private readonly List<int> _boundaries;
+        private readonly bool _isShared;
+        private bool _enumeratorActive;
+        private ThingDef _savedOuterWantedDef;
         private int _index = -1;
         private int _boundaryCursor;
         private IntVec3 _current;
+
+        public GrowerSegmentedCellEnumerable(List<IntVec3> cells, List<int> boundaries, bool isShared)
+        {
+            _cells = cells;
+            _boundaries = boundaries;
+            _isShared = isShared;
+        }
 
         public IntVec3 Current => _current;
         object IEnumerator.Current => _current;
 
         public IEnumerator<IntVec3> GetEnumerator()
         {
+            if (_enumeratorActive)
+            {
+                // Reentrant GetEnumerator on the same enumerable instance: clone snapshot safely!
+                return new GrowerSegmentedCellEnumerable(new List<IntVec3>(_cells), new List<int>(_boundaries), isShared: false).GetEnumerator();
+            }
+            _enumeratorActive = true;
+            if (_isShared) _sharedGrowBufferInUse = true;
+            else _savedOuterWantedDef = GrowerWantedPlantDef(null);
             _index = -1;
             _boundaryCursor = 0;
             GrowerWantedPlantDef(null) = null;
@@ -89,19 +188,18 @@ public static class FastWorkAndSearchPatches
         public bool MoveNext()
         {
             int next = _index + 1;
-            if (next >= SharedGrowCellsBuffer.Count)
+            if (next >= _cells.Count)
             {
                 GrowerWantedPlantDef(null) = null;
                 return false;
             }
-            // Reset WorkGiver_Grower.wantedPlantDef at every grower/zone boundary, matching vanilla yield return semantics 100%!
-            while (_boundaryCursor < SharedGrowSegmentBoundaries.Count && next >= SharedGrowSegmentBoundaries[_boundaryCursor])
+            while (_boundaryCursor < _boundaries.Count && next >= _boundaries[_boundaryCursor])
             {
                 GrowerWantedPlantDef(null) = null;
                 _boundaryCursor++;
             }
             _index = next;
-            _current = SharedGrowCellsBuffer[next];
+            _current = _cells[next];
             return true;
         }
 
@@ -114,7 +212,17 @@ public static class FastWorkAndSearchPatches
 
         public void Dispose()
         {
-            GrowerWantedPlantDef(null) = null;
+            _enumeratorActive = false;
+            if (_isShared)
+            {
+                _sharedGrowBufferInUse = false;
+                GrowerWantedPlantDef(null) = null;
+            }
+            else
+            {
+                GrowerWantedPlantDef(null) = _savedOuterWantedDef;
+                _savedOuterWantedDef = null;
+            }
         }
     }
 
@@ -168,33 +276,33 @@ public static class FastWorkAndSearchPatches
         // 1. ForbidUtility.IsForbidden(Thing, Pawn) fast-path
         harmony.Patch(
             AccessTools.Method(typeof(ForbidUtility), nameof(ForbidUtility.IsForbidden), new[] { typeof(Thing), typeof(Pawn) }),
-            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(IsForbiddenThingPawnPrefix)));
+            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(IsForbiddenThingPawnPrefix)) { priority = Priority.Last });
 
         // 2. WorkGiver_Grower.PotentialWorkCellsGlobal pre-filtered IList<IntVec3>
         harmony.Patch(
             AccessTools.Method(typeof(WorkGiver_Grower), nameof(WorkGiver_Grower.PotentialWorkCellsGlobal)),
-            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(GrowerPotentialWorkCellsPrefix)));
+            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(GrowerPotentialWorkCellsPrefix)) { priority = Priority.Last });
 
         // 3. Distance-sorted GenClosest.ClosestThing_Global, ClosestThing_Global_Reachable & small-set ClosestThingReachable bypass!
         harmony.Patch(
             AccessTools.Method(typeof(GenClosest), nameof(GenClosest.ClosestThing_Global)),
-            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingGlobalPrefix)));
+            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingGlobalPrefix)) { priority = Priority.Last });
 
         harmony.Patch(
             AccessTools.Method(typeof(GenClosest), nameof(GenClosest.ClosestThing_Global_Reachable)),
-            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingGlobalReachablePrefix)),
-            postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingGlobalReachablePostfix)));
+            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingGlobalReachablePrefix)) { priority = Priority.Last },
+            postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingGlobalReachablePostfix)) { priority = Priority.Last });
 
         harmony.Patch(
             AccessTools.Method(typeof(GenClosest), nameof(GenClosest.ClosestThingReachable)),
-            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingReachablePrefix)),
-            postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingReachablePostfix)));
+            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingReachablePrefix)) { priority = Priority.Last },
+            postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClosestThingReachablePostfix)) { priority = Priority.Last });
 
         // 4. Full Reachability.CanReach cache (including Thing targets, invalidated on ReachabilityCache.Clear*)
         harmony.Patch(
             AccessTools.Method(typeof(Reachability), nameof(Reachability.CanReach), new[] { typeof(IntVec3), typeof(LocalTargetInfo), typeof(PathEndMode), typeof(TraverseParms) }),
-            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(CanReachPrefix)),
-            postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(CanReachPostfix)));
+            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(CanReachPrefix)) { priority = Priority.Last },
+            postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(CanReachPostfix)) { priority = Priority.Last });
 
         var clearReach = AccessTools.Method(typeof(Reachability), nameof(Reachability.ClearCache));
         if (clearReach != null)
@@ -215,16 +323,16 @@ public static class FastWorkAndSearchPatches
         // 5. PawnUtility.EnemiesAreNearby O(1) AttackTargetsCache + Region BFS cache fast-path
         harmony.Patch(
             AccessTools.Method(typeof(PawnUtility), nameof(PawnUtility.EnemiesAreNearby)),
-            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(EnemiesAreNearbyPrefix)),
-            postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(EnemiesAreNearbyPostfix)));
+            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(EnemiesAreNearbyPrefix)) { priority = Priority.Last },
+            postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(EnemiesAreNearbyPostfix)) { priority = Priority.Last });
 
         // 5b. Verb.CanHitTargetFrom short-TTL aiming raycast cache during active firefights
         var canHitMethod = AccessTools.Method(typeof(Verb), nameof(Verb.CanHitTargetFrom));
         if (canHitMethod != null)
         {
             harmony.Patch(canHitMethod,
-                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(VerbCanHitTargetFromPrefix)),
-                postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(VerbCanHitTargetFromPostfix)));
+                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(VerbCanHitTargetFromPrefix)) { priority = Priority.Last },
+                postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(VerbCanHitTargetFromPostfix)) { priority = Priority.Last });
         }
 
         // 5c. Guard Pawn_MeleeVerbs, GenConstruct, ItemAvailability, IdeoUtility & RegionTraverser non-concurrent caches during multi-core parallel pre-tick!
@@ -316,80 +424,123 @@ public static class FastWorkAndSearchPatches
         {
             harmony.Patch(vacRoomAirtight, prefix: deferToMainPrefix);
         }
+        var wealthForceRecount = AccessTools.Method(typeof(WealthWatcher), nameof(WealthWatcher.ForceRecount));
+        if (wealthForceRecount != null)
+        {
+            harmony.Patch(wealthForceRecount, prefix: deferToMainPrefix);
+        }
+        var beautyRoomGetScore = AccessTools.Method(typeof(RoomStatWorker_Beauty), nameof(RoomStatWorker_Beauty.GetScore));
+        if (beautyRoomGetScore != null)
+        {
+            harmony.Patch(beautyRoomGetScore, prefix: deferToMainPrefix);
+        }
 
         // 6. PawnUtility.PawnBlockingPathAt O(1) PawnCountPerCell fast-path
         harmony.Patch(
             AccessTools.Method(typeof(PawnUtility), nameof(PawnUtility.PawnBlockingPathAt)),
-            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(PawnBlockingPathAtPrefix)));
+            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(PawnBlockingPathAtPrefix)) { priority = Priority.Last });
 
         // 7. StoreUtility.TryFindBestBetterStoreCellFor fast-skip when no SlotGroup accepts or all accepting stockpiles are full
         harmony.Patch(
             AccessTools.Method(typeof(StoreUtility), nameof(StoreUtility.TryFindBestBetterStoreCellFor)),
-            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(TryFindBestBetterStoreCellForPrefix)),
-            postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(TryFindBestBetterStoreCellForPostfix)));
+            prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(TryFindBestBetterStoreCellForPrefix)) { priority = Priority.Last },
+            postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(TryFindBestBetterStoreCellForPostfix)) { priority = Priority.Last });
 
         var slotGroupChanged = AccessTools.Method(typeof(ListerHaulables), nameof(ListerHaulables.Notify_SlotGroupChanged));
         if (slotGroupChanged != null)
         {
             harmony.Patch(slotGroupChanged, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(OnSlotGroupChanged)));
         }
+        var haulPrioChanged = AccessTools.Method(typeof(HaulDestinationManager), nameof(HaulDestinationManager.Notify_HaulDestinationChangedPriority));
+        if (haulPrioChanged != null)
+        {
+            harmony.Patch(haulPrioChanged, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(OnSlotGroupChanged)));
+        }
+        var storageSettingsChanged = AccessTools.Method(typeof(StorageSettings), "TryNotifyChanged");
+        if (storageSettingsChanged != null)
+        {
+            harmony.Patch(storageSettingsChanged, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(OnSlotGroupChanged)));
+        }
+        var setForbidden = AccessTools.Method(typeof(CompForbiddable), nameof(CompForbiddable.Forbidden), new Type[0]);
+        var setForbiddenSetter = AccessTools.PropertySetter(typeof(CompForbiddable), nameof(CompForbiddable.Forbidden));
+        if (setForbiddenSetter != null)
+        {
+            harmony.Patch(setForbiddenSetter, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(BumpWorkEpoch)));
+        }
 
-        // 8. JobGiver_Work.PawnCanUseWorkGiver fast-skip for medical/rescue scanners when map has 0 downed/tendable pawns
+        // 8. JobGiver_Work.PawnCanUseWorkGiver fast-skip + strict TryIssueJobPackage scope for _pendingNegKey ([H-6])
+        var tryIssueWork = AccessTools.Method(typeof(JobGiver_Work), "TryIssueJobPackage");
+        if (tryIssueWork != null)
+        {
+            harmony.Patch(tryIssueWork,
+                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(JobGiverWorkTryIssuePrefix)) { priority = Priority.First },
+                finalizer: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(JobGiverWorkTryIssueFinalizer)));
+        }
+        var giverPrioritized = AccessTools.Method(typeof(JobGiver_Work), "GiverTryGiveJobPrioritized");
+        if (giverPrioritized != null)
+        {
+            harmony.Patch(giverPrioritized,
+                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClearPendingNegKeyHook)) { priority = Priority.First },
+                finalizer: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ClearPendingNegKeyFinalizer)));
+        }
         var pawnCanUse = AccessTools.Method(typeof(JobGiver_Work), "PawnCanUseWorkGiver");
         if (pawnCanUse != null)
         {
-            harmony.Patch(pawnCanUse, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(PawnCanUseWorkGiverPrefix)));
+            harmony.Patch(pawnCanUse,
+                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(PawnCanUseWorkGiverPrefix)) { priority = Priority.Last },
+                postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(PawnCanUseWorkGiverPostfix)) { priority = Priority.Last });
         }
 
         // 9. WorkGiver_DoBill fast def-indexed ShouldSkip & PotentialWorkThingsGlobal (eliminates scanning 200+ Pawns as billGivers!)
         var doBillShouldSkip = AccessTools.Method(typeof(WorkGiver_DoBill), nameof(WorkGiver_DoBill.ShouldSkip));
         if (doBillShouldSkip != null)
         {
-            harmony.Patch(doBillShouldSkip, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(DoBillShouldSkipPrefix)));
+            harmony.Patch(doBillShouldSkip, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(DoBillShouldSkipPrefix)) { priority = Priority.Last });
         }
 
         var scannerPotThings = AccessTools.Method(typeof(WorkGiver_Scanner), nameof(WorkGiver_Scanner.PotentialWorkThingsGlobal));
         if (scannerPotThings != null)
         {
-            harmony.Patch(scannerPotThings, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ScannerPotentialWorkThingsPrefix)));
+            harmony.Patch(scannerPotThings, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ScannerPotentialWorkThingsPrefix)) { priority = Priority.Last });
         }
 
-        var tryFindBillIng = AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestBillIngredients");
-        if (tryFindBillIng != null)
+        _miTryFindBestBillIngredients = AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestBillIngredients");
+        _miTryFindBestBillIngredientsInSet = AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestBillIngredientsInSet");
+        if (_miTryFindBestBillIngredients != null)
         {
-            harmony.Patch(tryFindBillIng, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(TryFindBestBillIngredientsPrefix)));
+            harmony.Patch(_miTryFindBestBillIngredients, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(TryFindBestBillIngredientsPrefix)) { priority = Priority.Last });
         }
 
         // 10. ConstantThinkTree O(1) fast-skips (SelfDefenseUtility.ShouldStartFleeing, FindOxygen, Gravship, AnimalFlee)
         var shouldStartFleeing = AccessTools.Method(typeof(SelfDefenseUtility), nameof(SelfDefenseUtility.ShouldStartFleeing));
         if (shouldStartFleeing != null)
         {
-            harmony.Patch(shouldStartFleeing, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ShouldStartFleeingPrefix)));
+            harmony.Patch(shouldStartFleeing, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ShouldStartFleeingPrefix)) { priority = Priority.Last });
         }
 
         var findOxygen = AccessTools.Method(typeof(JobGiver_FindOxygen), "TryGiveJob");
         if (findOxygen != null)
         {
-            harmony.Patch(findOxygen, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(FindOxygenTryGiveJobPrefix)));
+            harmony.Patch(findOxygen, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(FindOxygenTryGiveJobPrefix)) { priority = Priority.Last });
         }
 
         var gravship = AccessTools.Method(typeof(JobGiver_BoardOrLeaveGravship), "TryGiveJob");
         if (gravship != null)
         {
-            harmony.Patch(gravship, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(GravshipTryGiveJobPrefix)));
+            harmony.Patch(gravship, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(GravshipTryGiveJobPrefix)) { priority = Priority.Last });
         }
 
         var animalFlee = AccessTools.Method(typeof(JobGiver_AnimalFlee), "TryGiveJob");
         if (animalFlee != null)
         {
-            harmony.Patch(animalFlee, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(AnimalFleeTryGiveJobPrefix)));
+            harmony.Patch(animalFlee, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(AnimalFleeTryGiveJobPrefix)) { priority = Priority.Last });
         }
 
         // Invalidate empty-scanner cache on designation, building-damage, and area changes
         var addDes = AccessTools.Method(typeof(DesignationManager), nameof(DesignationManager.AddDesignation));
-        if (addDes != null) harmony.Patch(addDes, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(BumpWorkEpoch)));
+        if (addDes != null) harmony.Patch(addDes, prefix: deferToMainPrefix, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(BumpWorkEpoch)));
         var remDes = AccessTools.Method(typeof(DesignationManager), nameof(DesignationManager.RemoveDesignation));
-        if (remDes != null) harmony.Patch(remDes, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(BumpWorkEpoch)));
+        if (remDes != null) harmony.Patch(remDes, prefix: deferToMainPrefix, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(BumpWorkEpoch)));
         var bldgDmg = AccessTools.Method(typeof(ListerBuildingsRepairable), nameof(ListerBuildingsRepairable.Notify_BuildingTookDamage));
         if (bldgDmg != null) harmony.Patch(bldgDmg, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(BumpWorkEpoch)));
         var unforbidHaul = AccessTools.Method(typeof(ListerHaulables), nameof(ListerHaulables.Notify_Unforbidden));
@@ -404,55 +555,55 @@ public static class FastWorkAndSearchPatches
         if (gatherData != null)
         {
             harmony.Patch(gatherData,
-                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(PathFinderGatherDataPrefix)),
-                postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(PathFinderGatherDataPostfix)));
+                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(PathFinderGatherDataPrefix)) { priority = Priority.Last },
+                postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(PathFinderGatherDataPostfix)) { priority = Priority.Last });
         }
         var notifyRes = AccessTools.Method(typeof(PathFinderMapData), "Notify_Reservation");
         if (notifyRes != null)
         {
             harmony.Patch(notifyRes,
-                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(PathFinderNotifyReservationPrefix)));
+                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(PathFinderNotifyReservationPrefix)) { priority = Priority.Last });
         }
 
         // 12. JobGiver_ConfigurableHostilityResponse & AttackTargetFinder.BestAttackTarget spatial fast-skips
         var hostResp = AccessTools.Method(typeof(JobGiver_ConfigurableHostilityResponse), "TryGiveJob");
         if (hostResp != null)
         {
-            harmony.Patch(hostResp, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(HostilityResponseTryGiveJobPrefix)));
+            harmony.Patch(hostResp, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(HostilityResponseTryGiveJobPrefix)) { priority = Priority.Last });
         }
 
         var bestTarget = AccessTools.Method(typeof(AttackTargetFinder), nameof(AttackTargetFinder.BestAttackTarget));
         if (bestTarget != null)
         {
             harmony.Patch(bestTarget,
-                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(BestAttackTargetPrefix)),
+                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(BestAttackTargetPrefix)) { priority = Priority.Last },
                 finalizer: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(BestAttackTargetFinalizer)));
         }
 
         var ignoreNonCombatant = AccessTools.Method(typeof(AttackTargetFinder), "ShouldIgnoreNoncombatant");
         if (ignoreNonCombatant != null)
         {
-            harmony.Patch(ignoreNonCombatant, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ShouldIgnoreNoncombatantPrefix)));
+            harmony.Patch(ignoreNonCombatant, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ShouldIgnoreNoncombatantPrefix)) { priority = Priority.Last });
         }
 
         var friendlyFireCone = AccessTools.Method(typeof(AttackTargetFinder), "FriendlyFireConeTargetScoreOffset");
         if (friendlyFireCone != null)
         {
-            harmony.Patch(friendlyFireCone, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(FriendlyFireConeTargetScoreOffsetPrefix)));
+            harmony.Patch(friendlyFireCone, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(FriendlyFireConeTargetScoreOffsetPrefix)) { priority = Priority.Last });
         }
 
         // 13. JobDriver_Wait.CheckForAutoAttack O(1) spatial fast-skip (eliminates 9-cell GetThingList loops every 4 ticks on idle/waiting pawns & animals!)
         var checkAutoAttack = AccessTools.Method(typeof(JobDriver_Wait), "CheckForAutoAttack");
         if (checkAutoAttack != null)
         {
-            harmony.Patch(checkAutoAttack, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(CheckForAutoAttackPrefix)));
+            harmony.Patch(checkAutoAttack, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(CheckForAutoAttackPrefix)) { priority = Priority.Last });
         }
 
         // 14. Exact Branch-and-Bound CastPositionFinder.TryFindCastPosition (eliminates 90%+ of TryRebuildDirtyRegionsAndRooms & CanReach on combat raids!)
-        var tryFindCastPos = AccessTools.Method(typeof(CastPositionFinder), nameof(CastPositionFinder.TryFindCastPosition));
-        if (tryFindCastPos != null)
+        _miTryFindCastPosition = AccessTools.Method(typeof(CastPositionFinder), nameof(CastPositionFinder.TryFindCastPosition));
+        if (_miTryFindCastPosition != null)
         {
-            harmony.Patch(tryFindCastPos, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(TryFindCastPositionPrefix)));
+            harmony.Patch(_miTryFindCastPosition, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(TryFindCastPositionPrefix)) { priority = Priority.Last });
         }
 
         // 15. AttackTargetFinder.CanSee ObstacleEpoch-invalidated cache + BlindSmoke zero-gas fast-path
@@ -460,14 +611,16 @@ public static class FastWorkAndSearchPatches
         if (canSee != null)
         {
             harmony.Patch(canSee,
-                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(AttackTargetCanSeePrefix)),
-                postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(AttackTargetCanSeePostfix)));
+                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(AttackTargetCanSeePrefix)) { priority = Priority.Last },
+                postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(AttackTargetCanSeePostfix)) { priority = Priority.Last });
         }
+
+        RefreshExternalPatchFlags();
     }
 
     public static bool ShouldIgnoreNoncombatantPrefix(Thing searcherThing, IAttackTarget t, TargetScanFlags flags, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || ModCompatibility.MultiFloorSingleMapActive)
         {
             return true;
         }
@@ -498,7 +651,7 @@ public static class FastWorkAndSearchPatches
 
     public static bool FriendlyFireConeTargetScoreOffsetPrefix(IAttackTarget target, IAttackTargetSearcher searcher, Verb verb, ref float __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || searcher == null || target == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || ModCompatibility.MultiFloorSingleMapActive || searcher == null || target == null)
         {
             return true;
         }
@@ -644,6 +797,7 @@ public static class FastWorkAndSearchPatches
         if (_inDirectCanSee ||
             !RimTurboMod.Settings.enableOptimizations ||
             !RimTurboMod.Settings.enableCombatTargetCaching ||
+            ModCompatibility.MultiFloorSingleMapActive ||
             ParallelPreTickEngine.InParallelPhase ||
             seer == null ||
             target == null ||
@@ -736,6 +890,8 @@ public static class FastWorkAndSearchPatches
     {
         if (!RimTurboMod.Settings.enableOptimizations ||
             !RimTurboMod.Settings.enableCombatTargetCaching ||
+            ModCompatibility.MultiFloorSingleMapActive ||
+            _extTryFindCastPosition ||
             DebugViewSettings.drawCastPositionSearch ||
             newReq.verb == null ||
             newReq.caster == null ||
@@ -984,20 +1140,21 @@ public static class FastWorkAndSearchPatches
         SharedBillGiversBuffer.Clear();
         SharedGrowCellsBuffer.Clear();
         SharedGrowSegmentBoundaries.Clear();
+        _sharedGrowBufferInUse = false;
+        _sharedBillBufferInUse = false;
+        RefreshExternalPatchFlags();
     }
 
     public static bool PathFinderNotifyReservationPrefix(ReservationManager.Reservation reservation)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || reservation == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || reservation == null) return true;
         Thing t = reservation.Target.Thing;
-        // FactionSource is the ONLY PathFinder data source that reads reservations, and it ONLY checks Blueprint & Frame!
-        // Filtering out bed/chair/meal/plant/haulable/pawn reservations prevents false-wiping cached 62,500-cell ScheduledGridJobs every tick!
         return t is Blueprint || t is Frame;
     }
 
     public static bool PathFinderGatherDataPrefix(PathFinderMapData __instance, IEnumerable<PathRequest> requests, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null) return true;
 
         int ticksGame = GenTicks.TicksGame;
         ref int lastGatherTick = ref FieldAccess.PathMapDataLastGatherTick(__instance);
@@ -1101,7 +1258,7 @@ public static class FastWorkAndSearchPatches
 
     public static bool HostilityResponseTryGiveJobPrefix(JobGiver_ConfigurableHostilityResponse __instance, Pawn pawn, ref Job __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || pawn?.Map == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || ModCompatibility.MultiFloorSingleMapActive || pawn?.Map == null)
         {
             return true;
         }
@@ -1151,7 +1308,7 @@ public static class FastWorkAndSearchPatches
 
     public static bool CheckForAutoAttackPrefix(JobDriver_Wait __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || __instance == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || ModCompatibility.MultiFloorSingleMapActive || __instance == null)
         {
             return true;
         }
@@ -1254,6 +1411,7 @@ public static class FastWorkAndSearchPatches
         __state = (_tBestTargetSearcher, _tBestTargetMaxDistSq);
         if (!RimTurboMod.Settings.enableOptimizations ||
             !RimTurboMod.Settings.enableCombatTargetCaching ||
+            ModCompatibility.MultiFloorSingleMapActive ||
             maxDist >= 500f ||
             searcher == null)
         {
@@ -1469,7 +1627,7 @@ public static class FastWorkAndSearchPatches
 
     public static bool AnimalFleeTryGiveJobPrefix(Pawn pawn, ref Job __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || pawn?.Map == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || pawn?.Map == null) return true;
         MapSpatialCache.MapData data = MapSpatialCache.GetOrCreate(pawn.Map);
         if (data == null || !FieldAccess.TryGetPlayingTicks(out int ticksGame) || data.PreparedTick != ticksGame) return true;
 
@@ -1504,7 +1662,7 @@ public static class FastWorkAndSearchPatches
 
     public static bool ShouldStartFleeingPrefix(Pawn pawn, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || pawn?.Map == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || ModCompatibility.MultiFloorSingleMapActive || pawn?.Map == null)
         {
             return true;
         }
@@ -1678,8 +1836,10 @@ public static class FastWorkAndSearchPatches
     {
         if (!RimTurboMod.Settings.enableOptimizations ||
             !RimTurboMod.Settings.enableWorkGiverOptimizations ||
+            _extTryFindBestBillIngredients ||
             missingIngredients != null ||
             bill?.recipe?.ingredients == null ||
+            bill.GetType().Assembly != typeof(Bill).Assembly ||
             pawn?.Map == null ||
             billGiver is Pawn ||
             billGiver is Building_WorkTableAutonomous)
@@ -1888,7 +2048,8 @@ public static class FastWorkAndSearchPatches
 
         if (__instance is WorkGiver_TakeToPen takeToPen)
         {
-            List<Thing> outBuf = _closestDepth > 0 ? new List<Thing>(8) : SharedBillGiversBuffer;
+            bool useShared = !_sharedBillBufferInUse && _closestDepth == 0;
+            List<Thing> outBuf = useShared ? SharedBillGiversBuffer : new List<Thing>(8);
             outBuf.Clear();
             bool targetRoaming = FieldAccess.TakeToPenTargetRoaming(takeToPen);
             List<Pawn> facPawns = pawn.Map.mapPawns.SpawnedPawnsInFaction(pawn.Faction);
@@ -1902,13 +2063,14 @@ public static class FastWorkAndSearchPatches
                     outBuf.Add(p);
                 }
             }
-            __result = outBuf;
+            __result = useShared ? SharedBillGiversEnumerable : outBuf;
             return false;
         }
 
         if (__instance is WorkGiver_Train)
         {
-            List<Thing> outBuf = _closestDepth > 0 ? new List<Thing>(8) : SharedBillGiversBuffer;
+            bool useShared = !_sharedBillBufferInUse && _closestDepth == 0;
+            List<Thing> outBuf = useShared ? SharedBillGiversBuffer : new List<Thing>(8);
             outBuf.Clear();
             List<Pawn> facPawns = pawn.Map.mapPawns.SpawnedPawnsInFaction(pawn.Faction);
             for (int i = 0; i < facPawns.Count; i++)
@@ -1919,13 +2081,14 @@ public static class FastWorkAndSearchPatches
                     outBuf.Add(p);
                 }
             }
-            __result = outBuf;
+            __result = useShared ? SharedBillGiversEnumerable : outBuf;
             return false;
         }
 
         if (__instance is WorkGiver_HaulMechToCharger)
         {
-            List<Thing> outBuf = _closestDepth > 0 ? new List<Thing>(4) : SharedBillGiversBuffer;
+            bool useShared = !_sharedBillBufferInUse && _closestDepth == 0;
+            List<Thing> outBuf = useShared ? SharedBillGiversBuffer : new List<Thing>(4);
             outBuf.Clear();
             if (ModsConfig.BiotechActive)
             {
@@ -1939,7 +2102,7 @@ public static class FastWorkAndSearchPatches
                     }
                 }
             }
-            __result = outBuf;
+            __result = useShared ? SharedBillGiversEnumerable : outBuf;
             return false;
         }
 
@@ -1948,7 +2111,8 @@ public static class FastWorkAndSearchPatches
             return true;
         }
 
-        List<Thing> billBuf = _closestDepth > 0 ? new List<Thing>(16) : SharedBillGiversBuffer;
+        bool useSharedBill = !_sharedBillBufferInUse && _closestDepth == 0;
+        List<Thing> billBuf = useSharedBill ? SharedBillGiversBuffer : new List<Thing>(16);
         billBuf.Clear();
         Map map = pawn.Map;
         WorkGiverDef d = doBill.def;
@@ -1983,13 +2147,41 @@ public static class FastWorkAndSearchPatches
             }
         }
 
-        __result = billBuf;
+        __result = useSharedBill ? SharedBillGiversEnumerable : billBuf;
         return false;
     }
 
-    public static bool PawnCanUseWorkGiverPrefix(Pawn pawn, WorkGiver giver, ref bool __result)
+    public static void JobGiverWorkTryIssuePrefix()
     {
         _pendingNegKey = 0UL;
+        _inJobGiverWorkTryIssueDepth++;
+    }
+
+    public static Exception JobGiverWorkTryIssueFinalizer(Exception __exception)
+    {
+        _pendingNegKey = 0UL;
+        if (_inJobGiverWorkTryIssueDepth > 0)
+        {
+            _inJobGiverWorkTryIssueDepth--;
+        }
+        return __exception;
+    }
+
+    public static void ClearPendingNegKeyHook()
+    {
+        _pendingNegKey = 0UL;
+    }
+
+    public static Exception ClearPendingNegKeyFinalizer(Exception __exception)
+    {
+        _pendingNegKey = 0UL;
+        return __exception;
+    }
+
+    public static bool PawnCanUseWorkGiverPrefix(Pawn pawn, WorkGiver giver, ref bool __result, out ulong __state)
+    {
+        _pendingNegKey = 0UL;
+        __state = 0UL;
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || pawn?.Map == null || giver == null)
         {
             return true;
@@ -2057,7 +2249,10 @@ public static class FastWorkAndSearchPatches
             }
         }
 
-        if (pawn.carryTracker?.CarriedThing == null && IsEmptyCacheableScanner(giver))
+        if (_inJobGiverWorkTryIssueDepth > 0 &&
+            !ModCompatibility.MultiFloorSingleMapActive &&
+            pawn.carryTracker?.CarriedThing == null &&
+            IsEmptyCacheableScanner(giver))
         {
             int reqEpoch = giver is WorkGiver_CleanFilth ? _cleanFilthEpoch : _workEpoch;
             ulong negKey = BuildEmptyScannerKey(pawn, giver);
@@ -2068,12 +2263,26 @@ public static class FastWorkAndSearchPatches
                 __result = false;
                 return false;
             }
-            _pendingNegKey = negKey;
+            // NEVER arm _pendingNegKey before PawnCanUseWorkGiver actually succeeds! Pass via __state to Postfix ([H-6]).
+            __state = negKey;
             _pendingNegTick = ticksGame;
             _pendingNegEpoch = reqEpoch;
         }
 
         return true;
+    }
+
+    public static void PawnCanUseWorkGiverPostfix(WorkGiver giver, bool __result, ulong __state)
+    {
+        _pendingNegKey = 0UL;
+        if (__result &&
+            __state != 0UL &&
+            _inJobGiverWorkTryIssueDepth > 0 &&
+            giver is WorkGiver_Scanner &&
+            giver.def?.scanThings == true)
+        {
+            _pendingNegKey = __state;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2095,8 +2304,7 @@ public static class FastWorkAndSearchPatches
         }
         Region reg = map.regionGrid.GetValidRegionAt_NoRebuild(pos);
         District dist = reg != null && reg.type.Passable() ? reg.District : null;
-        if (dist == null) return -1;
-        return dist.TouchesMapEdge ? 0xFFFE : dist.ID;
+        return dist?.ID ?? -1;
     }
 
     private static ulong BuildEmptyScannerKey(Pawn pawn, WorkGiver giver)
@@ -2148,8 +2356,14 @@ public static class FastWorkAndSearchPatches
         OnSlotGroupChanged();
     }
 
-    public static void OnMapDeinited()
+    public static void OnMapDeinited(Map map)
     {
+        MapSpatialCache.RemoveMap(map);
+        FastColonyThoughtCache.RemoveMap(map);
+        if (map?.pathFinder != null)
+        {
+            FastPathFinderPatches.OnPathFinderDisposed(map.pathFinder);
+        }
         OnAreaMarkedDirty();
         BumpReachEpoch();
     }
@@ -2171,7 +2385,7 @@ public static class FastWorkAndSearchPatches
     // --- 1. Fast ForbidUtility.IsForbidden ---
     public static bool IsForbiddenThingPawnPrefix(Thing t, Pawn pawn, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || t == null || pawn == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || t == null || pawn == null)
         {
             return true;
         }
@@ -2212,7 +2426,7 @@ public static class FastWorkAndSearchPatches
     // --- 2. Pre-filtered WorkGiver_Grower.PotentialWorkCellsGlobal ---
     public static bool GrowerPotentialWorkCellsPrefix(WorkGiver_Grower __instance, Pawn pawn, ref IEnumerable<IntVec3> __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || pawn?.Map == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || pawn?.Map == null)
         {
             return true;
         }
@@ -2226,8 +2440,11 @@ public static class FastWorkAndSearchPatches
 
         Map map = pawn.Map;
         Danger maxDanger = pawn.NormalMaxDanger();
-        SharedGrowCellsBuffer.Clear();
-        SharedGrowSegmentBoundaries.Clear();
+        bool useShared = !_sharedGrowBufferInUse;
+        List<IntVec3> cellBuf = useShared ? SharedGrowCellsBuffer : new List<IntVec3>(256);
+        List<int> segBuf = useShared ? SharedGrowSegmentBoundaries : new List<int>(16);
+        cellBuf.Clear();
+        segBuf.Clear();
 
         MapSpatialCache.MapData data = MapSpatialCache.GetOrCreate(map);
         List<Building_PlantGrower> growers = data?.PlantGrowers;
@@ -2241,18 +2458,18 @@ public static class FastWorkAndSearchPatches
                 {
                     continue;
                 }
-                int before = SharedGrowCellsBuffer.Count;
+                int before = cellBuf.Count;
                 ThingDef wanted = pg.GetPlantDefToGrow();
                 foreach (IntVec3 c in pg.OccupiedRect())
                 {
-                    if (FilterGrowCell(c, map, wanted, isHarvest, isSow))
+                    if (FilterGrowCell(c, map, wanted, isHarvest, isSow, checkSeasonPerCell: false))
                     {
-                        SharedGrowCellsBuffer.Add(c);
+                        cellBuf.Add(c);
                     }
                 }
-                if (SharedGrowCellsBuffer.Count > before)
+                if (cellBuf.Count > before)
                 {
-                    SharedGrowSegmentBoundaries.Add(SharedGrowCellsBuffer.Count);
+                    segBuf.Add(cellBuf.Count);
                 }
             }
         }
@@ -2264,39 +2481,57 @@ public static class FastWorkAndSearchPatches
             List<IntVec3> zCells = growZone.cells;
             if (zCells.Count == 0) continue;
 
-            if (!CallGrowerExtraRequirements(__instance, growZone, pawn) || growZone.ContainsStaticFire || !pawn.CanReach(zCells[0], PathEndMode.OnCell, maxDanger))
+            if (!CallGrowerExtraRequirements(__instance, growZone, pawn) || growZone.ContainsStaticFire)
+            {
+                continue;
+            }
+
+            // [H-4] Never reject an entire Zone_Growing based on zCells[0]'s reachability or temperature alone:
+            // if a greenhouse wall or cold room covers zCells[0], check whether any cell in the zone is reachable and in growth season!
+            bool anyReachable = false;
+            for (int r = 0; r < zCells.Count; r++)
+            {
+                if (pawn.CanReach(zCells[r], PathEndMode.OnCell, maxDanger))
+                {
+                    anyReachable = true;
+                    break;
+                }
+            }
+            if (!anyReachable)
             {
                 continue;
             }
 
             ThingDef wanted = growZone.GetPlantDefToGrow();
-            if (isSow && wanted != null && !PlantUtility.GrowthSeasonNow(zCells[0], map, wanted))
-            {
-                continue;
-            }
-
-            int before = SharedGrowCellsBuffer.Count;
+            int before = cellBuf.Count;
             for (int j = 0; j < zCells.Count; j++)
             {
                 IntVec3 c = zCells[j];
-                if (FilterGrowCell(c, map, wanted, isHarvest, isSow))
+                if (FilterGrowCell(c, map, wanted, isHarvest, isSow, checkSeasonPerCell: true))
                 {
-                    SharedGrowCellsBuffer.Add(c);
+                    cellBuf.Add(c);
                 }
             }
-            if (SharedGrowCellsBuffer.Count > before)
+            if (cellBuf.Count > before)
             {
-                SharedGrowSegmentBoundaries.Add(SharedGrowCellsBuffer.Count);
+                segBuf.Add(cellBuf.Count);
             }
         }
 
-        GrowerWantedPlantDef(null) = null;
-        __result = SharedGrowEnumerable;
+        if (useShared)
+        {
+            GrowerWantedPlantDef(null) = null;
+            __result = SharedGrowEnumerable;
+        }
+        else
+        {
+            __result = new GrowerSegmentedCellEnumerable(cellBuf, segBuf, isShared: false);
+        }
         return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool FilterGrowCell(IntVec3 c, Map map, ThingDef wanted, bool isHarvest, bool isSow)
+    private static bool FilterGrowCell(IntVec3 c, Map map, ThingDef wanted, bool isHarvest, bool isSow, bool checkSeasonPerCell)
     {
         List<Thing> list = map.thingGrid.ThingsListAtFast(map.cellIndices.CellToIndex(c));
         if (isHarvest)
@@ -2320,6 +2555,10 @@ public static class FastWorkAndSearchPatches
                     return false;
                 }
             }
+            if (checkSeasonPerCell && !PlantUtility.GrowthSeasonNow(c, map, wanted))
+            {
+                return false;
+            }
         }
         return true;
     }
@@ -2338,7 +2577,7 @@ public static class FastWorkAndSearchPatches
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableHaulAndStorageIndex)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableHaulAndStorageIndex || ModCompatibility.MultiFloorSingleMapActive)
         {
             return true;
         }
@@ -2483,7 +2722,7 @@ public static class FastWorkAndSearchPatches
         if (_closestDepth == 0) _pendingNegKey = 0UL;
         __state = capturedPending;
 
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || map == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || map == null)
         {
             return true;
         }
@@ -2634,7 +2873,7 @@ public static class FastWorkAndSearchPatches
         if (_closestDepth == 0) _pendingNegKey = 0UL;
         __state = capturedPending;
 
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || map == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || map == null)
         {
             return true;
         }
@@ -2819,6 +3058,68 @@ public static class FastWorkAndSearchPatches
                     return false;
                 }
 
+                if (!allowGlobal)
+                {
+                    // [H-7] Strictly honor searchRegionsMax when !allowGlobal:
+                    // Only resolve via Euclidean fast-path while the closest sorted candidates lie inside rRoot itself (0 region hops).
+                    // As soon as any candidate is outside rRoot (e.g. across a dividing wall requiring N region transitions),
+                    // stop BEFORE calling validator on out-of-region items and delegate cleanly to vanilla RegionwiseBFSWorker!
+                    if (searchRegionsMax <= 0)
+                    {
+                        Array.Clear(things, 0, count);
+                        return true;
+                    }
+                    Region rRoot = map.regionGrid.GetValidRegionAt_NoRebuild(root);
+                    if (rRoot == null)
+                    {
+                        Array.Clear(things, 0, count);
+                        return true;
+                    }
+
+                    if (count > 1)
+                    {
+                        Array.Sort(keys, things, 0, count);
+                    }
+
+                    _closestDepth++;
+                    Thing sameRegBest = null;
+                    bool hitOutOfRootRegion = false;
+                    try
+                    {
+                        Reachability reach = map.reachability;
+                        for (int i = 0; i < count; i++)
+                        {
+                            Thing cand = things[i];
+                            Region rCand = map.regionGrid.GetValidRegionAt_NoRebuild(cand.Position);
+                            if (rCand != rRoot)
+                            {
+                                hitOutOfRootRegion = true;
+                                break;
+                            }
+                            if (reach.CanReach(root, cand, peMode, traverseParams) && (validator == null || validator(cand)))
+                            {
+                                sameRegBest = cand;
+                                break;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        Array.Clear(things, 0, count);
+                        _closestDepth--;
+                    }
+
+                    if (sameRegBest != null || !hitOutOfRootRegion)
+                    {
+                        __state = 0UL;
+                        if (sameRegBest == null) RecordNegativeScanIfPending(capturedPending);
+                        __result = sameRegBest;
+                        return false;
+                    }
+
+                    return true;
+                }
+
                 if (count > 1)
                 {
                     Array.Sort(keys, things, 0, count);
@@ -2862,24 +3163,10 @@ public static class FastWorkAndSearchPatches
                     _closestDepth--;
                 }
 
-                // If ZERO items passed anywhere on the map, null is 100% mathematically guaranteed even when !allowGlobal!
-                if (best == null || allowGlobal)
-                {
-                    __state = 0UL;
-                    if (best == null) RecordNegativeScanIfPending(capturedPending);
-                    __result = best;
-                    return false;
-                }
-
-                // When !allowGlobal and best != null: if in same District and close, it's guaranteed within searchRegionsMax; otherwise let vanilla confirm region limit!
-                Region rRoot = map.regionGrid.GetValidRegionAt_NoRebuild(root);
-                Region rBest = map.regionGrid.GetValidRegionAt_NoRebuild(best.PositionHeld);
-                if (rRoot != null && rBest != null && rRoot.District == rBest.District && (root - best.PositionHeld).LengthHorizontalSquared <= 900)
-                {
-                    __state = 0UL;
-                    __result = best;
-                    return false;
-                }
+                __state = 0UL;
+                if (best == null) RecordNegativeScanIfPending(capturedPending);
+                __result = best;
+                return false;
             }
         }
 
@@ -2915,7 +3202,7 @@ public static class FastWorkAndSearchPatches
         out ulong __state)
     {
         __state = 0UL;
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive)
         {
             if (ParallelPreTickEngine.InParallelPhase)
             {
@@ -3111,7 +3398,7 @@ public static class FastWorkAndSearchPatches
     public static bool EnemiesAreNearbyPrefix(Pawn pawn, int regionsToScan, bool passDoors, float maxDistance, int maxCount, bool invisible, ref bool __result, out ulong __state)
     {
         __state = 0UL;
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || pawn?.Map == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || ModCompatibility.MultiFloorSingleMapActive || pawn?.Map == null)
         {
             if (ParallelPreTickEngine.InParallelPhase) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
@@ -3258,7 +3545,7 @@ public static class FastWorkAndSearchPatches
     internal static bool TryReadCachedCanHitThreadSafe(Verb verb, IntVec3 root, LocalTargetInfo targ, int ticksGame, out bool canHit)
     {
         canHit = false;
-        if (verb is not Verb_LaunchProjectile || !targ.IsValid) return false;
+        if (ModCompatibility.MultiFloorSingleMapActive || verb is not Verb_LaunchProjectile || !targ.IsValid) return false;
         Thing caster = verb.caster;
         Map map = caster?.Map;
         if (map == null) return false;
@@ -3307,6 +3594,7 @@ public static class FastWorkAndSearchPatches
         __state = 0UL;
         if (!RimTurboMod.Settings.enableOptimizations ||
             !RimTurboMod.Settings.enableCombatTargetCaching ||
+            ModCompatibility.MultiFloorSingleMapActive ||
             ParallelPreTickEngine.InParallelPhase ||
             __instance is not Verb_LaunchProjectile ||
             !targ.IsValid)
@@ -3363,7 +3651,7 @@ public static class FastWorkAndSearchPatches
     // --- 6. PawnUtility.PawnBlockingPathAt O(1) ShouldCollideWithPawns + PawnCountPerCell Fast-Path ---
     public static bool PawnBlockingPathAtPrefix(IntVec3 c, Pawn forPawn, bool forPathFinder, ref Pawn __result)
     {
-        if (forPathFinder || !UnityData.IsInMainThread)
+        if (forPathFinder || !UnityData.IsInMainThread || ModCompatibility.MultiFloorSingleMapActive)
         {
             return true;
         }
@@ -3422,33 +3710,50 @@ public static class FastWorkAndSearchPatches
     {
         __state = 0UL;
         foundCell = IntVec3.Invalid;
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableHaulAndStorageIndex || t == null || map == null)
+        if (!RimTurboMod.Settings.enableOptimizations ||
+            !RimTurboMod.Settings.enableHaulAndStorageIndex ||
+            ModCompatibility.MultiFloorSingleMapActive ||
+            t == null ||
+            map == null)
         {
             return true;
         }
 
         ThingDef def = t.def;
-        if (!def.MadeFromStuff &&
+        Type thingType = t.GetType();
+        if ((thingType == typeof(Thing) || thingType == typeof(ThingWithComps)) &&
+            !def.MadeFromStuff &&
             !def.HasComp(typeof(CompQuality)) &&
             !def.HasComp(typeof(CompIngredients)) &&
             !def.HasComp(typeof(CompBiocodable)) &&
-            t is not Corpse &&
             (carrier == null || carrier.playerSettings?.EffectiveAreaRestrictionInPawnCurrentMap == null) &&
             FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
+            bool hasCarrier = carrier != null;
             MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
-            int combinedEpoch = (_storageEpoch * 397) ^ (mData?.ItemChangeEpoch ?? 0);
+            int combinedEpoch = (_storageEpoch * 397) ^ (mData?.ItemChangeEpoch ?? 0) ^ (hasCarrier ? (_workEpoch * 7919) : 0);
             int distId = t.Spawned
                 ? GetColonyReachGroup(map, t.Position)
                 : (carrier?.Spawned == true ? GetColonyReachGroup(map, carrier.Position) : 0);
 
+            byte rotStage = (t is ThingWithComps twcRot && twcRot.GetComp<CompRottable>() is CompRottable rot)
+                ? (byte)((int)rot.Stage + 1)
+                : (byte)0;
+            byte hpPct = (!def.useHitPoints || t.MaxHitPoints <= 0)
+                ? (byte)101
+                : (byte)UnityEngine.Mathf.Clamp(UnityEngine.Mathf.RoundToInt((float)t.HitPoints * 100f / t.MaxHitPoints), 0, 100);
             Danger carrierDanger = carrier?.NormalMaxDanger() ?? Danger.Deadly;
-            ulong uKey = ((ulong)(byte)carrierDanger << 56) |
-                         ((ulong)(byte)map.Index << 48) |
-                         ((ulong)(byte)currentPriority << 40) |
-                         ((ulong)(ushort)(faction?.loadID ?? 0xFFFF) << 24) |
-                         ((ulong)(byte)(distId & 0xFF) << 16) |
-                         def.shortHash;
+
+            ulong uKey = def.shortHash |
+                         ((ulong)(ushort)(distId & 0xFFFF) << 16) |
+                         ((ulong)(ushort)(faction?.loadID ?? 0xFFFF) << 32) |
+                         ((ulong)(byte)currentPriority << 48) |
+                         ((ulong)(byte)map.Index << 52) |
+                         ((ulong)(byte)carrierDanger << 58);
+            ulong extra = ((ulong)hpPct) | ((ulong)rotStage << 8) | (hasCarrier ? 0x10000UL : 0UL);
+            uKey ^= extra * 0xBF58476D1CE4E5B9UL;
+            if (hasCarrier) uKey |= 0x8000000000000000UL;
+            else uKey &= 0x7FFFFFFFFFFFFFFFUL;
             if (uKey == 0UL) uKey = 1UL;
 
             int uIdx = (int)(((uKey * 0x9E3779B97F4A7C15UL) >> 52) & UnstorableMask);
@@ -3482,7 +3787,7 @@ public static class FastWorkAndSearchPatches
                 return false;
             }
 
-            // Capture key so Postfix records full-stockpile negative result for remaining haulables (Danger encoded in uKey)!
+            // Capture key so Postfix records full-stockpile negative result (hasCarrier bit prevents carrier reservations from ever poisoning ListerHaulables!)
             __state = uKey;
         }
 
@@ -3494,8 +3799,9 @@ public static class FastWorkAndSearchPatches
         if (__state == 0UL || __result || map == null) return;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return;
 
+        bool hasCarrier = (__state & 0x8000000000000000UL) != 0UL;
         MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
-        int combinedEpoch = (_storageEpoch * 397) ^ (mData?.ItemChangeEpoch ?? 0);
+        int combinedEpoch = (_storageEpoch * 397) ^ (mData?.ItemChangeEpoch ?? 0) ^ (hasCarrier ? (_workEpoch * 7919) : 0);
         int uIdx = (int)(((__state * 0x9E3779B97F4A7C15UL) >> 52) & UnstorableMask);
         ref UnstorableSlot uSlot = ref UnstorableCache[uIdx];
         uSlot.Key = __state;

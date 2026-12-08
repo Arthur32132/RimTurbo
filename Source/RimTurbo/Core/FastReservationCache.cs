@@ -100,32 +100,32 @@ public static class FastReservationCache
         // Fast-path ReservationManager queries
         harmony.Patch(
             AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.IsReserved)),
-            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(IsReservedPrefix)));
+            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(IsReservedPrefix)) { priority = Priority.Last });
 
         harmony.Patch(
             AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.FirstRespectedReserver)),
-            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(FirstRespectedReserverPrefix)));
+            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(FirstRespectedReserverPrefix)) { priority = Priority.Last });
 
         harmony.Patch(
             AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.TryGetReserver)),
-            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(TryGetReserverPrefix)));
+            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(TryGetReserverPrefix)) { priority = Priority.Last });
 
         harmony.Patch(
             AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.ReservedBy), new[] { typeof(LocalTargetInfo), typeof(Pawn), typeof(Job) }),
-            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(ReservedByPrefix)));
+            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(ReservedByPrefix)) { priority = Priority.Last });
 
         harmony.Patch(
             AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.CanReserve)),
-            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(CanReservePrefix)));
+            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(CanReservePrefix)) { priority = Priority.Last });
 
         // Fast-path PhysicalInteractionReservationManager queries (called EVERY TICK in JobDriver fail conditions!)
         harmony.Patch(
             AccessTools.Method(typeof(PhysicalInteractionReservationManager), nameof(PhysicalInteractionReservationManager.FirstReserverOf)),
-            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(PhysFirstReserverPrefix)));
+            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(PhysFirstReserverPrefix)) { priority = Priority.Last });
 
         harmony.Patch(
             AccessTools.Method(typeof(PhysicalInteractionReservationManager), nameof(PhysicalInteractionReservationManager.IsReservedBy)),
-            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(PhysIsReservedByPrefix)));
+            prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(PhysIsReservedByPrefix)) { priority = Priority.Last });
     }
 
     public static void CaptureResCountPrefix(ReservationManager __instance, out int __state)
@@ -375,6 +375,7 @@ public static class FastReservationCache
         }
         if (target.HasThing && target.Thing is Building b && b.def.hasInteractionCell)
         {
+            if (ModCompatibility.MultiFloorSingleMapActive) return true;
             IntVec3 ic = b.InteractionCell;
             Building edifice = ic.GetEdifice(map);
             LocalTargetInfo checkTarget = edifice != null ? (LocalTargetInfo)edifice : (LocalTargetInfo)ic;

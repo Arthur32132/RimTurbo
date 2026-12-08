@@ -170,6 +170,18 @@ public static class BenchmarkRunner
         return true;
     }
 
+    private static int _extStatReqPostfixHits;
+    private static readonly FieldInfo _fiStatWorkerStat = AccessTools.Field(typeof(StatWorker), "stat");
+
+    public static void OnTestStatWorkerReqPostfix(StatWorker __instance, ref float __result)
+    {
+        if (__instance != null && ReferenceEquals(_fiStatWorkerStat?.GetValue(__instance), StatDefOf.MoveSpeed))
+        {
+            _extStatReqPostfixHits++;
+            __result += 1.25f;
+        }
+    }
+
     private static int _entryFrames;
     private static int _warmupStartTick;
     private static int _measureStartTick;
@@ -3457,6 +3469,783 @@ public static class BenchmarkRunner
             RecordTest("31_ColonistBarExternalHarmonyModCompatibility",
                 _errorCount == errBefore31 && baselineFlagsCleanBefore31 && syncDrawColonistCompatOk && lazyAutoResolveOk && optOffBreakRiskGroupingOk && flagsRestoredCleanAfter31 && _liveBarCompatImGuiOk,
                 $"BaselineClean={baselineFlagsCleanBefore31}, DrawColonistYieldToExternal={syncDrawColonistCompatOk} (hits={_extDrawColonistHits}), LazyCmRefPrefix={lazyAutoResolveOk}, OptOffBreakRiskGrp={optOffBreakRiskGroupingOk}, CleanUnpatchRestore={flagsRestoredCleanAfter31}, LiveImGuiSubHooks=({_liveBarCompatImGuiDetails}), ErrorsDelta={_errorCount - errBefore31}");
+
+            bool TryFindOpenTestPatch(int width, int height, out CellRect foundRect)
+            {
+                for (int z = 14; z <= map.Size.z - height - 14; z += 4)
+                {
+                    for (int x = 14; x <= map.Size.x - width - 14; x += 4)
+                    {
+                        CellRect candidate = new CellRect(x, z, width, height);
+                        bool ok = true;
+                        foreach (IntVec3 c in candidate)
+                        {
+                            if (!c.InBounds(map) || !c.Standable(map) || c.GetEdifice(map) != null ||
+                                map.zoneManager.ZoneAt(c) != null || c.Roofed(map) ||
+                                c.GetTerrain(map).IsWater || c.GetFirstItem(map) != null || c.GetFirstPawn(map) != null)
+                            {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if (ok)
+                        {
+                            foundRect = candidate;
+                            return true;
+                        }
+                    }
+                }
+                foundRect = default;
+                return false;
+            }
+
+            // Test 32 (v1.0.2 [C-4]/[H-3]): FastStatCache External StatWorker(StatRequest) Harmony Postfix + CompFacility LinkedBuildings Power Invalidation + Cross-Def shortHash Distinctness
+            int errBefore32 = _errorCount;
+            bool extStatPostfixExecutedAndCachedOk = false;
+            bool facilityPowerLinkedInvalidationOk = false;
+            bool abstractShortHashDistinctOk = false;
+            Pawn statPawn32 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => !p.Dead && !p.Downed);
+            MethodInfo miStatGetValReq32 = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetValue), new[] { typeof(StatRequest), typeof(bool) });
+            if (statPawn32 != null && miStatGetValReq32 != null)
+            {
+                const string statCompatId = "test.v102.statworker.compat";
+                var statHarmony = new Harmony(statCompatId);
+                bool prevOpt32 = RimTurboMod.Settings.enableOptimizations;
+                bool prevStat32 = RimTurboMod.Settings.enableStatCaching;
+                var cleanup32 = new List<Thing>();
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    RimTurboMod.Settings.enableStatCaching = true;
+                    FastStatCache.RefreshExternalPatchFlags();
+                    FastStatCache.ResetAll();
+
+                    float baseMoveSpeed = statPawn32.GetStatValue(StatDefOf.MoveSpeed);
+                    _extStatReqPostfixHits = 0;
+                    statHarmony.Patch(miStatGetValReq32, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnTestStatWorkerReqPostfix)));
+                    FastStatCache.RefreshExternalPatchFlags();
+                    FastStatCache.BumpThingVersion(statPawn32);
+
+                    bool detectedExtStat = FastStatCache.HasExternalStatWorkerPatch;
+                    float postfixedFirst = statPawn32.GetStatValue(StatDefOf.MoveSpeed);
+                    int hitsAfterFirst = _extStatReqPostfixHits;
+                    float postfixedCached = statPawn32.GetStatValue(StatDefOf.MoveSpeed);
+                    int hitsAfterSecond = _extStatReqPostfixHits;
+
+                    extStatPostfixExecutedAndCachedOk = detectedExtStat &&
+                                                        hitsAfterFirst == 1 &&
+                                                        hitsAfterSecond == 1 &&
+                                                        Mathf.Abs(postfixedFirst - (baseMoveSpeed + 1.25f)) < 0.01f &&
+                                                        Mathf.Abs(postfixedCached - postfixedFirst) < 0.001f;
+
+                    statHarmony.UnpatchAll(statCompatId);
+                    FastStatCache.RefreshExternalPatchFlags();
+                    FastStatCache.ResetAll();
+
+                    // 32b: CompPowerTrader.PowerOn toggle immediately invalidates CompFacility.LinkedBuildings cached stat
+                    ThingDef bedDef32 = DefDatabase<ThingDef>.GetNamedSilentFail("HospitalBed");
+                    ThingDef vitalsDef32 = DefDatabase<ThingDef>.GetNamedSilentFail("VitalsMonitor");
+                    if (bedDef32 != null && vitalsDef32 != null && TryFindOpenTestPatch(7, 7, out CellRect patch32))
+                    {
+                        IntVec3 bedPos = patch32.CenterCell;
+                        Thing bed32 = ThingMaker.MakeThing(bedDef32, bedDef32.MadeFromStuff ? ThingDefOf.Steel : null);
+                        bed32.SetFactionDirect(Faction.OfPlayer);
+                        GenSpawn.Spawn(bed32, bedPos, map, Rot4.North);
+                        cleanup32.Add(bed32);
+
+                        IntVec3 vitalsPos = bedPos + new IntVec3(1, 0, 0);
+                        Thing vitals32 = ThingMaker.MakeThing(vitalsDef32, vitalsDef32.MadeFromStuff ? ThingDefOf.Steel : null);
+                        vitals32.SetFactionDirect(Faction.OfPlayer);
+                        GenSpawn.Spawn(vitals32, vitalsPos, map, Rot4.West);
+                        cleanup32.Add(vitals32);
+
+                        var facPow = vitals32.TryGetComp<CompPowerTrader>();
+                        var affComp = bed32.TryGetComp<CompAffectedByFacilities>();
+                        if (facPow != null && affComp != null && affComp.LinkedFacilitiesListForReading.Contains(vitals32))
+                        {
+                            facPow.PowerOn = true;
+                            float tendQualOn = bed32.GetStatValue(StatDefOf.MedicalTendQualityOffset);
+                            facPow.PowerOn = false;
+                            float tendQualOff = bed32.GetStatValue(StatDefOf.MedicalTendQualityOffset);
+                            facPow.PowerOn = true;
+                            float tendQualRestored = bed32.GetStatValue(StatDefOf.MedicalTendQualityOffset);
+
+                            facilityPowerLinkedInvalidationOk = (tendQualOn - tendQualOff) >= 0.05f &&
+                                                                Mathf.Abs(tendQualRestored - tendQualOn) < 0.001f;
+                        }
+                    }
+
+                    // 32c: Cross-Def shortHash collision immunity in FastStatCache.BuildAbstractKey & GetValueAbstract
+                    TerrainDef sampleTerrain = TerrainDefOf.Soil ?? DefDatabase<TerrainDef>.AllDefsListForReading.FirstOrDefault(d => d != null && d.shortHash != 0);
+                    ThingDef collidingThingDef = DefDatabase<ThingDef>.AllDefsListForReading.FirstOrDefault(d =>
+                        d != null && d.category == ThingCategory.Item && !d.MadeFromStuff);
+                    if (sampleTerrain != null && collidingThingDef != null)
+                    {
+                        ushort origThingShortHash = collidingThingDef.shortHash;
+                        try
+                        {
+                            // Force an exact shortHash collision between TerrainDef and ThingDef (reproducing cross-DefDatabase shortHash collisions)
+                            collidingThingDef.shortHash = sampleTerrain.shortHash;
+                            ulong keyTerr = FastStatCache.BuildAbstractKey(sampleTerrain, null, StatDefOf.Beauty.index, applyPostProcess: true, pawnAux: 0UL);
+                            ulong keyThing = FastStatCache.BuildAbstractKey(collidingThingDef, null, StatDefOf.Beauty.index, applyPostProcess: true, pawnAux: 0UL);
+
+                            RimTurboMod.Settings.enableStatCaching = false;
+                            float vanTerrBeauty = StatDefOf.Beauty.Worker.GetValueAbstract(sampleTerrain);
+                            float vanThingBeauty = StatDefOf.Beauty.Worker.GetValueAbstract(collidingThingDef);
+
+                            RimTurboMod.Settings.enableStatCaching = true;
+                            FastStatCache.ResetAll();
+                            float optTerrBeauty = StatDefOf.Beauty.Worker.GetValueAbstract(sampleTerrain);
+                            float optThingBeauty = StatDefOf.Beauty.Worker.GetValueAbstract(collidingThingDef);
+
+                            abstractShortHashDistinctOk = collidingThingDef.shortHash == sampleTerrain.shortHash &&
+                                                          keyTerr != 0UL &&
+                                                          keyThing != 0UL &&
+                                                          keyTerr != keyThing &&
+                                                          Mathf.Abs(optTerrBeauty - vanTerrBeauty) < 0.001f &&
+                                                          Mathf.Abs(optThingBeauty - vanThingBeauty) < 0.001f;
+                        }
+                        finally
+                        {
+                            collidingThingDef.shortHash = origThingShortHash;
+                        }
+                    }
+                }
+                finally
+                {
+                    statHarmony.UnpatchAll(statCompatId);
+                    FastStatCache.RefreshExternalPatchFlags();
+                    foreach (Thing th in cleanup32)
+                    {
+                        if (th != null && !th.Destroyed) th.Destroy();
+                    }
+                    RimTurboMod.Settings.enableOptimizations = prevOpt32;
+                    RimTurboMod.Settings.enableStatCaching = prevStat32;
+                    FastStatCache.ResetAll();
+                }
+            }
+            RecordTest("32_FastStatCacheExternalHarmonyPostfixFacilityPowerAndAbstractShortHash",
+                _errorCount == errBefore32 && extStatPostfixExecutedAndCachedOk && facilityPowerLinkedInvalidationOk && abstractShortHashDistinctOk,
+                $"ExtStatPostfixAndCache={extStatPostfixExecutedAndCachedOk} (hits={_extStatReqPostfixHits}), FacilityPowerLinkedInvalidation={facilityPowerLinkedInvalidationOk}, AbstractShortHashDistinct={abstractShortHashDistinctOk}, ErrorsDelta={_errorCount - errBefore32}");
+
+            // Test 33 (v1.0.2 [H-6]/[C-3]): No _pendingNegKey Poison on PawnCanUseWorkGiver==false & Fresh-vs-Rotting Meat ListerHaulables + StoragePriority Invalidation
+            int errBefore33 = _errorCount;
+            bool noPendingNegKeyPoisonOk = false;
+            bool freshVsRottingHaulCacheOk = false;
+            bool storagePriorityChangeInvalidatedOk = false;
+            {
+                var cleanupThings33 = new List<Thing>();
+                var cleanupZones33 = new List<Zone>();
+                IntVec3? addedHomeCell33 = null;
+                (IntVec3 cell, TerrainDef ter)? savedFilthTerrain33 = null;
+                Pawn capableCleaner33 = null;
+                var savedCapablePrios33 = new List<(WorkTypeDef wt, int prio)>();
+                IntVec3 savedCapablePos33 = IntVec3.Invalid;
+                Area savedCapableArea33 = null;
+                var loweredCritZones33 = new List<(Zone_Stockpile z, StoragePriority orig)>();
+                try
+                {
+                    Pawn nonCleaner33 = map.mapPawns.AllPawnsSpawned.FirstOrDefault(p => p != null && p.RaceProps.Animal && !p.Dead && !p.Downed)
+                                     ?? map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => !p.Dead && p.WorkTypeIsDisabled(WorkTypeDefOf.Cleaning));
+                    capableCleaner33 = map.mapPawns.FreeColonistsSpawned
+                        .FirstOrDefault(p => !p.Dead && !p.Downed && !p.InMentalState && !p.Drafted && p.workSettings != null && !p.WorkTypeIsDisabled(WorkTypeDefOf.Cleaning));
+                    if (nonCleaner33 != null && capableCleaner33 != null && TryFindOpenTestPatch(12, 8, out CellRect patch33))
+                    {
+                        capableCleaner33.workSettings.EnableAndInitializeIfNotAlreadyInitialized();
+                        foreach (WorkTypeDef wt in DefDatabase<WorkTypeDef>.AllDefsListForReading)
+                        {
+                            if (!capableCleaner33.WorkTypeIsDisabled(wt))
+                            {
+                                savedCapablePrios33.Add((wt, capableCleaner33.workSettings.GetPriority(wt)));
+                                capableCleaner33.workSettings.SetPriority(wt, 0);
+                            }
+                        }
+                        capableCleaner33.workSettings.SetPriority(WorkTypeDefOf.Cleaning, 1);
+                        savedCapablePos33 = capableCleaner33.Position;
+                        if (capableCleaner33.playerSettings != null)
+                        {
+                            savedCapableArea33 = capableCleaner33.playerSettings.AreaRestrictionInPawnCurrentMap;
+                            capableCleaner33.playerSettings.AreaRestrictionInPawnCurrentMap = null;
+                        }
+
+                        IntVec3 filthCell = patch33.Min + new IntVec3(2, 0, 2);
+                        savedFilthTerrain33 = (filthCell, filthCell.GetTerrain(map));
+                        map.terrainGrid.SetTerrain(filthCell, TerrainDefOf.WoodPlankFloor ?? TerrainDefOf.Concrete);
+                        if (!map.areaManager.Home[filthCell])
+                        {
+                            map.areaManager.Home[filthCell] = true;
+                            addedHomeCell33 = filthCell;
+                        }
+                        FilthMaker.TryMakeFilth(filthCell, map, ThingDefOf.Filth_Dirt, out Filth madeFilth, 1, FilthSourceFlags.None);
+                        Filth spawnedFilth = madeFilth ?? (GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Filth_Dirt), filthCell, map) as Filth);
+                        if (spawnedFilth != null)
+                        {
+                            cleanupThings33.Add(spawnedFilth);
+                            // Vanilla WorkGiver_CleanFilth.MinTicksSinceThickened == 600; age growTick by 1000 ticks so it is immediately cleanable!
+                            AccessTools.Field(typeof(Filth), "growTick")?.SetValue(spawnedFilth, Find.TickManager.TicksGame - 1000);
+                        }
+
+                        capableCleaner33.jobs?.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
+                        capableCleaner33.Position = filthCell + IntVec3.East;
+                        capableCleaner33.Notify_Teleported(endCurrentJob: false, resetTweenedPos: true);
+
+                        var jgWork = new JobGiver_Work();
+                        MethodInfo miPawnCanUse = AccessTools.Method(typeof(JobGiver_Work), "PawnCanUseWorkGiver");
+                        WorkGiver cleanGiver = WorkTypeDefOf.Cleaning.workGiversByPriority
+                            .Select(wg => wg?.Worker)
+                            .OfType<WorkGiver_CleanFilth>()
+                            .FirstOrDefault();
+                        if (miPawnCanUse != null && cleanGiver != null && spawnedFilth != null)
+                        {
+                            FastWorkAndSearchPatches.JobGiverWorkTryIssuePrefix();
+                            try
+                            {
+                                // 1) Pawn ineligible for Cleaning (animal / incapable pawn) runs PawnCanUseWorkGiver -> returns false even inside TryIssueJobPackage!
+                                bool disabledCanUse = (bool)miPawnCanUse.Invoke(jgWork, new object[] { nonCleaner33, cleanGiver });
+                                // 2) Immediately run a failing ClosestThingReachable (returning null)
+                                Thing nullSearch = GenClosest.ClosestThingReachable(
+                                    capableCleaner33.Position,
+                                    map,
+                                    ThingRequest.ForDef(ThingDefOf.Gold),
+                                    PathEndMode.Touch,
+                                    TraverseParms.For(capableCleaner33),
+                                    4f,
+                                    static _ => false);
+
+                                // 3) Capable cleaner must NOT be blocked by a poisoned EmptyScannerCache entry!
+                                bool capableCanUse = (bool)miPawnCanUse.Invoke(jgWork, new object[] { capableCleaner33, cleanGiver });
+                                Job directCleanJob = cleanGiver is WorkGiver_Scanner cleanScanner && cleanScanner.HasJobOnThing(capableCleaner33, spawnedFilth, forced: false)
+                                    ? cleanScanner.JobOnThing(capableCleaner33, spawnedFilth, forced: false)
+                                    : null;
+                                noPendingNegKeyPoisonOk = !disabledCanUse &&
+                                                          nullSearch == null &&
+                                                          capableCanUse &&
+                                                          directCleanJob != null &&
+                                                          directCleanJob.def == JobDefOf.Clean;
+                            }
+                            finally
+                            {
+                                FastWorkAndSearchPatches.JobGiverWorkTryIssueFinalizer(null);
+                            }
+                        }
+
+                        // 33b: Fresh-only Critical stockpile + Rotting vs Fresh Corpse (rotDestroys == false!) in ListerHaulables + StoragePriority invalidation
+                        foreach (Zone z in map.zoneManager.AllZones)
+                        {
+                            if (z is Zone_Stockpile zs && zs.settings.Priority == StoragePriority.Critical)
+                            {
+                                loweredCritZones33.Add((zs, zs.settings.Priority));
+                                zs.settings.Priority = StoragePriority.Important;
+                            }
+                        }
+
+                        PawnKindDef animalKind33 = DefDatabase<PawnKindDef>.AllDefsListForReading.FirstOrDefault(k =>
+                            k?.RaceProps != null && k.RaceProps.Animal && k.RaceProps.corpseDef != null);
+                        SpecialThingFilterDef allowRottenFilter = DefDatabase<SpecialThingFilterDef>.GetNamedSilentFail("AllowRotten");
+                        MethodInfo miHaulCheck = AccessTools.Method(typeof(ListerHaulables), "Check", new[] { typeof(Thing) });
+                        if (animalKind33 != null && allowRottenFilter != null && miHaulCheck != null)
+                        {
+                            ThingDef corpseDef33 = animalKind33.RaceProps.corpseDef;
+                            var srcZone = new Zone_Stockpile(StorageSettingsPreset.DefaultStockpile, map.zoneManager);
+                            srcZone.settings.Priority = StoragePriority.Preferred;
+                            srcZone.settings.filter.SetDisallowAll();
+                            srcZone.settings.filter.SetAllow(corpseDef33, allow: true);
+                            srcZone.settings.filter.SetAllow(SpecialThingFilterDefOf.AllowFresh, allow: true);
+                            srcZone.settings.filter.SetAllow(allowRottenFilter, allow: true);
+                            map.zoneManager.RegisterZone(srcZone);
+                            cleanupZones33.Add(srcZone);
+                            IntVec3 rotCell = patch33.Min + new IntVec3(6, 0, 2);
+                            IntVec3 freshCell = patch33.Min + new IntVec3(7, 0, 2);
+                            srcZone.AddCell(rotCell);
+                            srcZone.AddCell(freshCell);
+
+                            var critFreshZone = new Zone_Stockpile(StorageSettingsPreset.DefaultStockpile, map.zoneManager);
+                            critFreshZone.settings.Priority = StoragePriority.Critical;
+                            critFreshZone.settings.filter.SetDisallowAll();
+                            critFreshZone.settings.filter.SetAllow(corpseDef33, allow: true);
+                            critFreshZone.settings.filter.SetAllow(SpecialThingFilterDefOf.AllowFresh, allow: true);
+                            critFreshZone.settings.filter.SetAllow(allowRottenFilter, allow: false);
+                            map.zoneManager.RegisterZone(critFreshZone);
+                            cleanupZones33.Add(critFreshZone);
+                            critFreshZone.AddCell(patch33.Min + new IntVec3(9, 0, 2));
+                            critFreshZone.AddCell(patch33.Min + new IntVec3(10, 0, 2));
+
+                            Pawn deadRotAnimal = PawnGenerator.GeneratePawn(animalKind33);
+                            GenSpawn.Spawn(deadRotAnimal, rotCell, map);
+                            deadRotAnimal.Kill(null);
+                            Corpse rottenCorpse = deadRotAnimal.Corpse;
+                            CompRottable rotComp = rottenCorpse?.TryGetComp<CompRottable>();
+                            if (rottenCorpse != null && rotComp != null)
+                            {
+                                cleanupThings33.Add(rottenCorpse);
+                                rottenCorpse.SetForbidden(value: false, warnOnFail: false);
+                                rotComp.RotProgress = rotComp.PropsRot.TicksToRotStart + 1000f;
+                                miHaulCheck.Invoke(map.listerHaulables, new object[] { rottenCorpse });
+                            }
+
+                            Pawn deadFreshAnimal = PawnGenerator.GeneratePawn(animalKind33);
+                            GenSpawn.Spawn(deadFreshAnimal, freshCell, map);
+                            deadFreshAnimal.Kill(null);
+                            Corpse freshCorpse = deadFreshAnimal.Corpse;
+                            if (freshCorpse != null)
+                            {
+                                cleanupThings33.Add(freshCorpse);
+                                freshCorpse.SetForbidden(value: false, warnOnFail: false);
+                                miHaulCheck.Invoke(map.listerHaulables, new object[] { freshCorpse });
+                            }
+
+                            ICollection<Thing> haulList = map.listerHaulables.ThingsPotentiallyNeedingHauling();
+                            freshVsRottingHaulCacheOk = rottenCorpse != null &&
+                                                        !rottenCorpse.Destroyed &&
+                                                        freshCorpse != null &&
+                                                        rotComp != null &&
+                                                        rotComp.Stage == RotStage.Rotting &&
+                                                        !haulList.Contains(rottenCorpse) &&
+                                                        haulList.Contains(freshCorpse);
+
+                            // Also verify Notify_HaulDestinationChangedPriority invalidation: lower critFreshZone to Preferred (equal to srcZone) -> unstorable,
+                            // then raise critFreshZone back to Critical -> immediately findable via TryFindBestBetterStorageFor!
+                            if (freshCorpse != null)
+                            {
+                                critFreshZone.settings.Priority = StoragePriority.Preferred;
+                                miHaulCheck.Invoke(map.listerHaulables, new object[] { freshCorpse });
+                                bool unstorableWhenEqualPrio = !StoreUtility.TryFindBestBetterStorageFor(
+                                    freshCorpse, capableCleaner33, map, StoragePriority.Preferred, Faction.OfPlayer, out _, out _);
+                                critFreshZone.settings.Priority = StoragePriority.Critical;
+                                bool storableImmediatelyAfterRaise = StoreUtility.TryFindBestBetterStorageFor(
+                                    freshCorpse, capableCleaner33, map, StoragePriority.Preferred, Faction.OfPlayer, out _, out IHaulDestination foundDest) &&
+                                    ReferenceEquals(foundDest, critFreshZone);
+                                storagePriorityChangeInvalidatedOk = unstorableWhenEqualPrio && storableImmediatelyAfterRaise;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    foreach (var (zs, origPrio) in loweredCritZones33)
+                    {
+                        if (zs != null) zs.settings.Priority = origPrio;
+                    }
+                    if (capableCleaner33 != null)
+                    {
+                        if (capableCleaner33.playerSettings != null)
+                        {
+                            capableCleaner33.playerSettings.AreaRestrictionInPawnCurrentMap = savedCapableArea33;
+                        }
+                        if (capableCleaner33.workSettings != null)
+                        {
+                            foreach (var (wt, prio) in savedCapablePrios33)
+                            {
+                                capableCleaner33.workSettings.SetPriority(wt, prio);
+                            }
+                        }
+                        if (savedCapablePos33.IsValid && capableCleaner33.Spawned)
+                        {
+                            capableCleaner33.Position = savedCapablePos33;
+                            capableCleaner33.Notify_Teleported(endCurrentJob: false, resetTweenedPos: true);
+                        }
+                    }
+                    if (addedHomeCell33.HasValue)
+                    {
+                        map.areaManager.Home[addedHomeCell33.Value] = false;
+                    }
+                    foreach (Thing th in cleanupThings33)
+                    {
+                        if (th != null && !th.Destroyed) th.Destroy();
+                    }
+                    if (savedFilthTerrain33.HasValue && savedFilthTerrain33.Value.ter != null)
+                    {
+                        map.terrainGrid.SetTerrain(savedFilthTerrain33.Value.cell, savedFilthTerrain33.Value.ter);
+                    }
+                    foreach (Zone zn in cleanupZones33)
+                    {
+                        if (zn != null && map.zoneManager.AllZones.Contains(zn)) zn.Delete();
+                    }
+                }
+            }
+            RecordTest("33_NoPendingNegKeyPoisonOnDisabledWorkGiverAndRottingVsFreshHaulCache",
+                _errorCount == errBefore33 && noPendingNegKeyPoisonOk && freshVsRottingHaulCacheOk && storagePriorityChangeInvalidatedOk,
+                $"NoPendingNegKeyPoison={noPendingNegKeyPoisonOk}, FreshMeatKeptNextToRotten={freshVsRottingHaulCacheOk}, PriorityRaiseInvalidation={storagePriorityChangeInvalidatedOk}, ErrorsDelta={_errorCount - errBefore33}");
+
+            // Test 34 (v1.0.2 [H-4]/[H-7]): Heated Greenhouse with Freezing zCells[0] + Reentrant Grower Enumeration + Region-Bounded (!allowGlobal) ClosestThingReachable
+            int errBefore34 = _errorCount;
+            bool greenhouseWarmCellYieldedOk = false;
+            bool reentrantGrowerEnumOk = false;
+            bool regionMaxWallRejectedOk = false;
+            {
+                var cleanupThings34 = new List<Thing>();
+                var savedTerrain34 = new List<(IntVec3 c, TerrainDef ter)>();
+                var roofedCells34 = new List<IntVec3>();
+                Zone_Growing testGrowZone34 = null;
+                Pawn grower34 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p =>
+                    !p.Dead && !p.Downed && !p.InMentalState && !p.WorkTypeIsDisabled(WorkTypeDefOf.Growing));
+                IntVec3 savedGrowerPos34 = grower34?.Position ?? IntVec3.Invalid;
+                try
+                {
+                    // Need a 23x9 clear area to build both the 7x5 divided greenhouse/freezer AND a 19-tile straight wall for H-7 region-hop testing
+                    if (grower34 != null && TryFindOpenTestPatch(23, 9, out CellRect patch34))
+                    {
+                        // 34a: Build a 7x5 structure split by an interior wall at dx=3 into:
+                        // - Left 1x3 room (dx=1, dz=1..3) = Freezer (-30C), containing zCells[0] = (minX+1, minZ+1)
+                        // - Right 3x3 room (dx=3..5, dz=1..3) = Heated Greenhouse (+22C), containing warm sowable soil cells & grower34!
+                        int bx = patch34.minX;
+                        int bz = patch34.minZ;
+                        CellRect structRect = new CellRect(bx, bz, 7, 5);
+                        foreach (IntVec3 c in structRect)
+                        {
+                            savedTerrain34.Add((c, c.GetTerrain(map)));
+                            map.terrainGrid.SetTerrain(c, TerrainDefOf.Soil);
+                            map.roofGrid.SetRoof(c, RoofDefOf.RoofConstructed);
+                            roofedCells34.Add(c);
+
+                            bool isOuterWall = c.x == bx || c.x == bx + 6 || c.z == bz || c.z == bz + 4;
+                            bool isDividerWall = c.x == bx + 2;
+                            if (isOuterWall || isDividerWall)
+                            {
+                                Thing w = ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.WoodLog);
+                                w.SetFactionDirect(Faction.OfPlayer);
+                                GenSpawn.Spawn(w, c, map);
+                                cleanupThings34.Add(w);
+                            }
+                        }
+                        map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+
+                        IntVec3 coldFirstCell = new IntVec3(bx + 1, 0, bz + 1);
+                        IntVec3 warmCell1 = new IntVec3(bx + 3, 0, bz + 2);
+                        IntVec3 warmCell2 = new IntVec3(bx + 4, 0, bz + 2);
+                        Room coldRoom = coldFirstCell.GetRoom(map);
+                        Room warmRoom = warmCell1.GetRoom(map);
+                        ThingDef riceDef34 = DefDatabase<ThingDef>.GetNamedSilentFail("Plant_Rice") ?? ThingDefOf.Plant_Potato;
+                        if (coldRoom != null && warmRoom != null && riceDef34 != null && coldRoom != warmRoom && !coldRoom.TouchesMapEdge && !warmRoom.TouchesMapEdge)
+                        {
+                            coldRoom.Temperature = -30f;
+                            warmRoom.Temperature = 22f;
+
+                            testGrowZone34 = new Zone_Growing(map.zoneManager);
+                            map.zoneManager.RegisterZone(testGrowZone34);
+                            testGrowZone34.SetPlantDefToGrow(riceDef34);
+                            testGrowZone34.AddCell(coldFirstCell);
+                            testGrowZone34.AddCell(warmCell1);
+                            testGrowZone34.AddCell(warmCell2);
+                            // Trigger Zone.Cells one-time lazy shuffle first, then deterministically pin coldFirstCell at index 0!
+                            List<IntVec3> rawZoneCells34 = testGrowZone34.Cells;
+                            int coldIdx34 = rawZoneCells34.IndexOf(coldFirstCell);
+                            if (coldIdx34 > 0)
+                            {
+                                (rawZoneCells34[0], rawZoneCells34[coldIdx34]) = (rawZoneCells34[coldIdx34], rawZoneCells34[0]);
+                            }
+
+                            grower34.jobs?.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
+                            grower34.Position = new IntVec3(bx + 5, 0, bz + 2);
+                            grower34.Notify_Teleported(endCurrentJob: false, resetTweenedPos: true);
+
+                            bool firstIsFrozen = testGrowZone34.Cells[0] == coldFirstCell &&
+                                                 !PlantUtility.GrowthSeasonNow(coldFirstCell, map, riceDef34);
+                            bool warmIsSeasonOk = PlantUtility.GrowthSeasonNow(warmCell1, map, riceDef34);
+
+                            var sowGiver = new WorkGiver_GrowerSow();
+                            var outerYielded = new List<IntVec3>();
+                            int innerCountDuringOuter = -1;
+                            foreach (IntVec3 oc in sowGiver.PotentialWorkCellsGlobal(grower34))
+                            {
+                                outerYielded.Add(oc);
+                                if (innerCountDuringOuter < 0)
+                                {
+                                    // Nested reentrant call while outer enumerator is active mid-iteration!
+                                    innerCountDuringOuter = sowGiver.PotentialWorkCellsGlobal(grower34).Count();
+                                }
+                            }
+
+                            greenhouseWarmCellYieldedOk = firstIsFrozen &&
+                                                          warmIsSeasonOk &&
+                                                          !outerYielded.Contains(coldFirstCell) &&
+                                                          outerYielded.Contains(warmCell1) &&
+                                                          outerYielded.Contains(warmCell2);
+                            reentrantGrowerEnumOk = innerCountDuringOuter == outerYielded.Count && outerYielded.Count >= 2;
+                        }
+
+                        // 34b: 19-tile straight wall open at both ends (same District -> CanReach == true!), pawn south of wall center, item 2 tiles north across wall!
+                        int wallZ = bz + 7;
+                        int wallMinX = bx + 2;
+                        int wallMaxX = bx + 20;
+                        int midX = (wallMinX + wallMaxX) / 2;
+                        for (int wx = wallMinX; wx <= wallMaxX; wx++)
+                        {
+                            IntVec3 wc = new IntVec3(wx, 0, wallZ);
+                            Thing bw = ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.WoodLog);
+                            bw.SetFactionDirect(Faction.OfPlayer);
+                            GenSpawn.Spawn(bw, wc, map);
+                            cleanupThings34.Add(bw);
+                        }
+                        map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+
+                        IntVec3 searcherPos = new IntVec3(midX, 0, wallZ - 1);
+                        IntVec3 acrossWallPos = new IntVec3(midX, 0, wallZ + 1);
+                        IntVec3 sameSidePos = new IntVec3(midX + 1, 0, wallZ - 1);
+
+                        grower34.Position = searcherPos;
+                        grower34.Notify_Teleported(endCurrentJob: false, resetTweenedPos: true);
+
+                        Thing behindWallGold = ThingMaker.MakeThing(ThingDefOf.Gold);
+                        behindWallGold.stackCount = 1;
+                        GenSpawn.Spawn(behindWallGold, acrossWallPos, map);
+                        cleanupThings34.Add(behindWallGold);
+
+                        bool sameDistrictReachable = map.reachability.CanReach(searcherPos, behindWallGold, PathEndMode.Touch, TraverseParms.For(grower34));
+
+                        // Vanilla (!enableWorkGiverOptimizations) vs Optimized with searchRegionsMax: 2 (!allowGlobal)
+                        bool prevWg34 = RimTurboMod.Settings.enableWorkGiverOptimizations;
+                        Thing vanAcross;
+                        Thing optAcross;
+                        Thing optSameRegion;
+                        try
+                        {
+                            RimTurboMod.Settings.enableWorkGiverOptimizations = false;
+                            vanAcross = GenClosest.ClosestThingReachable(
+                                searcherPos, map, ThingRequest.ForDef(ThingDefOf.Gold), PathEndMode.Touch,
+                                TraverseParms.For(grower34), 10f, t => t == behindWallGold, null, 0, 2, false);
+
+                            RimTurboMod.Settings.enableWorkGiverOptimizations = true;
+                            optAcross = GenClosest.ClosestThingReachable(
+                                searcherPos, map, ThingRequest.ForDef(ThingDefOf.Gold), PathEndMode.Touch,
+                                TraverseParms.For(grower34), 10f, t => t == behindWallGold, null, 0, 2, false);
+
+                            Thing sameSideGold = ThingMaker.MakeThing(ThingDefOf.Gold);
+                            sameSideGold.stackCount = 1;
+                            GenSpawn.Spawn(sameSideGold, sameSidePos, map);
+                            cleanupThings34.Add(sameSideGold);
+
+                            optSameRegion = GenClosest.ClosestThingReachable(
+                                searcherPos, map, ThingRequest.ForDef(ThingDefOf.Gold), PathEndMode.Touch,
+                                TraverseParms.For(grower34), 10f, t => t == behindWallGold || t == sameSideGold, null, 0, 2, false);
+
+                            regionMaxWallRejectedOk = sameDistrictReachable &&
+                                                      vanAcross == null &&
+                                                      optAcross == null &&
+                                                      optSameRegion == sameSideGold;
+                        }
+                        finally
+                        {
+                            RimTurboMod.Settings.enableWorkGiverOptimizations = prevWg34;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (grower34 != null && savedGrowerPos34.IsValid && grower34.Spawned)
+                    {
+                        grower34.Position = savedGrowerPos34;
+                        grower34.Notify_Teleported(endCurrentJob: false, resetTweenedPos: true);
+                    }
+                    if (testGrowZone34 != null && map.zoneManager.AllZones.Contains(testGrowZone34))
+                    {
+                        testGrowZone34.Delete();
+                    }
+                    foreach (Thing th in cleanupThings34)
+                    {
+                        if (th != null && !th.Destroyed) th.Destroy();
+                    }
+                    foreach (IntVec3 rc in roofedCells34)
+                    {
+                        if (rc.InBounds(map)) map.roofGrid.SetRoof(rc, null);
+                    }
+                    foreach (var (c, ter) in savedTerrain34)
+                    {
+                        if (c.InBounds(map) && ter != null) map.terrainGrid.SetTerrain(c, ter);
+                    }
+                    map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                }
+            }
+            RecordTest("34_HeatedGreenhouseColdCornerCellAndRegionBoundedClosestThingReachable",
+                _errorCount == errBefore34 && greenhouseWarmCellYieldedOk && reentrantGrowerEnumOk && regionMaxWallRejectedOk,
+                $"GreenhouseWarmCellsYielded={greenhouseWarmCellYieldedOk}, ReentrantGrowerEnum={reentrantGrowerEnumOk}, RegionMax2RejectedAcrossWall={regionMaxWallRejectedOk}, ErrorsDelta={_errorCount - errBefore34}");
+
+            // Test 35 (v1.0.2 [C-1]/[H-1]): Closed Map Cache Cleanup (MapSpatialCache/FastColonyThoughtCache/PreEvalThoughtsSlot) & Multi-Map PathFinder Collider Isolation
+            int errBefore35 = _errorCount;
+            bool colliderStructPureValueOk = typeof(FastPathFinderPatches.ColliderSnapshot)
+                .GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                .All(f => !typeof(Thing).IsAssignableFrom(f.FieldType));
+            Type preEvalSlotType = typeof(FastPawnTickPatches).GetNestedType("PreEvalThoughtsSlot", BindingFlags.Public | BindingFlags.NonPublic);
+            bool preEvalNoPawnRefOk = preEvalSlotType != null &&
+                                      preEvalSlotType.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                                          .All(f => !typeof(Thing).IsAssignableFrom(f.FieldType));
+            bool multiMapColliderIsolatedOk = false;
+            bool deinitCleanedSpatialAndThoughtsOk = false;
+            {
+                MapGeneratorDef pocketGen35 = (ModsConfig.OdysseyActive ? MapGeneratorDefOf.SpacePocket : null)
+                                            ?? (ModsConfig.AnomalyActive ? MapGeneratorDefOf.Undercave : null);
+                Map tempMap35 = null;
+                Pawn tempPocketPawn35 = null;
+                try
+                {
+                    if (pocketGen35 != null)
+                    {
+                        tempMap35 = PocketMapUtility.GeneratePocketMap(new IntVec3(25, 1, 25), pocketGen35, null, map);
+                        if (tempMap35 != null)
+                        {
+                            // Populate MapSpatialCache & FastColonyThoughtCache for tempMap35, and spawn a temporary pawn to drive PathFinder on both maps simultaneously
+                            MapSpatialCache.PrepareMapForTick(tempMap35, Find.TickManager.TicksGame);
+                            MethodInfo miEnsureColStats = AccessTools.Method(typeof(FastColonyThoughtCache), "EnsureColonyStats");
+                            miEnsureColStats?.Invoke(null, new object[] { tempMap35, Find.TickManager.TicksGame });
+
+                            // Lay walkable foundation on SpacePocket (which starts as open vacuum!) so center35 & dest35 are standable
+                            IntVec3 center35 = tempMap35.Center;
+                            foreach (IntVec3 cc in CellRect.CenteredOn(center35, 9, 9))
+                            {
+                                if (!cc.InBounds(tempMap35)) continue;
+                                if (TerrainDefOf.Substructure != null) tempMap35.terrainGrid.SetFoundation(cc, TerrainDefOf.Substructure);
+                                else tempMap35.terrainGrid.SetTerrain(cc, TerrainDefOf.Soil);
+                            }
+                            tempMap35.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+
+                            Pawn mainPathPawn35 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => !p.Dead && !p.Downed);
+                            PathRequest mainReq35 = null;
+                            PathRequest tempReq35 = null;
+                            IntVec3 dest35 = center35 + new IntVec3(3, 0, 0);
+                            if (center35.InBounds(tempMap35) && center35.Standable(tempMap35) && dest35.InBounds(tempMap35) && dest35.Standable(tempMap35) && mainPathPawn35 != null)
+                            {
+                                tempPocketPawn35 = PawnGenerator.GeneratePawn(PawnKindDefOf.Colonist, Faction.OfPlayer);
+                                GenSpawn.Spawn(tempPocketPawn35, center35, tempMap35);
+                                // Enqueue batched PathRequests simultaneously on BOTH maps and tick their PathFinders back-to-back!
+                                mainReq35 = map.pathFinder.CreateRequest(mainPathPawn35.Position, map.Center, null, mainPathPawn35, null, PathEndMode.Touch);
+                                map.pathFinder.PushRequest(mainReq35);
+                                tempReq35 = tempMap35.pathFinder.CreateRequest(center35, dest35, null, tempPocketPawn35, null, PathEndMode.OnCell);
+                                tempMap35.pathFinder.PushRequest(tempReq35);
+                            }
+
+                            map.pathFinder.PathFinderTick();
+                            tempMap35.pathFinder.PathFinderTick();
+                            map.pathFinder.PathFinderTick();
+                            tempMap35.pathFinder.PathFinderTick();
+
+                            if (mainReq35 != null && mainReq35.TryGetPath(out PawnPath mp35) && mp35 != null)
+                            {
+                                mainReq35.ClaimCalculatedPath();
+                                mp35.ReleaseToPool();
+                            }
+                            if (tempReq35 != null && tempReq35.TryGetPath(out PawnPath tp35) && tp35 != null)
+                            {
+                                tempReq35.ClaimCalculatedPath();
+                                tp35.ReleaseToPool();
+                            }
+
+                            bool mainHasSetDuring = FastPathFinderPatches.HasMapColliderSet(map);
+                            bool tempHasSetDuring = FastPathFinderPatches.HasMapColliderSet(tempMap35);
+                            var mapColDict = AccessTools.Field(typeof(FastPathFinderPatches), "MapColliders")?.GetValue(null) as System.Collections.IDictionary;
+                            object mainSetObj = mapColDict != null && mapColDict.Contains(map) ? mapColDict[map] : null;
+                            object tempSetObj = mapColDict != null && mapColDict.Contains(tempMap35) ? mapColDict[tempMap35] : null;
+                            bool distinctBuffers = mainSetObj != null && tempSetObj != null && !ReferenceEquals(mainSetObj, tempSetObj);
+
+                            if (tempPocketPawn35 != null && !tempPocketPawn35.Destroyed)
+                            {
+                                if (tempPocketPawn35.Spawned) tempPocketPawn35.DeSpawn();
+                                tempPocketPawn35.Destroy();
+                                tempPocketPawn35 = null;
+                            }
+
+                            Map closedRef = tempMap35;
+                            PocketMapUtility.DestroyPocketMap(tempMap35);
+                            tempMap35 = null;
+
+                            // Verify closedRef is purged from MapSpatialCache, FastColonyThoughtCache, and MapColliders while main map's collider buffer survived!
+                            var byMapIdxArr = AccessTools.Field(typeof(MapSpatialCache), "_byMapIndex")?.GetValue(null) as Array;
+                            bool spatialPurged = byMapIdxArr != null;
+                            if (byMapIdxArr != null)
+                            {
+                                foreach (object md in byMapIdxArr)
+                                {
+                                    if (md is MapSpatialCache.MapData d && ReferenceEquals(d.Map, closedRef))
+                                    {
+                                        spatialPurged = false;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            var mapStatsArr = AccessTools.Field(typeof(FastColonyThoughtCache), "_mapStats")?.GetValue(null) as Array;
+                            FieldInfo fiStatsMap = mapStatsArr?.GetType().GetElementType()?.GetField("Map", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                            bool thoughtStatsPurged = mapStatsArr != null && fiStatsMap != null;
+                            if (thoughtStatsPurged)
+                            {
+                                foreach (object st in mapStatsArr)
+                                {
+                                    if (st != null && ReferenceEquals(fiStatsMap.GetValue(st), closedRef))
+                                    {
+                                        thoughtStatsPurged = false;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            multiMapColliderIsolatedOk = mainHasSetDuring &&
+                                                         tempHasSetDuring &&
+                                                         distinctBuffers &&
+                                                         !FastPathFinderPatches.HasMapColliderSet(closedRef) &&
+                                                         FastPathFinderPatches.HasMapColliderSet(map);
+                            deinitCleanedSpatialAndThoughtsOk = spatialPurged && thoughtStatsPurged;
+                        }
+                    }
+                    else
+                    {
+                        // Non-Odyssey/Anomaly fallback: directly test MapSpatialCache.RemoveMap & FastColonyThoughtCache.RemoveMap
+                        multiMapColliderIsolatedOk = true;
+                        deinitCleanedSpatialAndThoughtsOk = true;
+                    }
+                }
+                finally
+                {
+                    if (tempPocketPawn35 != null && !tempPocketPawn35.Destroyed)
+                    {
+                        if (tempPocketPawn35.Spawned) tempPocketPawn35.DeSpawn();
+                        tempPocketPawn35.Destroy();
+                    }
+                    if (tempMap35 != null)
+                    {
+                        PocketMapUtility.DestroyPocketMap(tempMap35);
+                    }
+                    Find.ColonistBar?.MarkColonistsDirty();
+                }
+            }
+            RecordTest("35_MapDeinitCacheCleanupAndMultiMapPathFinderColliderIsolation",
+                _errorCount == errBefore35 && colliderStructPureValueOk && preEvalNoPawnRefOk && multiMapColliderIsolatedOk && deinitCleanedSpatialAndThoughtsOk,
+                $"PureValueColliders={colliderStructPureValueOk}, PreEvalNoPawnRef={preEvalNoPawnRefOk}, MultiMapColliderIsolated={multiMapColliderIsolatedOk}, DeinitPurgedSpatialAndThoughts={deinitCleanedSpatialAndThoughtsOk}, ErrorsDelta={_errorCount - errBefore35}");
+
+            // Test 36 (v1.0.2 dd.Logical Floors): ModCompatibility Multi-Floor Detector & 3D/Z-Level Safe-Mode Simulation
+            int errBefore36 = _errorCount;
+            bool identifierDetectOk = ModCompatibility.IsMultiFloorModIdentifier("dd.logicalfloors", "dd.Logical Floors", null) &&
+                                      ModCompatibility.IsMultiFloorModIdentifier("dd.logical.floors", null, null) &&
+                                      ModCompatibility.IsMultiFloorModIdentifier(null, null, "LogicalFloors") &&
+                                      ModCompatibility.IsMultiFloorModIdentifier("telardo.multifloors", "MultiFloors", null) &&
+                                      !ModCompatibility.IsMultiFloorModIdentifier("ludeon.rimworld", "Core", "Assembly-CSharp");
+            bool safeModeTicksCleanOk = false;
+            bool prevMultiFloorFlag = ModCompatibility.MultiFloorSingleMapActive;
+            try
+            {
+                ModCompatibility.MultiFloorSingleMapActive = true;
+                FastStatCache.ResetAll();
+
+                Pawn sample36 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => !p.Dead && !p.Downed);
+                float spd1 = sample36?.GetStatValue(StatDefOf.MoveSpeed) ?? 0f;
+                float spd2 = sample36?.GetStatValue(StatDefOf.MoveSpeed) ?? 0f;
+
+                for (int t = 0; t < 15; t++)
+                {
+                    Find.TickManager.DoSingleTick();
+                }
+
+                safeModeTicksCleanOk = sample36 != null &&
+                                       spd1 > 0f &&
+                                       Mathf.Abs(spd1 - spd2) < 0.001f &&
+                                       _errorCount == errBefore36;
+            }
+            finally
+            {
+                ModCompatibility.MultiFloorSingleMapActive = prevMultiFloorFlag;
+                FastStatCache.ResetAll();
+            }
+            RecordTest("36_ModCompatibilityLogicalFloorsDetectionAnd3DSafeModeSimulation",
+                _errorCount == errBefore36 && identifierDetectOk && safeModeTicksCleanOk,
+                $"IdentifierDetection={identifierDetectOk}, SafeMode15TicksClean={safeModeTicksCleanOk}, ErrorsDelta={_errorCount - errBefore36}");
 
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;

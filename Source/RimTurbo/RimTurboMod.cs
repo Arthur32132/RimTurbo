@@ -19,7 +19,7 @@ public class RimTurboMod : Mod
     public RimTurboMod(ModContentPack content) : base(content)
     {
         Settings = GetSettings<RimTurboSettings>();
-        HarmonyInstance = new Harmony("rimturbo.perf17");
+        HarmonyInstance = new Harmony(ModCompatibility.RimTurboHarmonyId);
 
         if (GenCommandLine.TryGetCommandLineArg("rimturbo-bench", out string benchMode) && !string.IsNullOrWhiteSpace(benchMode))
         {
@@ -42,19 +42,9 @@ public class RimTurboMod : Mod
         {
             DeepTickProfiler.Install(HarmonyInstance);
         }
-
-        if (OptimizationsActive)
-        {
-            ApplyOptimizationPatches(HarmonyInstance);
-        }
-        else if (BenchMode == null)
-        {
-            // Still install UI overlay / Speed4 hook so user can toggle Settings live in-game
-            ApplyOptimizationPatches(HarmonyInstance);
-        }
     }
 
-    private static void ApplyOptimizationPatches(Harmony harmony)
+    internal static void ApplyOptimizationPatches(Harmony harmony)
     {
         SafeInstall("TurboSpinPool", () => TurboSpinPool.Install(harmony));
         SafeInstall("FastStatCache", () => FastStatCache.Install(harmony));
@@ -89,5 +79,37 @@ public class RimTurboMod : Mod
     public override void DoSettingsWindowContents(Rect inRect)
     {
         Settings.DoWindowContents(inRect);
+    }
+
+    public override void WriteSettings()
+    {
+        base.WriteSettings();
+        if (BenchMode == null)
+        {
+            OptimizationsActive = Settings.enableOptimizations;
+        }
+        TurboSpinPool.ApplyRuntimeOptimizationState(Settings.enableOptimizations && OptimizationsActive);
+        if (!Settings.enableOptimizations || !Settings.enableColonistBarGrouping)
+        {
+            ColonistBarGrouping.ResetAll();
+            Find.ColonistBar?.MarkColonistsDirty();
+        }
+    }
+}
+
+[StaticConstructorOnStartup]
+public static class RimTurboStartup
+{
+    static RimTurboStartup()
+    {
+        ModCompatibility.DetectLoadedMods();
+
+        Harmony harmony = RimTurboMod.HarmonyInstance;
+        if (harmony != null && (RimTurboMod.OptimizationsActive || RimTurboMod.BenchMode == null))
+        {
+            RimTurboMod.ApplyOptimizationPatches(harmony);
+        }
+
+        ModCompatibility.RefreshAllExternalPatchFlags();
     }
 }

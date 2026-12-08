@@ -23,13 +23,11 @@ public static class MapSpatialCache
         public int[] DirtyPawnCellIndices = new int[1024];
         public int DirtyPawnCellCount;
 
-        // Per-cell beauty cache (for cells without multi-tile things)
-        public float[] CellBeauty;
-        public int[] CellBeautyExpireTick;
+        // Per-cell beauty cache (for cells without multi-tile things): packed atomically as ((ulong)beautyBits << 32) | (uint)expireTick
+        public ulong[] CellBeautyPacked;
 
-        // Per-cell style dominance cache: tag = (ideoId << 20) | (StyleEpoch & 0xFFFFF)
-        public float[] CellStyleVal;
-        public int[] CellStyleTag;
+        // Per-cell style dominance cache: packed atomically as ((ulong)styleValBits << 32) | (uint)wantTag
+        public ulong[] CellStylePacked;
         public int StyleEpoch = 1;
 
         // Ritual lord, BloodRain, camera rect & constant-think-tree O(1) map flags
@@ -101,6 +99,26 @@ public static class MapSpatialCache
         }
     }
 
+    public static void RemoveMap(Map map)
+    {
+        if (map == null) return;
+        lock (_byMapIndex)
+        {
+            for (int i = 0; i < _byMapIndex.Length; i++)
+            {
+                if (_byMapIndex[i]?.Map == map)
+                {
+                    _byMapIndex[i] = null;
+                }
+            }
+            int idx = map.Index;
+            if ((uint)idx < (uint)_byMapIndex.Length)
+            {
+                _byMapIndex[idx] = null;
+            }
+        }
+    }
+
     [ThreadStatic]
     private static HashSet<Room> _tVisibleRooms;
 
@@ -149,12 +167,10 @@ public static class MapSpatialCache
                         ObstacleEpoch = epochBase,
                         ItemChangeEpoch = epochBase,
                         PawnCountPerCell = new byte[area],
-                        CellBeauty = new float[area],
-                        CellBeautyExpireTick = new int[area],
-                        CellStyleVal = new float[area],
-                        CellStyleTag = new int[area]
+                        CellBeautyPacked = new ulong[area],
+                        CellStylePacked = new ulong[area]
                     };
-                    Array.Fill(data.CellBeautyExpireTick, -1);
+                    Array.Fill(data.CellBeautyPacked, ulong.MaxValue);
                     _byMapIndex[idx] = data;
                 }
             }
@@ -200,9 +216,10 @@ public static class MapSpatialCache
         if (data == null || data.PreparedTick == ticksGame) return;
         data.PreparedTick = ticksGame;
 
-        // 1. Ensure RegionGrid & Reservation sets are up to date on main thread before any worker thread reads them
+        // 1. Ensure RegionGrid, Reservation sets & WealthWatcher are up to date on main thread before any worker thread reads them
         map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
         FastReservationCache.EnsureCleanOnMainThread(map);
+        _ = map.wealthWatcher?.WealthTotal;
 
         // 2. Sparse-clear previous tick's pawn cell counts & populate current spawned pawns
         byte[] counts = data.PawnCountPerCell;
@@ -375,9 +392,9 @@ public static class MapSpatialCache
         MapData data = arr[mIdx];
         if (data == null || data.Map != map) return;
         int cellIdx = map.cellIndices.CellToIndex(c);
-        if ((uint)cellIdx < (uint)data.CellBeautyExpireTick.Length)
+        if ((uint)cellIdx < (uint)data.CellBeautyPacked.Length)
         {
-            data.CellBeautyExpireTick[cellIdx] = -1;
+            Volatile.Write(ref data.CellBeautyPacked[cellIdx], ulong.MaxValue);
         }
     }
 
@@ -396,20 +413,26 @@ public static class MapSpatialCache
             AccessTools.Method(typeof(TerrainGrid), nameof(TerrainGrid.SetTerrain)),
             postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnTerrainChanged)));
 
+        var stackChanged = AccessTools.Method(typeof(ListerMergeables), nameof(ListerMergeables.Notify_ThingStackChanged));
+        if (stackChanged != null)
+        {
+            harmony.Patch(stackChanged, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnThingStackChanged)));
+        }
+
         // Replace BeautyUtility.AverageBeautyPerceptible with our thread-safe cell-cached implementation
         harmony.Patch(
             AccessTools.Method(typeof(BeautyUtility), nameof(BeautyUtility.AverageBeautyPerceptible)),
-            prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(AverageBeautyPerceptiblePrefix)));
+            prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(AverageBeautyPerceptiblePrefix)) { priority = Priority.Last });
 
         // Replace IdeoUtility.GetStyleDominanceFromCellsCenteredOn with our fast room/thread-safe implementation
         harmony.Patch(
             AccessTools.Method(typeof(IdeoUtility), nameof(IdeoUtility.GetStyleDominanceFromCellsCenteredOn)),
-            prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(GetStyleDominancePrefix)));
+            prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(GetStyleDominancePrefix)) { priority = Priority.Last });
 
         // Replace GenTicks.GetCameraUpdateRate with O(1) precomputed camera CellRect lookup
         harmony.Patch(
             AccessTools.Method(typeof(GenTicks), nameof(GenTicks.GetCameraUpdateRate)),
-            prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(GetCameraUpdateRatePrefix)));
+            prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(GetCameraUpdateRatePrefix)) { priority = Priority.Last });
 
         // Door open/close invalidation for line-of-sight & room caches
         var doorOpened = AccessTools.Method(typeof(MapEvents), nameof(MapEvents.Notify_DoorOpened));
@@ -419,7 +442,20 @@ public static class MapSpatialCache
 
         // Fast SteadyEnvironmentEffectsTick (eliminates ~38x/tick redundant TryRebuildDirtyRegionsAndRooms, TerrainAt, empty sandGrid/snowGrid/gasGrid ops!)
         var steadyTick = AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.SteadyEnvironmentEffectsTick));
-        if (steadyTick != null) harmony.Patch(steadyTick, prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(SteadyEnvironmentEffectsTickPrefix)));
+        if (steadyTick != null) harmony.Patch(steadyTick, prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(SteadyEnvironmentEffectsTickPrefix)) { priority = Priority.Last });
+    }
+
+    public static void OnThingStackChanged(Thing t)
+    {
+        if (t == null) return;
+        FastStatCache.BumpThingVersion(t);
+        FastWorkAndSearchPatches.BumpWorkEpoch();
+        Map map = t.Map;
+        if (map != null)
+        {
+            MapData d = GetOrCreate(map);
+            if (d != null) d.ItemChangeEpoch++;
+        }
     }
 
     private static float CalcMeltAmount(float temperature)
@@ -431,7 +467,7 @@ public static class MapSpatialCache
 
     public static bool SteadyEnvironmentEffectsTickPrefix(SteadyEnvironmentEffects __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null) return true;
         Map map = FieldAccess.SteadyEnvMap(__instance);
         if (map == null) return true;
 
@@ -629,7 +665,7 @@ public static class MapSpatialCache
 
     public static bool GetCameraUpdateRatePrefix(Thing thing, ref int __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || thing == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || thing == null) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         Map map = thing.Spawned ? thing.Map : thing.MapHeld;
@@ -774,7 +810,7 @@ public static class MapSpatialCache
 
     public static bool AverageBeautyPerceptiblePrefix(IntVec3 root, Map map, ref float __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || ModCompatibility.MultiFloorSingleMapActive)
         {
             return true;
         }
@@ -869,12 +905,13 @@ public static class MapSpatialCache
 
     private static float EvaluateCellBeautyCached(IntVec3 c, int cellIdx, Room cRoom, Map map, MapData data, int ticksGame, HashSet<Thing> countedMulti)
     {
-        if (data != null && (uint)cellIdx < (uint)data.CellBeautyExpireTick.Length)
+        if (data != null && (uint)cellIdx < (uint)data.CellBeautyPacked.Length)
         {
-            int exp = Volatile.Read(ref data.CellBeautyExpireTick[cellIdx]);
-            if (FieldAccess.IsTickValid(ticksGame, exp, 600))
+            ulong packed = Volatile.Read(ref data.CellBeautyPacked[cellIdx]);
+            int exp = (int)(uint)packed;
+            if (exp >= 0 && FieldAccess.IsTickValid(ticksGame, exp, 600))
             {
-                return data.CellBeauty[cellIdx];
+                return BitConverter.UInt32BitsToSingle((uint)(packed >> 32));
             }
         }
 
@@ -947,10 +984,10 @@ public static class MapSpatialCache
         }
 
         // Only cache cells without multi-tile buildings so deduplication across cells stays 100% exact!
-        if (!hasMultiTile && data != null && (uint)cellIdx < (uint)data.CellBeautyExpireTick.Length)
+        if (!hasMultiTile && data != null && (uint)cellIdx < (uint)data.CellBeautyPacked.Length)
         {
-            data.CellBeauty[cellIdx] = result;
-            Volatile.Write(ref data.CellBeautyExpireTick[cellIdx], ticksGame + 600);
+            ulong newPacked = ((ulong)BitConverter.SingleToUInt32Bits(result) << 32) | (uint)(ticksGame + 600);
+            Volatile.Write(ref data.CellBeautyPacked[cellIdx], newPacked);
         }
 
         return result;
@@ -958,7 +995,7 @@ public static class MapSpatialCache
 
     public static bool GetStyleDominancePrefix(IntVec3 center, IntVec3 rootCell, Map map, Ideo ideo, ref float __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableRoomAndGlowFastPath || map == null || ideo == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableRoomAndGlowFastPath || ModCompatibility.MultiFloorSingleMapActive || map == null || ideo == null)
         {
             return true;
         }
@@ -1067,13 +1104,14 @@ public static class MapSpatialCache
     {
         int cellIdx = map.cellIndices.CellToIndex(c);
         int wantTag = 0;
-        if (data != null && (uint)cellIdx < (uint)data.CellStyleTag.Length)
+        if (data != null && (uint)cellIdx < (uint)data.CellStylePacked.Length)
         {
             wantTag = ((ideo.id & 0x7FF) << 20) | (data.StyleEpoch & 0xFFFFF);
             if (wantTag == 0) wantTag = 1;
-            if (Volatile.Read(ref data.CellStyleTag[cellIdx]) == wantTag)
+            ulong packed = Volatile.Read(ref data.CellStylePacked[cellIdx]);
+            if ((int)(uint)packed == wantTag)
             {
-                return data.CellStyleVal[cellIdx];
+                return BitConverter.UInt32BitsToSingle((uint)(packed >> 32));
             }
         }
 
@@ -1095,8 +1133,8 @@ public static class MapSpatialCache
 
         if (wantTag != 0)
         {
-            data.CellStyleVal[cellIdx] = val;
-            Volatile.Write(ref data.CellStyleTag[cellIdx], wantTag);
+            ulong newPacked = ((ulong)BitConverter.SingleToUInt32Bits(val) << 32) | (uint)wantTag;
+            Volatile.Write(ref data.CellStylePacked[cellIdx], newPacked);
         }
         return val;
     }

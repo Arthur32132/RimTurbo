@@ -12,6 +12,7 @@ public static class FastThingCompPatches
 {
     private sealed class DefCompSchedule
     {
+        public ThingDef Def;
         public int ExpectedCompCount;
         public int[] TickIndices;
         public int[] TickIntervalIndices;
@@ -25,15 +26,35 @@ public static class FastThingCompPatches
     private static readonly ConcurrentDictionary<Type, bool> CompOverridesTickInterval = new();
     private static readonly ConcurrentDictionary<Type, (bool baseTick, bool baseInterval, bool baseRate)> ThingTypeBaseTickInfo = new();
 
+    private static MethodInfo _miThingWithCompsTick;
+    private static MethodInfo _miThingWithCompsTickInterval;
+    private static MethodInfo _miGatherableCompTick;
+    private static volatile bool _hasExtThingWithCompsTick;
+    private static volatile bool _hasExtThingWithCompsTickInterval;
+    private static volatile bool _hasExtGatherableCompTick;
+
+    public static void RefreshExternalPatchFlags()
+    {
+        _hasExtThingWithCompsTick = ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsTick);
+        _hasExtThingWithCompsTickInterval = ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsTickInterval);
+        _hasExtGatherableCompTick = ModCompatibility.HasExternalHarmonyPatch(_miGatherableCompTick);
+    }
+
     public static void Install(Harmony harmony)
     {
-        harmony.Patch(
-            AccessTools.Method(typeof(ThingWithComps), "Tick"),
-            prefix: new HarmonyMethod(typeof(FastThingCompPatches), nameof(ThingWithCompsTickPrefix)));
+        _miThingWithCompsTick = AccessTools.Method(typeof(ThingWithComps), "Tick");
+        _miThingWithCompsTickInterval = AccessTools.Method(typeof(ThingWithComps), "TickInterval", new[] { typeof(int) });
+        _miGatherableCompTick = AccessTools.Method(typeof(RimWorld.CompHasGatherableBodyResource), nameof(ThingComp.CompTick));
 
         harmony.Patch(
-            AccessTools.Method(typeof(ThingWithComps), "TickInterval", new[] { typeof(int) }),
-            prefix: new HarmonyMethod(typeof(FastThingCompPatches), nameof(ThingWithCompsTickIntervalPrefix)));
+            _miThingWithCompsTick,
+            prefix: new HarmonyMethod(typeof(FastThingCompPatches), nameof(ThingWithCompsTickPrefix)) { priority = Priority.Last });
+
+        harmony.Patch(
+            _miThingWithCompsTickInterval,
+            prefix: new HarmonyMethod(typeof(FastThingCompPatches), nameof(ThingWithCompsTickIntervalPrefix)) { priority = Priority.Last });
+
+        RefreshExternalPatchFlags();
     }
 
     private static bool DoesCompOverrideTick(Type t)
@@ -60,7 +81,7 @@ public static class FastThingCompPatches
     {
         ushort hash = instance.def.shortHash;
         DefCompSchedule sched = System.Threading.Volatile.Read(ref ByDefShortHash[hash]);
-        if (sched != null && sched.ExpectedCompCount == comps.Count)
+        if (sched != null && ReferenceEquals(sched.Def, instance.def) && sched.ExpectedCompCount == comps.Count)
         {
             return sched;
         }
@@ -93,6 +114,7 @@ public static class FastThingCompPatches
 
         sched = new DefCompSchedule
         {
+            Def = instance.def,
             ExpectedCompCount = comps.Count,
             TickIndices = tickIdx.Count == 0 ? Array.Empty<int>() : tickIdx.ToArray(),
             TickIntervalIndices = intervalIdx.Count == 0 ? Array.Empty<int>() : intervalIdx.ToArray(),
@@ -152,6 +174,7 @@ public static class FastThingCompPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsWorkerSafeGatherableComp(ThingComp c)
     {
+        if (_hasExtGatherableCompTick) return false;
         Type ct = c.GetType();
         return ct == typeof(RimWorld.CompShearable) || ct == typeof(RimWorld.CompMilkable);
     }
@@ -254,6 +277,7 @@ public static class FastThingCompPatches
 
         if (t is ThingWithComps twc)
         {
+            if (_hasExtThingWithCompsTick || _hasExtThingWithCompsTickInterval) return false;
             List<ThingComp> comps = twc.AllComps;
             DefCompSchedule sched = GetOrBuildSchedule(twc, comps);
             if (sched != null && sched.UsesBaseThingWithCompsTick && sched.TickIndices.Length == 0)
@@ -266,7 +290,7 @@ public static class FastThingCompPatches
                 // Has interval comps only — advance tickDelta inline using O(1) MapSpatialCache camera rect instead of CameraDriver.InViewOf!
                 int nextDelta = FieldAccess.ThingTickDelta(twc) + 1;
                 int rate;
-                if (sched.UsesBaseUpdateRateTicks && twc.Spawned && twc.Map != null)
+                if (!ModCompatibility.MultiFloorSingleMapActive && sched.UsesBaseUpdateRateTicks && twc.Spawned && twc.Map != null)
                 {
                     MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(twc.Map);
                     rate = (mData != null && mData.IsCurrentDrawnMap && mData.PaddedCameraRect.Contains(twc.Position))
@@ -330,7 +354,7 @@ public static class FastThingCompPatches
 
     public static bool ThingWithCompsTickPrefix(ThingWithComps __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _hasExtThingWithCompsTick) return true;
         TickCompsInline(__instance);
         return false;
     }
@@ -369,7 +393,7 @@ public static class FastThingCompPatches
 
     public static bool ThingWithCompsTickIntervalPrefix(ThingWithComps __instance, int delta)
     {
-        if (!RimTurboMod.Settings.enableOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _hasExtThingWithCompsTickInterval) return true;
         TickCompsIntervalInline(__instance, delta);
         return false;
     }

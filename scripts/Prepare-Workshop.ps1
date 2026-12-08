@@ -308,7 +308,7 @@ function Test-HasLeakedLocalBuildPath([string]$binaryPath) {
         return $false
     }
     $rawText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($binaryPath))
-    return [regex]::IsMatch($rawText, '(?i)[a-z]:\\[^\x00-\x1f"<>|]{3,200}')
+    return [regex]::IsMatch($rawText, '(?i)[a-z]:\\[a-z0-9_.\- ()][^\x00-\x1f"<>|:*?\uFFFD]{2,200}')
 }
 
 if (-not $SkipBuild -and -not $ValidateOnly) {

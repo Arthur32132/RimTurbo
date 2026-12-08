@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using HarmonyLib;
@@ -23,6 +24,7 @@ public static class TurboSpinPool
     {
         public Action<int> Action;
         public Action<int, int> SlottedAction;
+        public Exception CapturedException;
         public int TotalItems;
         public int BatchSize;
         public int ActiveWorkerLimit;
@@ -58,6 +60,11 @@ public static class TurboSpinPool
     private static int _pCoreLogicalCount;
     private static bool _mainThreadConfigured;
     private static bool _timerPeriodSet;
+    private static bool _processPriorityPromoted;
+    private static uint _origProcessPriorityClass;
+    private static UIntPtr _origMainThreadAffinity;
+    private static ThreadPriority _origMainThreadPriority = ThreadPriority.Normal;
+    private static int _mainThreadManagedId;
 
     internal static volatile bool RecordProfileTimings;
     internal static long ProfileStopwatchTicks;
@@ -111,6 +118,9 @@ public static class TurboSpinPool
 
     [DllImport("winmm.dll")]
     private static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint uPeriod);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetLogicalProcessorInformationEx(int relationshipType, IntPtr buffer, ref uint returnedLength);
@@ -205,39 +215,52 @@ public static class TurboSpinPool
         try
         {
             IntPtr hProc = GetCurrentProcess();
-            if (RimTurboMod.OptimizationsActive)
+            if (RimTurboMod.OptimizationsActive && (RimTurboMod.Settings == null || RimTurboMod.Settings.enableOptimizations))
             {
-                if (GetPriorityClass(hProc) == 0x20u)
+                uint curPrio = GetPriorityClass(hProc);
+                if (curPrio == 0x20u)
                 {
-                    SetPriorityClass(hProc, 0x8000u);
+                    if (_origProcessPriorityClass == 0u) _origProcessPriorityClass = curPrio;
+                    if (SetPriorityClass(hProc, 0x8000u))
+                    {
+                        _processPriorityPromoted = true;
+                    }
                 }
                 if (!_timerPeriodSet)
                 {
                     _timerPeriodSet = true;
                     timeBeginPeriod(1u);
                 }
+                PowerThrottlingState state = new PowerThrottlingState
+                {
+                    Version = 1,
+                    ControlMask = PowerThrottlingExecutionSpeed,
+                    StateMask = 0
+                };
+                uint sz = (uint)Marshal.SizeOf<PowerThrottlingState>();
+                SetProcessInformation(hProc, ProcessPowerThrottling, ref state, sz);
             }
-            PowerThrottlingState state = new PowerThrottlingState
-            {
-                Version = 1,
-                ControlMask = PowerThrottlingExecutionSpeed,
-                StateMask = 0
-            };
-            uint sz = (uint)Marshal.SizeOf<PowerThrottlingState>();
-            SetProcessInformation(hProc, ProcessPowerThrottling, ref state, sz);
         }
         catch
         {
         }
     }
 
-    private static void TryConfigureSimThread(bool pinToPCores, ThreadPriority targetPriority)
+    private static void TryConfigureSimThread(bool pinToPCores, ThreadPriority targetPriority, bool isMainThread = false)
     {
         try
         {
-            if (RimTurboMod.OptimizationsActive && Thread.CurrentThread.Priority < targetPriority)
+            if (RimTurboMod.OptimizationsActive && (RimTurboMod.Settings == null || RimTurboMod.Settings.enableOptimizations))
             {
-                Thread.CurrentThread.Priority = targetPriority;
+                if (isMainThread)
+                {
+                    _origMainThreadPriority = Thread.CurrentThread.Priority;
+                    _mainThreadManagedId = Thread.CurrentThread.ManagedThreadId;
+                }
+                if (Thread.CurrentThread.Priority < targetPriority)
+                {
+                    Thread.CurrentThread.Priority = targetPriority;
+                }
             }
         }
         catch
@@ -260,11 +283,114 @@ public static class TurboSpinPool
             ulong mask = _pCorePrimaryMask != 0UL ? _pCorePrimaryMask : _pCoreAffinityMask;
             if (pinToPCores && mask != 0UL)
             {
-                SetThreadAffinityMask(hThread, (UIntPtr)mask);
+                UIntPtr prev = SetThreadAffinityMask(hThread, (UIntPtr)mask);
+                if (isMainThread && prev != UIntPtr.Zero && _origMainThreadAffinity == UIntPtr.Zero)
+                {
+                    _origMainThreadAffinity = prev;
+                }
             }
         }
         catch
         {
+        }
+    }
+
+    public static void ApplyRuntimeOptimizationState(bool enabled)
+    {
+        if (!enabled)
+        {
+            _inFrameTickBurst = false;
+            _preWakeActive = false;
+
+            try
+            {
+                Thread[] workers = _workers;
+                if (workers != null)
+                {
+                    for (int i = 0; i < workers.Length; i++)
+                    {
+                        Thread w = workers[i];
+                        if (w != null && w.IsAlive)
+                        {
+                            try { w.Priority = ThreadPriority.Normal; } catch { }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    if (_timerPeriodSet)
+                    {
+                        _timerPeriodSet = false;
+                        timeEndPeriod(1u);
+                    }
+
+                    IntPtr hProc = GetCurrentProcess();
+                    if (_processPriorityPromoted && _origProcessPriorityClass != 0u)
+                    {
+                        _processPriorityPromoted = false;
+                        SetPriorityClass(hProc, _origProcessPriorityClass);
+                    }
+
+                    PowerThrottlingState defaultState = new PowerThrottlingState
+                    {
+                        Version = 1,
+                        ControlMask = 0,
+                        StateMask = 0
+                    };
+                    uint sz = (uint)Marshal.SizeOf<PowerThrottlingState>();
+                    SetProcessInformation(hProc, ProcessPowerThrottling, ref defaultState, sz);
+
+                    if (_mainThreadConfigured && Thread.CurrentThread.ManagedThreadId == _mainThreadManagedId)
+                    {
+                        _mainThreadConfigured = false;
+                        try { Thread.CurrentThread.Priority = _origMainThreadPriority; } catch { }
+                        IntPtr hThread = GetCurrentThread();
+                        SetThreadInformation(hThread, ThreadPowerThrottling, ref defaultState, sz);
+                        if (_origMainThreadAffinity != UIntPtr.Zero)
+                        {
+                            SetThreadAffinityMask(hThread, _origMainThreadAffinity);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+        else
+        {
+            TryPromoteProcessHighQoS();
+            try
+            {
+                Thread[] workers = _workers;
+                if (workers != null)
+                {
+                    for (int i = 0; i < workers.Length; i++)
+                    {
+                        Thread w = workers[i];
+                        if (w != null && w.IsAlive)
+                        {
+                            try { w.Priority = ThreadPriority.AboveNormal; } catch { }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            if (!_mainThreadConfigured && (_mainThreadManagedId == 0 || Thread.CurrentThread.ManagedThreadId == _mainThreadManagedId))
+            {
+                _mainThreadConfigured = true;
+                TryConfigureSimThread(pinToPCores: true, targetPriority: ThreadPriority.AboveNormal, isMainThread: true);
+            }
         }
     }
 
@@ -293,10 +419,10 @@ public static class TurboSpinPool
 
     public static void OnTickManagerUpdatePrefix(TickManager __instance)
     {
-        if (!_mainThreadConfigured && RimTurboMod.Settings.enableOptimizations)
+        if (!_mainThreadConfigured && RimTurboMod.Settings.enableOptimizations && RimTurboMod.OptimizationsActive)
         {
             _mainThreadConfigured = true;
-            TryConfigureSimThread(pinToPCores: true, targetPriority: ThreadPriority.AboveNormal);
+            TryConfigureSimThread(pinToPCores: true, targetPriority: ThreadPriority.AboveNormal, isMainThread: true);
         }
         if (RimTurboMod.Settings.enableOptimizations && RimTurboMod.Settings.enableParallelTicking && __instance != null && !__instance.Paused)
         {
@@ -317,6 +443,7 @@ public static class TurboSpinPool
         if (GetDesiredWorkerCount() <= 0) return;
         _preWakeActive = true;
         Volatile.Write(ref _lastJobTimestamp, Stopwatch.GetTimestamp());
+        Thread.MemoryBarrier();
         if (Volatile.Read(ref _parkedCount) > 0)
         {
             lock (ParkLock)
@@ -393,6 +520,7 @@ public static class TurboSpinPool
         WorkBatch wb = BatchRing[(Volatile.Read(ref _jobGeneration) + 1) & BatchRingMask];
         wb.Action = body;
         wb.SlottedAction = null;
+        wb.CapturedException = null;
         wb.TotalItems = count;
         wb.BatchSize = chunk;
         wb.ActiveWorkerLimit = activeWorkers;
@@ -410,10 +538,13 @@ public static class TurboSpinPool
             }
         }
 
+        Exception captured = null;
         try
         {
             DrainBatch(wb, 0);
-
+        }
+        finally
+        {
             int spins = 0;
             while (Volatile.Read(ref wb.RemainingItems.Value) > 0)
             {
@@ -426,10 +557,9 @@ public static class TurboSpinPool
                     Thread.Yield();
                 }
             }
-        }
-        finally
-        {
+
             Volatile.Write(ref _currentBatch, null);
+            captured = Interlocked.Exchange(ref wb.CapturedException, null);
             wb.Action = null;
             wb.SlottedAction = null;
             _preWakeActive = false;
@@ -440,6 +570,11 @@ public static class TurboSpinPool
                 Interlocked.Add(ref ProfileStopwatchTicks, endTs - t0);
                 Interlocked.Increment(ref ProfileCalls);
             }
+        }
+
+        if (captured != null)
+        {
+            ExceptionDispatchInfo.Capture(captured).Throw();
         }
     }
 
@@ -469,6 +604,7 @@ public static class TurboSpinPool
         WorkBatch wb = BatchRing[(Volatile.Read(ref _jobGeneration) + 1) & BatchRingMask];
         wb.Action = null;
         wb.SlottedAction = bodyWithThreadSlot;
+        wb.CapturedException = null;
         wb.TotalItems = count;
         wb.BatchSize = 1;
         wb.ActiveWorkerLimit = useWorkers;
@@ -486,10 +622,13 @@ public static class TurboSpinPool
             }
         }
 
+        Exception captured = null;
         try
         {
             DrainBatch(wb, 0);
-
+        }
+        finally
+        {
             int spins = 0;
             while (Volatile.Read(ref wb.RemainingItems.Value) > 0)
             {
@@ -502,10 +641,9 @@ public static class TurboSpinPool
                     Thread.Yield();
                 }
             }
-        }
-        finally
-        {
+
             Volatile.Write(ref _currentBatch, null);
+            captured = Interlocked.Exchange(ref wb.CapturedException, null);
             wb.Action = null;
             wb.SlottedAction = null;
             _preWakeActive = false;
@@ -516,6 +654,11 @@ public static class TurboSpinPool
                 Interlocked.Add(ref ProfileStopwatchTicks, endTs - t0);
                 Interlocked.Increment(ref ProfileCalls);
             }
+        }
+
+        if (captured != null)
+        {
+            ExceptionDispatchInfo.Capture(captured).Throw();
         }
     }
 
@@ -542,14 +685,28 @@ public static class TurboSpinPool
                 {
                     for (int idx = start; idx < end; idx++)
                     {
-                        body(idx);
+                        try
+                        {
+                            body(idx);
+                        }
+                        catch (Exception ex)
+                        {
+                            Interlocked.CompareExchange(ref wb.CapturedException, ex, null);
+                        }
                     }
                 }
                 else
                 {
                     for (int idx = start; idx < end; idx++)
                     {
-                        slottedBody(idx, threadSlot);
+                        try
+                        {
+                            slottedBody(idx, threadSlot);
+                        }
+                        catch (Exception ex)
+                        {
+                            Interlocked.CompareExchange(ref wb.CapturedException, ex, null);
+                        }
                     }
                 }
             }
@@ -569,40 +726,57 @@ public static class TurboSpinPool
 
         while (true)
         {
-            int curGen = Volatile.Read(ref _jobGeneration);
-            if (curGen != seenGen)
+            try
             {
-                seenGen = curGen;
-                checkCounter = 0;
-                WorkBatch wb = Volatile.Read(ref _currentBatch);
-                if (wb != null && workerId < wb.ActiveWorkerLimit && Volatile.Read(ref wb.RemainingItems.Value) > 0)
+                int curGen = Volatile.Read(ref _jobGeneration);
+                if (curGen != seenGen)
                 {
-                    DrainBatch(wb, workerId + 1);
-                }
-            }
-            else if (workerId < GetDesiredWorkerCount() &&
-                     (_preWakeActive || ((++checkCounter & 15) != 0 ||
-                      (Stopwatch.GetTimestamp() - Volatile.Read(ref _lastJobTimestamp)) < (_inFrameTickBurst ? BurstSpinTicks : IdleGraceSpinTicks))))
-            {
-                Thread.SpinWait(32);
-            }
-            else
-            {
-                checkCounter = 0;
-                lock (ParkLock)
-                {
-                    Interlocked.Increment(ref _parkedCount);
-                    try
+                    seenGen = curGen;
+                    checkCounter = 0;
+                    WorkBatch wb = Volatile.Read(ref _currentBatch);
+                    if (wb != null && workerId < wb.ActiveWorkerLimit && Volatile.Read(ref wb.RemainingItems.Value) > 0)
                     {
-                        if (Volatile.Read(ref _jobGeneration) == seenGen && !_preWakeActive)
+                        DrainBatch(wb, workerId + 1);
+                    }
+                }
+                else if (workerId < GetDesiredWorkerCount() &&
+                         (_preWakeActive || ((++checkCounter & 15) != 0 ||
+                          (Stopwatch.GetTimestamp() - Volatile.Read(ref _lastJobTimestamp)) < (_inFrameTickBurst ? BurstSpinTicks : IdleGraceSpinTicks))))
+                {
+                    Thread.SpinWait(32);
+                }
+                else
+                {
+                    checkCounter = 0;
+                    lock (ParkLock)
+                    {
+                        Interlocked.Increment(ref _parkedCount);
+                        try
                         {
-                            Monitor.Wait(ParkLock);
+                            if (Volatile.Read(ref _jobGeneration) == seenGen && !_preWakeActive)
+                            {
+                                Monitor.Wait(ParkLock);
+                            }
+                        }
+                        finally
+                        {
+                            Interlocked.Decrement(ref _parkedCount);
                         }
                     }
-                    finally
+                }
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    WorkBatch wb = Volatile.Read(ref _currentBatch);
+                    if (wb != null)
                     {
-                        Interlocked.Decrement(ref _parkedCount);
+                        Interlocked.CompareExchange(ref wb.CapturedException, ex, null);
                     }
+                }
+                catch
+                {
                 }
             }
         }

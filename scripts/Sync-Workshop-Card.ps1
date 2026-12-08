@@ -146,7 +146,7 @@ class Program
         Environment.SetEnvironmentVariable("SteamGameId", "294100");
         if (!SteamAPI.Init())
         {
-            Console.Error.WriteLine("[ERROR] SteamAPI.Init() failed. Ensure Steam is running and logged in.");
+            Console.Error.WriteLine("[ERROR] SteamAPI.Init() failed. Ensure Steam is running and signed into the account that owns RimWorld (294100) and Workshop item " + pfidVal + ".");
             return 2;
         }
 

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using RimTurbo.Core;
 using RimTurbo.Work;
 using RimWorld;
 using RimWorld.Planet;
@@ -257,8 +259,72 @@ public static class ColonistBarGrouping
     internal static int TotalTrackedColonists => AllOrderedColonists.Count;
     internal static float LastHeaderBottomY => _lastHeaderBottomY;
 
-    public static bool IsBarFeatureEnabled =>
-        RimTurboMod.Settings != null && RimTurboMod.Settings.enableColonistBarGrouping;
+    private const int ExternalPatchRecheckIntervalFrames = 120;
+    private static MethodInfo _miCheckRecacheEntries;
+    private static MethodInfo _miColonistBarOnGui;
+    private static MethodInfo _miReorder;
+    private static MethodInfo _miScenEdit;
+    private static int _lastExternalPatchCheckFrame = -1000;
+    private static bool _externalPatchesResolved;
+    private static bool _hasExternalBarOverhaulPatch;
+    private static bool _hasExternalReorderPatch;
+    private static bool _hasExternalScenEditPatch;
+
+    internal static bool HasExternalBarOverhaulPatch => _hasExternalBarOverhaulPatch;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void EnsureExternalPatchFlags()
+    {
+        int curFrame = Time.frameCount;
+        if (!_externalPatchesResolved || (uint)(curFrame - _lastExternalPatchCheckFrame) >= ExternalPatchRecheckIntervalFrames)
+        {
+            EnsureExternalPatchFlagsSlow(curFrame);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void EnsureExternalPatchFlagsSlow(int curFrame)
+    {
+        ComputeExternalPatchFlags();
+        _lastExternalPatchCheckFrame = curFrame;
+        if (StaticConstructorOnStartupUtility.coreStaticAssetsLoaded && !LongEventHandler.AnyEventNowOrWaiting)
+        {
+            _externalPatchesResolved = true;
+        }
+    }
+
+    public static void RefreshExternalPatchFlags()
+    {
+        ComputeExternalPatchFlags();
+        _lastExternalPatchCheckFrame = Time.frameCount;
+        _externalPatchesResolved = true;
+    }
+
+    private static void ComputeExternalPatchFlags()
+    {
+        _miCheckRecacheEntries ??= AccessTools.Method(typeof(ColonistBar), "CheckRecacheEntries");
+        _miColonistBarOnGui ??= AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.ColonistBarOnGUI));
+        _miReorder ??= AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.Reorder), new[] { typeof(int), typeof(int), typeof(int) });
+        _miScenEdit ??= AccessTools.Method(typeof(ScenPart_ConfigPage_ConfigureStartingPawns), nameof(ScenPart_ConfigPage_ConfigureStartingPawns.DoEditInterface));
+
+        _hasExternalBarOverhaulPatch = ModCompatibility.HasExternalHarmonyPatch(_miCheckRecacheEntries) ||
+                                       ModCompatibility.HasExternalTranspiler(_miColonistBarOnGui);
+        _hasExternalReorderPatch = ModCompatibility.HasExternalHarmonyPatch(_miReorder);
+        _hasExternalScenEditPatch = ModCompatibility.HasExternalHarmonyPatch(_miScenEdit);
+    }
+
+    public static bool IsBarFeatureEnabled
+    {
+        get
+        {
+            if (RimTurboMod.Settings == null || !RimTurboMod.Settings.enableColonistBarGrouping)
+            {
+                return false;
+            }
+            EnsureExternalPatchFlags();
+            return !_hasExternalBarOverhaulPatch;
+        }
+    }
 
     public static void ResetAll()
     {
@@ -288,6 +354,8 @@ public static class ColonistBarGrouping
         _lastSlowGroupSignature = 0;
         _cachedModeBtnLabel = null;
         _cachedToggleBtnLabel = null;
+        _externalPatchesResolved = false;
+        _lastExternalPatchCheckFrame = -1000;
         LastRenderedModeBtnDeviceCenter = new Vector2(-1f, -1f);
         LastRenderedFirstChipDeviceCenter = new Vector2(-1f, -1f);
         LastRenderedToggleAllDeviceCenter = new Vector2(-1f, -1f);
@@ -295,21 +363,21 @@ public static class ColonistBarGrouping
 
     public static void Install(Harmony harmony)
     {
-        var checkRecache = AccessTools.Method(typeof(ColonistBar), "CheckRecacheEntries");
-        if (checkRecache != null)
+        _miCheckRecacheEntries = AccessTools.Method(typeof(ColonistBar), "CheckRecacheEntries");
+        if (_miCheckRecacheEntries != null)
         {
             harmony.Patch(
-                checkRecache,
-                prefix: new HarmonyMethod(typeof(ColonistBarGrouping), nameof(CheckRecacheEntriesPrefix)),
+                _miCheckRecacheEntries,
+                prefix: new HarmonyMethod(typeof(ColonistBarGrouping), nameof(CheckRecacheEntriesPrefix)) { priority = Priority.Last },
                 postfix: new HarmonyMethod(typeof(ColonistBarGrouping), nameof(CheckRecacheEntriesPostfix)));
         }
 
-        var barOnGui = AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.ColonistBarOnGUI));
-        if (barOnGui != null)
+        _miColonistBarOnGui = AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.ColonistBarOnGUI));
+        if (_miColonistBarOnGui != null)
         {
             harmony.Patch(
-                barOnGui,
-                prefix: new HarmonyMethod(typeof(ColonistBarGrouping), nameof(ColonistBarOnGUIPrefix)));
+                _miColonistBarOnGui,
+                prefix: new HarmonyMethod(typeof(ColonistBarGrouping), nameof(ColonistBarOnGUIPrefix)) { priority = Priority.Last });
         }
 
         var groupFrameRect = AccessTools.Method(typeof(ColonistBarColonistDrawer), "GroupFrameRect", new[] { typeof(int) });
@@ -320,12 +388,12 @@ public static class ColonistBarGrouping
                 postfix: new HarmonyMethod(typeof(ColonistBarGrouping), nameof(GroupFrameRectPostfix)));
         }
 
-        var reorder = AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.Reorder), new[] { typeof(int), typeof(int), typeof(int) });
-        if (reorder != null)
+        _miReorder = AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.Reorder), new[] { typeof(int), typeof(int), typeof(int) });
+        if (_miReorder != null)
         {
             harmony.Patch(
-                reorder,
-                prefix: new HarmonyMethod(typeof(ColonistBarGrouping), nameof(ReorderPrefix)));
+                _miReorder,
+                prefix: new HarmonyMethod(typeof(ColonistBarGrouping), nameof(ReorderPrefix)) { priority = Priority.Last });
         }
 
         var getInOrder = AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.GetColonistsInOrder));
@@ -336,12 +404,12 @@ public static class ColonistBarGrouping
                 postfix: new HarmonyMethod(typeof(ColonistBarGrouping), nameof(GetColonistsInOrderPostfix)));
         }
 
-        var scenEdit = AccessTools.Method(typeof(ScenPart_ConfigPage_ConfigureStartingPawns), nameof(ScenPart_ConfigPage_ConfigureStartingPawns.DoEditInterface));
-        if (scenEdit != null)
+        _miScenEdit = AccessTools.Method(typeof(ScenPart_ConfigPage_ConfigureStartingPawns), nameof(ScenPart_ConfigPage_ConfigureStartingPawns.DoEditInterface));
+        if (_miScenEdit != null)
         {
             harmony.Patch(
-                scenEdit,
-                prefix: new HarmonyMethod(typeof(ColonistBarGrouping), nameof(ConfigureStartingPawnsEditPrefix)));
+                _miScenEdit,
+                prefix: new HarmonyMethod(typeof(ColonistBarGrouping), nameof(ConfigureStartingPawnsEditPrefix)) { priority = Priority.Last });
         }
 
         var scenXenoEdit = AccessTools.Method(typeof(ScenPart_ConfigPage_ConfigureStartingPawns_Xenotypes), nameof(ScenPart_ConfigPage_ConfigureStartingPawns_Xenotypes.DoEditInterface));
@@ -368,6 +436,9 @@ public static class ColonistBarGrouping
     public static bool ConfigureStartingPawnsEditPrefix(ScenPart_ConfigPage_ConfigureStartingPawns __instance, Listing_ScenEdit listing)
     {
         if (__instance == null || listing == null) return true;
+        if (RimTurboMod.Settings != null && !RimTurboMod.Settings.enableOptimizations) return true;
+        EnsureExternalPatchFlags();
+        if (_hasExternalScenEditPatch) return true;
         Rect scenPartRect = listing.GetScenPartRect(__instance, ScenPart.RowHeight * 2f);
         scenPartRect.height = ScenPart.RowHeight;
         Text.Anchor = TextAnchor.UpperRight;
@@ -704,6 +775,10 @@ public static class ColonistBarGrouping
         bool enabledNow = IsBarFeatureEnabled;
         if (enabledNow != _wasFeatureEnabled)
         {
+            if (!enabledNow)
+            {
+                ResetAll();
+            }
             _wasFeatureEnabled = enabledNow;
             _initializedForContext = false;
             AccessEntriesDirty(__instance) = true;
@@ -1721,6 +1796,10 @@ public static class ColonistBarGrouping
         bool enabledNow = IsBarFeatureEnabled;
         if (enabledNow != _wasFeatureEnabled)
         {
+            if (!enabledNow)
+            {
+                ResetAll();
+            }
             _wasFeatureEnabled = enabledNow;
             _initializedForContext = false;
             __instance.MarkColonistsDirty();
@@ -2268,7 +2347,7 @@ public static class ColonistBarGrouping
 
     public static bool ReorderPrefix(ColonistBar __instance, int from, int to, int entryGroup)
     {
-        if (!IsBarFeatureEnabled || __instance == null || RimTurboMod.Settings.colonistGroupMode == ColonistGroupMode.Vanilla)
+        if (!IsBarFeatureEnabled || _hasExternalReorderPatch || __instance == null || RimTurboMod.Settings.colonistGroupMode == ColonistGroupMode.Vanilla)
         {
             return true;
         }
