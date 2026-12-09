@@ -54,12 +54,14 @@ public static class FastFrameRenderPatches
     private static MethodInfo _miCanHighlightAny;
     private static MethodInfo _miAdjustScale;
     private static MethodInfo _miDrawGuiSilhouette;
+    private static MethodInfo _miShouldDrawPawnDotSilhouette;
 
     private static MethodInfo _miSectionDrawSection;
     private static MethodInfo _miSectionDrawDynamicSections;
     private static MethodInfo _miMapDrawLayerDrawLayer;
     private static MethodInfo _miMapDrawLayerVisible;
     private static MethodInfo _miSectionDynamicShouldDraw;
+    private static MethodInfo _miEdgeShadowsShouldDraw;
     private static Type _sunShadowsType;
     private static MethodInfo _miSunShadowsDrawLayer;
     private static MethodInfo _miSunShadowsShouldDraw;
@@ -273,6 +275,7 @@ public static class FastFrameRenderPatches
         _miCanHighlightAny = AccessTools.Method(typeof(SilhouetteUtility), nameof(SilhouetteUtility.CanHighlightAny));
         _miAdjustScale = AccessTools.Method(typeof(SilhouetteUtility), nameof(SilhouetteUtility.AdjustScale), new[] { typeof(float) });
         _miDrawGuiSilhouette = AccessTools.Method(typeof(SilhouetteUtility), nameof(SilhouetteUtility.DrawGUISilhouette), new[] { typeof(Thing) });
+        _miShouldDrawPawnDotSilhouette = AccessTools.Method(typeof(SilhouetteUtility), "ShouldDrawPawnDotSilhouette", new[] { typeof(Thing) });
 
         if (_miSilhouetteGetColor != null)
         {
@@ -294,6 +297,7 @@ public static class FastFrameRenderPatches
         _miMapDrawLayerDrawLayer = AccessTools.Method(typeof(MapDrawLayer), nameof(MapDrawLayer.DrawLayer));
         _miMapDrawLayerVisible = AccessTools.PropertyGetter(typeof(MapDrawLayer), nameof(MapDrawLayer.Visible));
         _miSectionDynamicShouldDraw = AccessTools.Method(typeof(SectionLayer_Dynamic), nameof(SectionLayer_Dynamic.ShouldDrawDynamic), new[] { typeof(CellRect) });
+        _miEdgeShadowsShouldDraw = AccessTools.Method(typeof(SectionLayer_EdgeShadows), nameof(SectionLayer_Dynamic.ShouldDrawDynamic), new[] { typeof(CellRect) });
         _sunShadowsType = AccessTools.TypeByName("Verse.SectionLayer_SunShadows");
         _miSunShadowsDrawLayer = _sunShadowsType != null ? AccessTools.Method(_sunShadowsType, nameof(MapDrawLayer.DrawLayer)) : null;
         _miSunShadowsShouldDraw = _sunShadowsType != null ? AccessTools.Method(_sunShadowsType, nameof(SectionLayer_Dynamic.ShouldDrawDynamic), new[] { typeof(CellRect) }) : null;
@@ -379,6 +383,7 @@ public static class FastFrameRenderPatches
             ModCompatibility.HasExternalHarmonyPatch(_miSectionDrawDynamicSections) ||
             ModCompatibility.HasExternalHarmonyPatch(_miMapDrawLayerDrawLayer) ||
             ModCompatibility.HasExternalHarmonyPatch(_miSectionDynamicShouldDraw) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miEdgeShadowsShouldDraw) ||
             ModCompatibility.HasExternalHarmonyPatch(_miSunShadowsShouldDraw) ||
             ModCompatibility.HasExternalHarmonyPatch(_miSunShadowsDrawLayer);
 
@@ -400,6 +405,7 @@ public static class FastFrameRenderPatches
             ModCompatibility.HasExternalHarmonyPatch(_miPawnDrawGuiOverlay) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingCompDrawGuiOverlay) ||
             ModCompatibility.HasExternalHarmonyPatch(_miDrawGuiSilhouette) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miShouldDrawPawnDotSilhouette) ||
             ModCompatibility.HasExternalHarmonyPatch(_miCanHighlightAny);
     }
 

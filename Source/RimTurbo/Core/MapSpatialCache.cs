@@ -1825,6 +1825,7 @@ public static class MapSpatialCache
             FastColonyThoughtCache.RemoveMap(targetMap);
             FastPathFinderPatches.InvalidateMapForGravshipLanding(targetMap);
             FastMapAndWorldPatches.RemoveMap(targetMap);
+            FastFrameRenderPatches.RemoveMap(targetMap);
             ReindexMap(targetMap);
         }
         Find.ColonistBar?.MarkColonistsDirty();
