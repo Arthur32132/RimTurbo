@@ -7,14 +7,14 @@
 **High-performance multi-core and algorithmic optimization engine for RimWorld 1.7 (`Waylith` / `.NET 8–10`), engineered for 100+ colonist colonies with zero simulation loss**
 
 [![Steam Workshop](https://img.shields.io/badge/Steam_Workshop-Subscribe_(3852321284)-1b2838?style=flat-square&logo=steam)](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284)
-[![Version](https://img.shields.io/badge/Version-v1.0.3-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.0.3)
+[![Version](https://img.shields.io/badge/Version-v1.1.0-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.1.0)
 [![RimWorld](https://img.shields.io/badge/RimWorld-1.7-d98b2b?style=flat-square)](https://rimworldgame.com/)
 [![Runtime](https://img.shields.io/badge/Runtime-Waylith_%2F_.NET_8--10-512bd4?style=flat-square)](docs/ARCHITECTURE.md)
 [![DLC](https://img.shields.io/badge/DLC-Core_%2B_All_5_DLCs-2ea043?style=flat-square)](docs/BENCHMARKS.md)
-[![Tests](https://img.shields.io/badge/Edge--Case_Tests-37%2F37_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
+[![Tests](https://img.shields.io/badge/Edge--Case_Tests-52%2F52_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.0.3`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**Русская документация (README.md)**](README.md) · [**Architecture**](docs/ARCHITECTURE.md) · [**Benchmarks**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
+[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.1.0`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**Русская документация (README.md)**](README.md) · [**Architecture**](docs/ARCHITECTURE.md) · [**Benchmarks**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
 
 </div>
 
@@ -37,11 +37,13 @@ Rather than throttling pawn AI or skipping gameplay ticks, **RimTurbo 1.7** acce
    - Zero-allocation 64-byte cache-line-padded work ring eliminating MESI false sharing, staying hot across multi-tick frame bursts (`< 2.5 ms`) and parking within `65 µs` when idle or paused.
    - Executes thread-safe pawn movement/delay/sleep/warmup/cooldown steps and stat/beauty/style/thought cache warming in parallel, with deterministic main-thread state commits and automatic main-thread deferral on any mutating edge path.
 
-2. **Two-Tier Lock-Free Caching & Algorithmic Fast-Paths**
-   - **`FastStatCache`:** Thread-local L1 (`8,192` slots) + shared SeqLock L2 (`262,144` slots) keyed by per-`Thing` version counters and global/environment epochs, instantly invalidated on gear, hediff, power, inspiration, role, or save-rollback changes.
+2. **Two-Tier Lock-Free Caching, `16×16` Spatial Chunks & Algorithmic Fast-Paths (`v1.1.0`)**
+   - **`SpatialChunkIndex` (`16×16` Spatial Chunks):** Accelerates off-screen viewport culling in `DynamicDrawManager` by **`60×`** on dense 15,000+ thing maps and accelerates expanding-ring `GenClosest.ClosestThing_Global` / `Reachable` searches by up to **`21×`** with exact `IHaulSource` container and priority parity.
+   - **`FastModdedLookupsPatches` & `WorkerThreadSafetyAuditor`:** `O(1)` `Def.index` lookup tables for `HediffSet`, `Pawn_GeneTracker`, `Pawn_SkillTracker`, and `Pawn_NeedsTracker` (**`3.5–4.8×` faster** on 100–300 mod packs with 40–50+ genes/hediffs per pawn, validated via `List<T>._version`) plus startup recursive IL call-graph safety verification and thread-scoped Waylith background worker isolation (including complete `dd.Logical Floors` / `MultiFloors` 3D Z-level safe mode).
+   - **`FastStatCache`:** Thread-local L1 (`8,192` slots) + shared SeqLock L2 (`262,144` slots) keyed by per-`Thing` version counters, `ConditionalStatAffecter_InSunlight` room/roof/glow tokens, and global/environment epochs, instantly invalidated on gear, hediff, power, inspiration, role, or save-rollback changes.
    - **`FastPathFinderPatches`:** Delta-cleared `CalcGrid` and door-blocked trackers (eliminating full 250,000-cell resets), batched `MapGridRequest` reuse, and zero-allocation friendly-fire cone evaluation with exact bitwise path parity.
-   - **`FastWorkAndSearchPatches` & `MapSpatialCache`:** `32,768`-slot epoch-validated `Reachability` cache, negative `WorkGiver` empty-scanner cache, zero-yield segmented `WorkGiver_Grower` iterator preserving per-zone crop isolation, spatial stockpile/haul indices, SeqLock `CanHitTargetFrom` aiming cache, and `O(1)` map hazard/DLC flags (including *Odyssey* vacuum and grav-engine states).
-   - **`FastPawnTickPatches`, `FastColonyThoughtCache`, `FastReservationCache`, `FastThingCompPatches`:** Pre-computed virtual-override schedules for `ThingComp`, `Gene`, `Hediff`, and `Ability` ticking; `O(1)` colony thought caches (*YoungstersMood*, *JoyousPresence*, *BedroomJealous*, venerated animals, 89-cell radial `PawnObserver`); `O(1)` `HashSet` reservation indices.
+   - **`FastWorkAndSearchPatches`, `FastMapAndWorldPatches` & `MapSpatialCache`:** `32,768`-slot epoch-validated `Reachability` cache, negative `WorkGiver` empty-scanner cache, zero-yield segmented `WorkGiver_Grower` iterator, spatial `BestAttackTarget` pre-filtering & SeqLock `CanHitTargetFrom` aiming cache (**`+15–20%` Raid TPS, `−22%` GC allocs/tick**), single-pass `Plant.TickLong`, cached `SteadyEnvironmentEffects` / `FreezeManager`, once-per-frame `WindManager` shader flush, and flattened `WorldPawnGC`.
+   - **`FastPawnTickPatches`, `FastColonyThoughtCache`, `FastReservationCache`, `FastThingCompPatches`:** Fused single-pass `Pawn.Tick` / `TickInterval` / `PatherTick`, pre-computed virtual-override schedules for `ThingComp`, `Gene`, `Hediff`, and `Ability` ticking, `O(1)` colony thought caches, and `O(1)` `HashSet` reservation indices.
 
 3. **Smart Work Tab "Auto-Assign" (`WorkAutoAssigner`)**
    - Adds a one-click **Auto-Assign** button to the `Work` tab header that computes optimal `[1]–[4]` numerical priorities across 100+ colonists using **Ricardian comparative advantage** and **2-opt pairwise swap balancing**.
@@ -66,7 +68,7 @@ Rather than throttling pawn AI or skipping gameplay ticks, **RimTurbo 1.7** acce
 |---|---:|---:|---:|---|
 | **100 Colonists + 65 Animals** (`2,500` ticks, Ultrafast) | `429.0 TPS`<br>`2.027 ms/tick` | `317.8 TPS`<br>`2.723 ms/tick` | **`816.5 TPS`** *(Pure Sim: `950 TPS`)*<br>**`1.053 ms/tick`** *(P50: `0.855 ms`)* | **`+90.3%` (`1.90x`) vs `1.6`**<br>**`2.57x` vs cold-JIT `1.7`** |
 | **100 Colonists — Speed 3** (`360 TPS` cap, camera smoothness) | `355.3 TPS`<br>`43.3 FPS` | `299.2 TPS`<br>`32.2 FPS` | **`360.5 TPS`** *(capped)*<br>**`116.9 FPS`** | **Locked 360 TPS + `2.70x` higher camera FPS (`3.63x` vs `1.7`)** |
-| **100 vs 70 Active Raid Combat** (`2,500` ticks, Ultrafast) | `260.0 TPS`<br>`3.311 ms/tick` | `203.9 TPS`<br>`4.195 ms/tick` | **`404.4 TPS`** *(Pure Sim: `493 TPS`)*<br>**`2.028 ms/tick`** | **`+55.5%` (`1.56x`) vs `1.6`**<br>**`1.98x` vs `1.7`** |
+| **100 vs 70 Active Raid Combat** (`2,500` ticks, Ultrafast) | `260.0 TPS`<br>`3.311 ms/tick` | `203.9 TPS`<br>`4.195 ms/tick` | **`442.5 TPS`** *(Pure Sim: `526 TPS`)*<br>**`1.900 ms/tick`** *(−22% GC alloc)* | **`+70.2%` (`1.70x`) vs `1.6`**<br>**`2.17x` vs `1.7` (`+15–20%` in `v1.1.0`)** |
 | **2 Maps + Odyssey Orbital Vacuum** (`194` pawns, `10,000` ticks) | `364.7 TPS`<br>`27.46 s` | `567.3 TPS`<br>`17.63 s` | **`714.7 TPS`** *(Pure Sim: `847 TPS`)*<br>**`13.99 s`** | **`+96.0%` (`1.96x`) faster than `1.6`**<br>**`+26.0%` over PGO-warmed `1.7`** |
 | **"Expedition: 100 Colonists" Camp** (`4` biomes, start / `20,000` ticks) | — | `239.6–243.0 TPS`<br>`3.22–3.26 ms/tick` | **`504.8–569.9 TPS`** *(day-1 start)*<br>**`1,025.9 TPS`** *(`20k` ticks, `0.61 ms` P50)* | **`2.2x–2.35x` on day 1**<br>**`> 1,000 TPS` sustained** |
 
@@ -86,7 +88,7 @@ Rather than throttling pawn AI or skipping gameplay ticks, **RimTurbo 1.7** acce
 # Compile Release assembly into 1.7/Assemblies/RimTurbo.dll:
 dotnet build Source\RimTurbo\RimTurbo.csproj -c Release
 
-# Run all 37 in-engine edge-case & simulation-parity tests:
+# Run all 52 in-engine edge-case & simulation-parity tests:
 powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Tag verify
 
 # Validate & package a clean ~1.6 MB Steam Workshop release bundle:

@@ -4,7 +4,7 @@
   <shortName>RimTurbo</shortName>
   <author>Arthur32132</author>
   <packageId>rimturbo.perf17</packageId>
-  <modVersion>1.0.3</modVersion>
+  <modVersion>1.1.0</modVersion>
   <url>https://github.com/Arthur32132/RimTurbo</url>
   <supportedVersions>
     <li>1.7</li>
@@ -38,15 +38,15 @@ IMPORTANT:
 • Every optimization &amp; UI feature can be toggled live in Mod Settings without restarting.
 
 WHAT IT DOES:
-• Multi-Core Pre-Tick (P-Core Worker Pool): Offloads thread-safe movement, job/sleep/aim timers, and cache warming to physical CPU P-cores with deterministic main-thread commits.
-• Instant-Invalidation Stat &amp; Thought Cache: Caches repeated StatDefs, room beauty, ideology precepts/style, and colony thoughts across threads — invalidated the exact tick gear, health, power, or roles change.
-• Pathfinding, Hauling &amp; Raid Combat Fixes: Delta-cleared A* path grids (no full 250k-cell wipes), spatial haulable/stockpile indices, fewer empty WorkGiver scans, and cached line-of-sight aiming checks.
+• Multi-Core Pre-Tick &amp; Fused Pawn Engine (P-Core Pool): Offloads thread-safe movement, job/sleep/aim timers, pure-local pawn intervals, and cache warming to physical CPU P-cores with deterministic main-thread commits and recursive IL safety auditing.
+• Instant-Invalidation Stat, Thought &amp; O(1) Modded Lookup Caches: Caches StatDefs, room beauty, ideology style, colony thoughts, and O(1) Hediff/Gene/Skill/Need lookups (3.5–4.8x faster on 100–300 mod packs) — invalidated the exact tick gear, health, power, or roles change.
+• 16x16 Spatial Chunks, Pathfinding, World &amp; Raid Combat: 60x faster 16x16 spatial chunk camera draw culling, 21x faster dense GenClosest searches, delta-cleared A* path grids, spatial haulable/stockpile indices, fused Plant/Environment/World ticks, and +15–20% faster Raid combat (-22% GC alloc).
 • Optional 100+ Pawn QoL Tools: Collapsible Colonist Bar grouping (with auto-expanding Alerts chip &amp; right-click squad drafting), 1-click Work Tab "Auto-Assign" (1–4), live TPS/ms/FPS readout, uncapped Speed 4, and the "Expedition: 100 Colonists" scenario.
 
-BENCHMARKS (Core + All 5 DLCs):
-• 100 Colonists + 65 Animals (Ultrafast): 318 TPS -&gt; 816 TPS (2.57x vs 1.7; +90% vs 1.6)
+BENCHMARKS (Core + All 5 DLCs, 52/52 Automated Tests):
+• 100 Colonists + 65 Animals (Ultrafast): 318 TPS -&gt; 816+ TPS (2.57x vs 1.7; +90% vs 1.6)
 • 100 Colonists (Speed 3 / 360 cap): 299 TPS / 32 FPS -&gt; 360 TPS / 117 FPS
-• 100 vs 70 Active Raid Combat: 204 TPS -&gt; 404 TPS (~2.0x raid TPS)
+• 100 vs 70 Active Raid Combat: 204 TPS -&gt; 442 TPS (~2.17x raid TPS, -22% GC alloc)
 
 Incompatible with: RimThreaded, Multiplayer.
 Languages: English, Russian (Русский).

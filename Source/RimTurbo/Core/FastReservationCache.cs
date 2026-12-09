@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using RimWorld;
@@ -17,6 +18,33 @@ public static class FastReservationCache
 
     private static readonly ConditionalWeakTable<ReservationManager, ResIndex> ResTable = new();
     private static readonly ConditionalWeakTable<PhysicalInteractionReservationManager, ResIndex> PhysTable = new();
+
+    private static MethodInfo _miIsReserved;
+    private static MethodInfo _miFirstRespectedReserver;
+    private static MethodInfo _miTryGetReserver;
+    private static MethodInfo _miReservedBy;
+    private static MethodInfo _miCanReserve;
+    private static MethodInfo _miPhysFirstReserver;
+    private static MethodInfo _miPhysIsReservedBy;
+
+    private static volatile bool _extIsReserved;
+    private static volatile bool _extFirstRespectedReserver;
+    private static volatile bool _extTryGetReserver;
+    private static volatile bool _extReservedBy;
+    private static volatile bool _extCanReserve;
+    private static volatile bool _extPhysFirstReserver;
+    private static volatile bool _extPhysIsReservedBy;
+
+    public static void RefreshExternalPatchFlags()
+    {
+        _extIsReserved = ModCompatibility.HasExternalHarmonyPatch(_miIsReserved);
+        _extFirstRespectedReserver = ModCompatibility.HasExternalHarmonyPatch(_miFirstRespectedReserver);
+        _extTryGetReserver = ModCompatibility.HasExternalHarmonyPatch(_miTryGetReserver);
+        _extReservedBy = ModCompatibility.HasExternalHarmonyPatch(_miReservedBy);
+        _extCanReserve = ModCompatibility.HasExternalHarmonyPatch(_miCanReserve);
+        _extPhysFirstReserver = ModCompatibility.HasExternalHarmonyPatch(_miPhysFirstReserver);
+        _extPhysIsReservedBy = ModCompatibility.HasExternalHarmonyPatch(_miPhysIsReservedBy);
+    }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "reservations")]
     private static extern ref List<ReservationManager.Reservation> GetResList(ReservationManager instance);
@@ -105,39 +133,48 @@ public static class FastReservationCache
         }
 
         // Fast-path ReservationManager queries
+        _miIsReserved = AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.IsReserved));
         harmony.Patch(
-            AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.IsReserved)),
+            _miIsReserved,
             prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(IsReservedPrefix)) { priority = Priority.Last });
 
+        _miFirstRespectedReserver = AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.FirstRespectedReserver));
         harmony.Patch(
-            AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.FirstRespectedReserver)),
+            _miFirstRespectedReserver,
             prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(FirstRespectedReserverPrefix)) { priority = Priority.Last });
 
+        _miTryGetReserver = AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.TryGetReserver));
         harmony.Patch(
-            AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.TryGetReserver)),
+            _miTryGetReserver,
             prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(TryGetReserverPrefix)) { priority = Priority.Last });
 
+        _miReservedBy = AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.ReservedBy), new[] { typeof(LocalTargetInfo), typeof(Pawn), typeof(Job) });
         harmony.Patch(
-            AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.ReservedBy), new[] { typeof(LocalTargetInfo), typeof(Pawn), typeof(Job) }),
+            _miReservedBy,
             prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(ReservedByPrefix)) { priority = Priority.Last });
 
+        _miCanReserve = AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.CanReserve));
         harmony.Patch(
-            AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.CanReserve)),
+            _miCanReserve,
             prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(CanReservePrefix)) { priority = Priority.Last });
 
         // Fast-path PhysicalInteractionReservationManager queries (called EVERY TICK in JobDriver fail conditions!)
+        _miPhysFirstReserver = AccessTools.Method(typeof(PhysicalInteractionReservationManager), nameof(PhysicalInteractionReservationManager.FirstReserverOf));
         harmony.Patch(
-            AccessTools.Method(typeof(PhysicalInteractionReservationManager), nameof(PhysicalInteractionReservationManager.FirstReserverOf)),
+            _miPhysFirstReserver,
             prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(PhysFirstReserverPrefix)) { priority = Priority.Last });
 
+        _miPhysIsReservedBy = AccessTools.Method(typeof(PhysicalInteractionReservationManager), nameof(PhysicalInteractionReservationManager.IsReservedBy));
         harmony.Patch(
-            AccessTools.Method(typeof(PhysicalInteractionReservationManager), nameof(PhysicalInteractionReservationManager.IsReservedBy)),
+            _miPhysIsReservedBy,
             prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(PhysIsReservedByPrefix)) { priority = Priority.Last });
+
+        RefreshExternalPatchFlags();
     }
 
     public static void CaptureResCountPrefix(ReservationManager __instance, out int __state)
     {
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -166,7 +203,7 @@ public static class FastReservationCache
 
     public static void CapturePhysCountPrefix(PhysicalInteractionReservationManager __instance, out int __state)
     {
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -256,7 +293,7 @@ public static class FastReservationCache
         ResIndex idx = ResTable.GetOrCreateValue(mgr);
         if (idx.Dirty)
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -279,7 +316,7 @@ public static class FastReservationCache
         ResIndex idx = PhysTable.GetOrCreateValue(mgr);
         if (idx.Dirty)
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -295,14 +332,22 @@ public static class FastReservationCache
 
     public static bool IsReservedPrefix(ReservationManager __instance, LocalTargetInfo target, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extIsReserved || __instance == null)
+        {
+            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
         __result = target.IsValid && HasAnyReservation(__instance, target);
         return false;
     }
 
     public static bool FirstRespectedReserverPrefix(ReservationManager __instance, LocalTargetInfo target, ref Pawn __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extFirstRespectedReserver || __instance == null)
+        {
+            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
         if (!target.IsValid || !HasAnyReservation(__instance, target))
         {
             __result = null;
@@ -314,7 +359,11 @@ public static class FastReservationCache
     public static bool TryGetReserverPrefix(ReservationManager __instance, LocalTargetInfo target, out Pawn reserver, ref bool __result)
     {
         reserver = null;
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extTryGetReserver || __instance == null)
+        {
+            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
         if (!target.IsValid || !HasAnyReservation(__instance, target))
         {
             __result = false;
@@ -325,7 +374,11 @@ public static class FastReservationCache
 
     public static bool ReservedByPrefix(ReservationManager __instance, LocalTargetInfo target, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extReservedBy || __instance == null)
+        {
+            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
         if (!target.IsValid || !HasAnyReservation(__instance, target))
         {
             __result = false;
@@ -344,7 +397,11 @@ public static class FastReservationCache
         bool ignoreOtherReservations,
         ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extCanReserve || __instance == null)
+        {
+            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
         if (claimant == null) return true;
 
         Map map = GetResMap(__instance);
@@ -398,7 +455,11 @@ public static class FastReservationCache
 
     public static bool PhysFirstReserverPrefix(PhysicalInteractionReservationManager __instance, LocalTargetInfo target, ref Pawn __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPhysFirstReserver || __instance == null)
+        {
+            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
         if (!target.IsValid || !HasAnyPhysReservation(__instance, target))
         {
             __result = null;
@@ -409,7 +470,11 @@ public static class FastReservationCache
 
     public static bool PhysIsReservedByPrefix(PhysicalInteractionReservationManager __instance, LocalTargetInfo target, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPhysIsReservedBy || __instance == null)
+        {
+            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
         if (!target.IsValid || !HasAnyPhysReservation(__instance, target))
         {
             __result = false;

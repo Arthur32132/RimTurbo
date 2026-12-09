@@ -119,6 +119,33 @@ public static class ParallelPreTickEngine
     private static bool _parallelEnableStats;
     private static bool _parallelEnableNeeds;
     internal static volatile bool InParallelPhase;
+    [ThreadStatic]
+    internal static bool IsInParallelPreTickWorker;
+    [ThreadStatic]
+    private static byte _tMainThreadFlag; // 0 = unknown, 1 = main thread, 2 = background thread
+    internal static volatile bool SimulateWorkerDeferForTest;
+
+    internal static bool ShouldDeferToMainThread
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => IsInParallelPreTickWorker || SimulateWorkerDeferForTest;
+    }
+
+    internal static bool IsMainThreadFast
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get
+        {
+            byte f = _tMainThreadFlag;
+            if (f == 0)
+            {
+                f = UnityData.IsInMainThread ? (byte)1 : (byte)2;
+                _tMainThreadFlag = f;
+            }
+            return f == 1;
+        }
+    }
+
     internal static readonly Exception DeferToMainThreadSignal = new("RimTurbo_DeferToMainThread");
     private static readonly Action<int> ExecuteIndexDelegate = ExecuteAtIndex;
 
@@ -400,7 +427,7 @@ public static class ParallelPreTickEngine
     // --- Fused Multi-Core TickList.Tick() for TickerType.Normal ---
     public static bool TickListTickPrefix(TickList __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _hasExtTickListTick) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExtTickListTick) return true;
         if (FieldAccess.TickListType(__instance) != TickerType.Normal) return true;
         if (DebugSettings.fastEcology) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
@@ -687,6 +714,7 @@ public static class ParallelPreTickEngine
         Pawn pawn = item.Pawn;
         if (pawn == null || pawn.Destroyed || pawn.Dead) return;
 
+        IsInParallelPreTickWorker = true;
         try
         {
             if (TryBuildParallelPawnItem(pawn, ticksGame, _parallelAnySelected, _parallelEnableStats, _parallelEnableNeeds, out ParallelPawnWork built, out bool needsMainCommit))
@@ -706,6 +734,10 @@ public static class ParallelPreTickEngine
         catch
         {
             item.FallbackToMain = true;
+        }
+        finally
+        {
+            IsInParallelPreTickWorker = false;
         }
     }
 
@@ -1740,7 +1772,7 @@ public static class ParallelPreTickEngine
                                     stepWarm |= WarmFlags.Beauty;
                                 if (!multiFloor && !FastColonyThoughtCache.HasExternalRoomSizePatch && pawn.needs?.roomsize != null)
                                     stepWarm |= WarmFlags.RoomSize;
-                                if (pawn.needs?.mood?.thoughts?.situational != null)
+                                if (!multiFloor && pawn.needs?.mood?.thoughts?.situational != null)
                                     stepWarm |= WarmFlags.SituationalThoughts;
                             }
                             if (!multiFloor && !MapSpatialCache.HasExternalStyleDominancePatch && ModsConfig.IdeologyActive && pawn.Ideo != null && pawn.IsHashIntervalTick(900, nextDelta))
@@ -1780,7 +1812,7 @@ public static class ParallelPreTickEngine
         WarmFlags flags = WarmFlags.None;
         StatDef jobStat = null;
 
-        if (validToil && endCondsWorkerSafe &&
+        if (!multiFloor && validToil && endCondsWorkerSafe &&
             ((driver.globalFailConditions != null && driver.globalFailConditions.Count > 0) ||
              (curToil.endConditions != null && curToil.endConditions.Count > 0)))
         {
@@ -1829,7 +1861,7 @@ public static class ParallelPreTickEngine
                     {
                         flags |= WarmFlags.RoomSize;
                     }
-                    if (pawn.needs?.mood?.thoughts?.situational != null)
+                    if (!multiFloor && pawn.needs?.mood?.thoughts?.situational != null)
                     {
                         flags |= WarmFlags.SituationalThoughts;
                     }
@@ -1853,6 +1885,15 @@ public static class ParallelPreTickEngine
             Warm = flags
         };
         return true;
+    }
+
+    internal static bool DiagHas2DUnsafeWarmFlags(Pawn pawn, int ticksGame)
+    {
+        if (!TryBuildParallelPawnItem(pawn, ticksGame, anySelected: false, enableStats: true, enableNeeds: true, out ParallelPawnWork work, out _))
+        {
+            return false;
+        }
+        return (work.Warm & (WarmFlags.VerifyEndOrFail | WarmFlags.SituationalThoughts | WarmFlags.Beauty | WarmFlags.RoomSize | WarmFlags.Style)) != 0;
     }
 
     private static void MaintainWarmupVisuals(Stance_Warmup sw)

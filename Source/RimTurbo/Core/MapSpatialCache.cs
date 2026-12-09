@@ -659,7 +659,7 @@ public static class MapSpatialCache
 
         CellIndices cellIndices = map.cellIndices;
         Faction playerFac = Faction.OfPlayerSilentFail;
-        bool checkVacExp = ModsConfig.OdysseyActive && map.Biome?.inVacuum == true && HediffDefOf.VacuumExposure != null;
+        bool checkVacExp = ModsConfig.OdysseyActive && HediffDefOf.VacuumExposure != null;
         bool anomalyActive = ModsConfig.AnomalyActive;
         FleshTypeDef normalFlesh = FleshTypeDefOf.Normal;
         bool anyVacExposed = false;
@@ -683,7 +683,8 @@ public static class MapSpatialCache
                 }
                 if (counts[cellIdx] < 250) counts[cellIdx]++;
             }
-            if (checkVacExp && !anyVacExposed && p.RaceProps.Humanlike && p.health?.hediffSet?.HasHediff(HediffDefOf.VacuumExposure) == true)
+            if (checkVacExp && !anyVacExposed && p.health?.hediffSet != null &&
+                p.health.hediffSet.TryGetHediff(HediffDefOf.VacuumExposure, out Hediff vacHd) && vacHd != null && vacHd.CurStageIndex >= 1)
             {
                 anyVacExposed = true;
             }
@@ -2213,7 +2214,7 @@ public static class MapSpatialCache
             return true;
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
-        if (!ParallelPreTickEngine.InParallelPhase)
+        if (!ParallelPreTickEngine.InParallelPhase && !ParallelPreTickEngine.ShouldDeferToMainThread && UnityData.IsInMainThread)
         {
             map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
         }
@@ -2255,7 +2256,7 @@ public static class MapSpatialCache
         MapData data = GetOrCreate(map);
         if (data != null)
         {
-            if (!ParallelPreTickEngine.InParallelPhase && (!data.StyleIndexBuilt || data.StyleIndexDirty))
+            if (!ParallelPreTickEngine.InParallelPhase && !ParallelPreTickEngine.ShouldDeferToMainThread && UnityData.IsInMainThread && (!data.StyleIndexBuilt || data.StyleIndexDirty))
             {
                 RebuildStyleIndex(data);
             }
@@ -2454,7 +2455,7 @@ public static class MapSpatialCache
             {
                 float statVal = t.GetStatValue(StatDefOf.StyleDominance);
                 ThingStyleDef ideoStyle;
-                if (ParallelPreTickEngine.InParallelPhase)
+                if (ParallelPreTickEngine.ShouldDeferToMainThread)
                 {
                     // CRITICAL-4: NEVER call ideo.GetStyleFor(def) on workers (mutates IdeoStyleTracker.styleForThingDef Dictionary & static StyleCategoryDef.tmpAvailableStyles!).
                     IdeoStyleTracker tracker = ideo.style;
@@ -2474,6 +2475,12 @@ public static class MapSpatialCache
                         // No style category of this Ideo styles `def`: vanilla returns null without mutating styleForThingDef!
                         ideoStyle = null;
                     }
+                }
+                else if (!UnityData.IsInMainThread)
+                {
+                    IdeoStyleTracker tracker = ideo.style;
+                    Dictionary<ThingDef, StyleCategoryPair> dict = tracker != null ? FieldAccess.IdeoStyleForThingDef(tracker) : null;
+                    ideoStyle = (dict != null && dict.TryGetValue(def, out StyleCategoryPair pair)) ? pair?.styleDef : null;
                 }
                 else
                 {

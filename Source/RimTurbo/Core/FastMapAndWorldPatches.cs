@@ -1118,7 +1118,7 @@ public static class FastMapAndWorldPatches
 
     public static bool WindManagerTickPrefix(WindManager __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _extWindTick || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extWindTick || __instance == null) return true;
         Map map = FieldAccess.WindMgrMap(__instance);
         if (map == null) return true;
 
@@ -1180,7 +1180,7 @@ public static class FastMapAndWorldPatches
 
     public static void MapUpdateFlushSwayPrefix(Map __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _extWindTick || __instance == null || __instance.Disposed) return;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extWindTick || __instance == null || __instance.Disposed) return;
         if (!WorldRendererUtility.DrawingMap || Find.CurrentMap != __instance) return;
 
         WindManager wm = __instance.windManager;
@@ -1793,7 +1793,7 @@ public static class FastMapAndWorldPatches
 
     public static bool WildAnimalSpawnerTickPrefix(WildAnimalSpawner __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _extWildAnimal || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extWildAnimal || __instance == null) return true;
         if (Find.TickManager.TicksGame % 1213 != 0) return false;
 
         Map map = FieldAccess.WildAnimalSpawnerMap(__instance);

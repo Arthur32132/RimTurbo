@@ -1099,7 +1099,9 @@ public static class FastWorkAndSearchPatches
             !RimTurboMod.Settings.enableCombatTargetCaching ||
             ModCompatibility.MultiFloorSingleMapActive ||
             _extAttackTargetCanSee ||
+            ParallelPreTickEngine.ShouldDeferToMainThread ||
             ParallelPreTickEngine.InParallelPhase ||
+            !UnityData.IsInMainThread ||
             seer == null ||
             target == null ||
             !seer.Spawned ||
@@ -1116,7 +1118,7 @@ public static class FastWorkAndSearchPatches
 
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -1453,9 +1455,14 @@ public static class FastWorkAndSearchPatches
         return t is Blueprint || t is Frame;
     }
 
-    public static bool PathFinderGatherDataPrefix(PathFinderMapData __instance, IEnumerable<PathRequest> requests, ref bool __result)
+    public static bool PathFinderGatherDataPrefix(PathFinderMapData __instance, IEnumerable<PathRequest> requests, ref bool __result, out bool __state)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPathFinderGatherData || __instance == null) return true;
+        __state = false;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPathFinderGatherData || __instance == null)
+        {
+            __state = __instance != null && RimTurboMod.Settings.enableOptimizations && FieldAccess.PathMapDataLastGatherTick(__instance) != GenTicks.TicksGame;
+            return true;
+        }
 
         int ticksGame = GenTicks.TicksGame;
         ref int lastGatherTick = ref FieldAccess.PathMapDataLastGatherTick(__instance);
@@ -1468,6 +1475,7 @@ public static class FastWorkAndSearchPatches
         if (lastGatherTick < 0)
         {
             // Initial map ComputeAll runs once on first pathfind; Postfix clears any initial areaToDeltas
+            __state = true;
             return true;
         }
 
@@ -1494,6 +1502,7 @@ public static class FastWorkAndSearchPatches
         // If > 512 cells changed simultaneously (e.g. massive explosion/terrain bulk edit), fall back to Parallel.ForEach
         if (cellDeltas.Count > 512)
         {
+            __state = true;
             return true;
         }
 
@@ -1531,9 +1540,9 @@ public static class FastWorkAndSearchPatches
         return false;
     }
 
-    public static void PathFinderGatherDataPostfix(PathFinderMapData __instance)
+    public static void PathFinderGatherDataPostfix(PathFinderMapData __instance, bool __state)
     {
-        if (__instance != null && RimTurboMod.Settings.enableOptimizations)
+        if (__state && __instance != null && FieldAccess.PathMapDataLastGatherTick(__instance) == GenTicks.TicksGame)
         {
             ClearAppliedAreaDeltas(__instance);
         }
@@ -1651,7 +1660,7 @@ public static class FastWorkAndSearchPatches
         Map map = pawn.Map;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -2022,7 +2031,7 @@ public static class FastWorkAndSearchPatches
             return true;
         }
 
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -2772,14 +2781,13 @@ public static class FastWorkAndSearchPatches
 
     public static bool FindOxygenTryGiveJobPrefix(Pawn pawn, ref Job __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _extFindOxygen || pawn?.Map == null) return true;
-        if (!ModsConfig.OdysseyActive || pawn.Map.Biome?.inVacuum != true)
-        {
-            __result = null;
-            return false;
-        }
-        MapSpatialCache.MapData data = MapSpatialCache.GetOrCreate(pawn.Map);
-        if (data != null && FieldAccess.TryGetPlayingTicks(out int ticksGame) && data.PreparedTick == ticksGame && !data.HasAnyVacuumExposedPawn)
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extFindOxygen || pawn?.Map == null) return true;
+        if (!ModsConfig.OdysseyActive ||
+            HediffDefOf.VacuumExposure == null ||
+            pawn.health?.hediffSet == null ||
+            !pawn.health.hediffSet.TryGetHediff(HediffDefOf.VacuumExposure, out Hediff hd) ||
+            hd == null ||
+            hd.CurStageIndex < 1)
         {
             __result = null;
             return false;
@@ -2975,13 +2983,13 @@ public static class FastWorkAndSearchPatches
         !d.billGiversAllAnimalsCorpses;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool HasAnyReadyBillForPawn(IBillGiver bg, Thing bgThing, Pawn pawn, WorkTypeDef workType, int ticksGame)
+    private static bool HasAnyReadyBillForPawn(IBillGiver bg, Thing bgThing, Pawn pawn, WorkTypeDef workType, int ticksGame, bool forced = false)
     {
         BillStack stack = bg.BillStack;
         int count = stack.Count;
         if (count == 0) return false;
 
-        if (FloatMenuMakerMap.makingFor == pawn)
+        if (forced || FloatMenuMakerMap.makingFor == pawn || FloatMenuMakerMap.currentProvider != null)
         {
             return stack.AnyShouldDoNow;
         }
@@ -3014,6 +3022,7 @@ public static class FastWorkAndSearchPatches
     {
         if (!RimTurboMod.Settings.enableOptimizations ||
             !RimTurboMod.Settings.enableWorkGiverOptimizations ||
+            ModCompatibility.MultiFloorSingleMapActive ||
             _extTryFindBestBillIngredients ||
             missingIngredients != null ||
             bill?.recipe?.ingredients == null ||
@@ -3169,15 +3178,15 @@ public static class FastWorkAndSearchPatches
         return true;
     }
 
-    public static bool DoBillShouldSkipPrefix(WorkGiver_DoBill __instance, Pawn pawn, ref bool __result)
+    public static bool DoBillShouldSkipPrefix(WorkGiver_DoBill __instance, Pawn pawn, bool forced, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || _extDoBillShouldSkip || __instance == null || pawn?.Map == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extDoBillShouldSkip || __instance == null || pawn?.Map == null)
         {
             return true;
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -3196,7 +3205,7 @@ public static class FastWorkAndSearchPatches
                 for (int j = 0; j < things.Count; j++)
                 {
                     Thing t = things[j];
-                    if (t is IBillGiver bg && bg != pawn && HasAnyReadyBillForPawn(bg, t, pawn, wt, ticksGame))
+                    if (t is IBillGiver bg && bg != pawn && HasAnyReadyBillForPawn(bg, t, pawn, wt, ticksGame, forced))
                     {
                         __result = false;
                         return false;
@@ -3211,77 +3220,17 @@ public static class FastWorkAndSearchPatches
 
     public static bool ScannerPotentialWorkThingsPrefix(WorkGiver_Scanner __instance, Pawn pawn, ref IEnumerable<Thing> __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || _extScannerPotentialWorkThings || __instance == null || pawn?.Map == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extScannerPotentialWorkThings || __instance == null || pawn?.Map == null)
         {
             return true;
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
             return true;
-        }
-
-        if (__instance is WorkGiver_TakeToPen takeToPen)
-        {
-            bool useShared = !_sharedBillBufferInUse && _closestDepth == 0;
-            List<Thing> outBuf = useShared ? SharedBillGiversBuffer : new List<Thing>(8);
-            outBuf.Clear();
-            bool targetRoaming = FieldAccess.TakeToPenTargetRoaming(takeToPen);
-            List<Pawn> facPawns = pawn.Map.mapPawns.SpawnedPawnsInFaction(pawn.Faction);
-            for (int i = 0; i < facPawns.Count; i++)
-            {
-                Pawn p = facPawns[i];
-                if (!p.IsAnimal) continue;
-                bool isRoaming = p.MentalStateDef == MentalStateDefOf.Roaming;
-                if (targetRoaming ? isRoaming : (isRoaming || p.MentalStateDef == null))
-                {
-                    outBuf.Add(p);
-                }
-            }
-            __result = useShared ? SharedBillGiversEnumerable : outBuf;
-            return false;
-        }
-
-        if (__instance is WorkGiver_Train)
-        {
-            bool useShared = !_sharedBillBufferInUse && _closestDepth == 0;
-            List<Thing> outBuf = useShared ? SharedBillGiversBuffer : new List<Thing>(8);
-            outBuf.Clear();
-            List<Pawn> facPawns = pawn.Map.mapPawns.SpawnedPawnsInFaction(pawn.Faction);
-            for (int i = 0; i < facPawns.Count; i++)
-            {
-                Pawn p = facPawns[i];
-                if (p.IsAnimal && p.RaceProps.animalType != AnimalType.Dryad && p.training != null && p.training.NextTrainableToTrain() != null)
-                {
-                    outBuf.Add(p);
-                }
-            }
-            __result = useShared ? SharedBillGiversEnumerable : outBuf;
-            return false;
-        }
-
-        if (__instance is WorkGiver_HaulMechToCharger)
-        {
-            bool useShared = !_sharedBillBufferInUse && _closestDepth == 0;
-            List<Thing> outBuf = useShared ? SharedBillGiversBuffer : new List<Thing>(4);
-            outBuf.Clear();
-            if (ModsConfig.BiotechActive)
-            {
-                List<Pawn> mechs = pawn.Map.mapPawns.SpawnedColonyMechs;
-                for (int i = 0; i < mechs.Count; i++)
-                {
-                    Pawn m = mechs[i];
-                    if (m.needs?.energy == null || m.Downed || m.needs.energy.IsLowEnergySelfShutdown)
-                    {
-                        outBuf.Add(m);
-                    }
-                }
-            }
-            __result = useShared ? SharedBillGiversEnumerable : outBuf;
-            return false;
         }
 
         if (__instance is not WorkGiver_DoBill doBill)
@@ -3360,13 +3309,13 @@ public static class FastWorkAndSearchPatches
     {
         _pendingNegKey = 0UL;
         __state = 0UL;
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || _extPawnCanUseWorkGiver || pawn?.Map == null || giver == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPawnCanUseWorkGiver || pawn?.Map == null || giver == null)
         {
             return true;
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -3479,7 +3428,7 @@ public static class FastWorkAndSearchPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int GetColonyReachGroup(Map map, IntVec3 pos)
     {
-        if (!ParallelPreTickEngine.InParallelPhase && map.regionAndRoomUpdater.AnythingToRebuild)
+        if (!ParallelPreTickEngine.InParallelPhase && !ParallelPreTickEngine.ShouldDeferToMainThread && UnityData.IsInMainThread && map.regionAndRoomUpdater.AnythingToRebuild)
         {
             map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
         }
@@ -3816,7 +3765,7 @@ public static class FastWorkAndSearchPatches
         bool lookInHaulSources,
         ref Thing __result)
     {
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -4008,7 +3957,7 @@ public static class FastWorkAndSearchPatches
         ref Thing __result,
         out ulong __state)
     {
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -4208,7 +4157,7 @@ public static class FastWorkAndSearchPatches
         ref Thing __result,
         out ulong __state)
     {
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -4569,7 +4518,7 @@ public static class FastWorkAndSearchPatches
         __state = 0UL;
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extCanReach)
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -4577,7 +4526,7 @@ public static class FastWorkAndSearchPatches
         }
         if (ReachabilityWorking(__instance) || !dest.IsValid)
         {
-            if (ParallelPreTickEngine.InParallelPhase && dest.IsValid)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread && dest.IsValid)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -4587,7 +4536,7 @@ public static class FastWorkAndSearchPatches
         Map map = ReachabilityMap(__instance);
         if (map == null || !start.InBounds(map) || !dest.Cell.InBounds(map))
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -4612,17 +4561,20 @@ public static class FastWorkAndSearchPatches
 
         if (map.regionAndRoomUpdater.AnythingToRebuild)
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
-            map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+            if (!ParallelPreTickEngine.InParallelPhase && UnityData.IsInMainThread)
+            {
+                map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+            }
         }
 
         Region rStart = map.regionGrid.GetValidRegionAt_NoRebuild(start);
         if (rStart == null || !rStart.type.Passable())
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -4676,7 +4628,7 @@ public static class FastWorkAndSearchPatches
 
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -4717,7 +4669,7 @@ public static class FastWorkAndSearchPatches
         }
 
         // Never enter stateful Reachability.CanReach BFS concurrently during the multi-core worker phase!
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -4765,13 +4717,13 @@ public static class FastWorkAndSearchPatches
         __state = 0UL;
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableCombatTargetCaching || ModCompatibility.MultiFloorSingleMapActive || _extEnemiesAreNearby || pawn?.Map == null)
         {
-            if (ParallelPreTickEngine.InParallelPhase) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
         Faction fac = pawn.Faction;
         if (fac == null || pawn.InAggroMentalState || PrisonBreakUtility.IsPrisonBreaking(pawn) || (ModsConfig.IdeologyActive && SlaveRebellionUtility.IsRebelling(pawn)))
         {
-            if (ParallelPreTickEngine.InParallelPhase) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 
@@ -4779,7 +4731,7 @@ public static class FastWorkAndSearchPatches
         AttackTargetsCache atc = map.attackTargetsCache;
         if (atc == null)
         {
-            if (ParallelPreTickEngine.InParallelPhase) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 
@@ -4794,7 +4746,7 @@ public static class FastWorkAndSearchPatches
 
         if (!pawn.Spawned || !FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
-            if (ParallelPreTickEngine.InParallelPhase) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 
@@ -4814,7 +4766,7 @@ public static class FastWorkAndSearchPatches
         Region rPawn = map.regionGrid.GetValidRegionAt_NoRebuild(pawn.Position);
         if (rPawn == null)
         {
-            if (ParallelPreTickEngine.InParallelPhase) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 
@@ -4870,7 +4822,7 @@ public static class FastWorkAndSearchPatches
             __state = eKey;
         }
 
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -5015,8 +4967,13 @@ public static class FastWorkAndSearchPatches
 
     public static bool GenAdjFast8WayCellPrefix(IntVec3 root, ref List<IntVec3> __result)
     {
-        if (!ParallelPreTickEngine.InParallelPhase) return true;
-        if (_extGenAdjFast) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        bool shouldDefer = ParallelPreTickEngine.ShouldDeferToMainThread;
+        if (!shouldDefer && ParallelPreTickEngine.IsMainThreadFast) return true;
+        if (_extGenAdjFast)
+        {
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
         List<IntVec3> list = _tGenAdjResult ??= new List<IntVec3>(24);
         list.Clear();
         for (int i = 0; i < 8; i++)
@@ -5029,8 +4986,13 @@ public static class FastWorkAndSearchPatches
 
     public static bool GenAdjFast8WayRectPrefix(IntVec3 thingCenter, Rot4 thingRot, IntVec2 thingSize, ref List<IntVec3> __result)
     {
-        if (!ParallelPreTickEngine.InParallelPhase) return true;
-        if (_extGenAdjFast) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        bool shouldDefer = ParallelPreTickEngine.ShouldDeferToMainThread;
+        if (!shouldDefer && ParallelPreTickEngine.IsMainThreadFast) return true;
+        if (_extGenAdjFast)
+        {
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
         if (thingSize.x == 1 && thingSize.z == 1)
         {
             return GenAdjFast8WayCellPrefix(thingCenter, ref __result);
@@ -5053,8 +5015,13 @@ public static class FastWorkAndSearchPatches
 
     public static bool GenAdjFastCardinalCellPrefix(IntVec3 root, ref List<IntVec3> __result)
     {
-        if (!ParallelPreTickEngine.InParallelPhase) return true;
-        if (_extGenAdjFast) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        bool shouldDefer = ParallelPreTickEngine.ShouldDeferToMainThread;
+        if (!shouldDefer && ParallelPreTickEngine.IsMainThreadFast) return true;
+        if (_extGenAdjFast)
+        {
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
         List<IntVec3> list = _tGenAdjResult ??= new List<IntVec3>(24);
         list.Clear();
         for (int i = 0; i < 4; i++)
@@ -5067,8 +5034,13 @@ public static class FastWorkAndSearchPatches
 
     public static bool GenAdjFastCardinalRectPrefix(IntVec3 thingCenter, Rot4 thingRot, IntVec2 thingSize, ref List<IntVec3> __result)
     {
-        if (!ParallelPreTickEngine.InParallelPhase) return true;
-        if (_extGenAdjFast) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        bool shouldDefer = ParallelPreTickEngine.ShouldDeferToMainThread;
+        if (!shouldDefer && ParallelPreTickEngine.IsMainThreadFast) return true;
+        if (_extGenAdjFast)
+        {
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
         if (thingSize.x == 1 && thingSize.z == 1)
         {
             return GenAdjFastCardinalCellPrefix(thingCenter, ref __result);
@@ -5094,7 +5066,7 @@ public static class FastWorkAndSearchPatches
 
     public static void DeferToMainIfInParallelPhasePrefix()
     {
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -5102,7 +5074,7 @@ public static class FastWorkAndSearchPatches
 
     public static void DistrictOpenRoofCountStopAtWorkerGuardPrefix(District __instance, int threshold)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null)
         {
             int cnt = FieldAccess.DistrictCachedOpenRoofCount(__instance);
             if (cnt == -1 || (cnt < threshold && FieldAccess.DistrictCachedOpenRoofState(__instance) != null))
@@ -5114,7 +5086,7 @@ public static class FastWorkAndSearchPatches
 
     public static void DistrictExposedVacuumCountWorkerGuardPrefix(District __instance, int threshold)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null)
         {
             int cnt = FieldAccess.DistrictCachedExposedCount(__instance);
             if (cnt == -1 || (cnt < threshold && FieldAccess.DistrictCachedExposedState(__instance) != null))
@@ -5126,7 +5098,7 @@ public static class FastWorkAndSearchPatches
 
     public static void DistrictCellCountWorkerGuardPrefix(District __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null && FieldAccess.DistrictCachedCellCount(__instance) == -1)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && FieldAccess.DistrictCachedCellCount(__instance) == -1)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -5134,7 +5106,7 @@ public static class FastWorkAndSearchPatches
 
     public static void RoomOpenRoofCountWorkerGuardPrefix(Room __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null && FieldAccess.RoomCachedOpenRoofCount(__instance) == -1)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && FieldAccess.RoomCachedOpenRoofCount(__instance) == -1)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -5142,7 +5114,7 @@ public static class FastWorkAndSearchPatches
 
     public static void RoomExposedCountStopAtWorkerGuardPrefix(Room __instance, int threshold)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null)
         {
             int cachedThresh = FieldAccess.RoomCachedExposedThreshold(__instance);
             if (!(cachedThresh > 0 && cachedThresh <= threshold))
@@ -5154,7 +5126,7 @@ public static class FastWorkAndSearchPatches
 
     public static void RoomCellCountWorkerGuardPrefix(Room __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null && FieldAccess.RoomCachedCellCount(__instance) == -1)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && FieldAccess.RoomCachedCellCount(__instance) == -1)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -5162,7 +5134,7 @@ public static class FastWorkAndSearchPatches
 
     public static void IdeoPreferredXenotypesWorkerGuardPrefix(Ideo __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null && FieldAccess.IdeoCachedPreferredXenotypes(__instance) == null)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && FieldAccess.IdeoCachedPreferredXenotypes(__instance) == null)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -5170,7 +5142,7 @@ public static class FastWorkAndSearchPatches
 
     public static void IdeoPreferredCustomXenotypesWorkerGuardPrefix(Ideo __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null && FieldAccess.IdeoCachedPreferredCustomXenotypes(__instance) == null)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && FieldAccess.IdeoCachedPreferredCustomXenotypes(__instance) == null)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -5178,7 +5150,7 @@ public static class FastWorkAndSearchPatches
 
     public static void IdeoStyleForThingDefWorkerGuardPrefix(IdeoStyleTracker __instance, ThingDef thing)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null && thing != null)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && thing != null)
         {
             Dictionary<ThingDef, StyleCategoryPair> dict = FieldAccess.IdeoStyleForThingDef(__instance);
             if (dict == null || !dict.ContainsKey(thing))
@@ -5190,7 +5162,7 @@ public static class FastWorkAndSearchPatches
 
     public static void IdeoVeneratedAnimalsWorkerGuardPrefix(Ideo __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null && FieldAccess.IdeoCachedVeneratedAnimals(__instance) == null)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && FieldAccess.IdeoCachedVeneratedAnimals(__instance) == null)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -5198,7 +5170,7 @@ public static class FastWorkAndSearchPatches
 
     public static void IdeoRequiredScarsWorkerGuardPrefix(Ideo __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null && FieldAccess.IdeoRequiredScarsCached(__instance) == -1)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && FieldAccess.IdeoRequiredScarsCached(__instance) == -1)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -5206,7 +5178,7 @@ public static class FastWorkAndSearchPatches
 
     public static void IdeoObligationsActiveWorkerGuardPrefix(Ideo __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null && FieldAccess.IdeoColonistBelieverCountCached(__instance) == -1)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && FieldAccess.IdeoColonistBelieverCountCached(__instance) == -1)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -5214,7 +5186,7 @@ public static class FastWorkAndSearchPatches
 
     public static void RegionCellCountWorkerGuardPrefix(Region __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null && FieldAccess.RegionCachedCellCount(__instance) == -1)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && FieldAccess.RegionCachedCellCount(__instance) == -1)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -5222,7 +5194,7 @@ public static class FastWorkAndSearchPatches
 
     public static bool TryRebuildDirtyRegionsPrefix(RegionAndRoomUpdater __instance)
     {
-        if (__instance == null) return true;
+        if (__instance == null || ModCompatibility.MultiFloorSingleMapActive) return true;
         Map map = FieldAccess.RegionUpdaterMap(__instance);
         bool initialized = FieldAccess.RegionUpdaterInitialized(__instance);
         bool anyDirty = map != null && map.regionDirtyer.AnyDirty;
@@ -5234,7 +5206,7 @@ public static class FastWorkAndSearchPatches
             }
             return true;
         }
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -5249,7 +5221,9 @@ public static class FastWorkAndSearchPatches
             !RimTurboMod.Settings.enableCombatTargetCaching ||
             ModCompatibility.MultiFloorSingleMapActive ||
             _extVerbCanHitTargetFrom ||
+            ParallelPreTickEngine.ShouldDeferToMainThread ||
             ParallelPreTickEngine.InParallelPhase ||
+            !UnityData.IsInMainThread ||
             __instance is not Verb_LaunchProjectile ||
             !targ.IsValid)
         {
@@ -5320,7 +5294,7 @@ public static class FastWorkAndSearchPatches
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }

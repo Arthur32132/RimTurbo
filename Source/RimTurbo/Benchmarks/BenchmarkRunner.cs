@@ -2812,6 +2812,7 @@ public static class BenchmarkRunner
                         {
                             alertSubject.mindState.mentalStateHandler.CurState?.RecoverFromState();
                             cBar.MarkColonistsDirty();
+                            _ = cBar.Entries;
                         }
                     }
 
@@ -3490,6 +3491,11 @@ public static class BenchmarkRunner
                             ColonistBarGrouping.SetMode(ColonistGroupMode.ByStatus);
                             _ = Find.ColonistBar.Entries;
                             ColonistBarGrouping.ExpandOnlyGroup(ColonistBarGrouping.KeyStatusBreakRisk);
+                            if (Find.ColonistBar.Entries.Count == 0)
+                            {
+                                // When bCrit is empty, SetMode(ByStatus) auto-focused KeyStatusBreakRisk, so first ExpandOnlyGroup toggled it closed; second click re-expands it!
+                                ColonistBarGrouping.ExpandOnlyGroup(ColonistBarGrouping.KeyStatusBreakRisk);
+                            }
                             optOffBreakRiskGroupingOk = Find.ColonistBar.Entries.Any(e => e.pawn == healthyMoodPawn);
                         }
                         finally
@@ -7534,6 +7540,7 @@ public static class BenchmarkRunner
                             bool genesGuardDeferred = false;
                             int concMismatches = 0;
                             ParallelPreTickEngine.InParallelPhase = true;
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                             try
                             {
                                 try { _ = gt.GenesListForReading; }
@@ -7567,6 +7574,7 @@ public static class BenchmarkRunner
                             }
                             finally
                             {
+                                ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                                 ParallelPreTickEngine.InParallelPhase = false;
                             }
                             lookupEdgeAndConcOk = smallNullOk && nullEndoOk && nullXenoOk && genesGuardDeferred && concMismatches == 0;
@@ -7746,6 +7754,7 @@ public static class BenchmarkRunner
                         List<IntVec3> expCardRect = new List<IntVec3>(GenAdjFast.AdjacentCellsCardinal(testCenter44, Rot4.South, testSize44));
 
                         ParallelPreTickEngine.InParallelPhase = true;
+                        ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                         try
                         {
                             bool famDef = false, potDef = false, relDef = false, opDef = false;
@@ -7773,6 +7782,7 @@ public static class BenchmarkRunner
                         }
                         finally
                         {
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                             ParallelPreTickEngine.InParallelPhase = false;
                         }
 
@@ -7908,9 +7918,14 @@ public static class BenchmarkRunner
                                 genAdjFlagAfterPatch = FastWorkAndSearchPatches.HasExternalGenAdjFastPatch;
                                 plantUnsafeAfterPatch = !WorkerThreadSafetyAuditor.IsMethodGraphWorkerSafe(miCanPlant5);
                                 ParallelPreTickEngine.InParallelPhase = true;
+                                ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                                 try { _ = GenAdjFast.AdjacentCells8Way(testCenter44); }
                                 catch (Exception ex) { genAdjDeferredAfterPatch = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
-                                finally { ParallelPreTickEngine.InParallelPhase = false; }
+                                finally
+                                {
+                                    ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
+                                    ParallelPreTickEngine.InParallelPhase = false;
+                                }
                             }
                             finally
                             {
@@ -8019,6 +8034,7 @@ public static class BenchmarkRunner
                 }
                 finally
                 {
+                    ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                     ParallelPreTickEngine.InParallelPhase = false;
                     for (int i = addedRels44.Count - 1; i >= 0; i--)
                     {
@@ -9457,6 +9473,7 @@ public static class BenchmarkRunner
                         {
                             RimTurboMod.Settings.enableStatCaching = false;
                             ParallelPreTickEngine.InParallelPhase = true;
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                             try { _ = sampleCol47.GetStatValue(StatDefOf.MoveSpeed); }
                             catch (Exception ex) { deferStatOffThing = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
 
@@ -9465,6 +9482,7 @@ public static class BenchmarkRunner
 
                             try { _ = StatDefOf.MarketValue.Worker.GetValue(StatRequest.For(ThingDefOf.Wall, ThingDefOf.WoodLog, QualityCategory.Masterwork), applyPostProcess: true); }
                             catch (Exception ex) { deferStatOffNonNormal = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                             ParallelPreTickEngine.InParallelPhase = false;
 
                             int errStatOff = _errorCount;
@@ -9475,8 +9493,10 @@ public static class BenchmarkRunner
                             ModCompatibility.MultiFloorSingleMapActive = true;
                             bool canWarmPosMulti = FastStatCache.CanWarmStatOnWorker(StatDefOf.WorkSpeedGlobal);
                             ParallelPreTickEngine.InParallelPhase = true;
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                             try { _ = sampleCol47.GetStatValue(StatDefOf.WorkSpeedGlobal); }
                             catch (Exception ex) { deferMultiPos = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal) && !canWarmPosMulti; }
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                             ParallelPreTickEngine.InParallelPhase = false;
 
                             int errMulti = _errorCount;
@@ -9515,16 +9535,19 @@ public static class BenchmarkRunner
                                 extSkip60Blocked = !FastPawnTickPatches.CanSkipHealth60TickOnWorker(sampleCol47, sampleCol47.health, sampleCol47.health.hediffSet.hediffs, map, Find.TickManager.TicksGame);
 
                                 ParallelPreTickEngine.InParallelPhase = true;
+                                ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                                 try { _ = sampleCol47.GetStatValue(StatDefOf.MoveSpeed); }
                                 catch (Exception ex) { extStatHitDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
                                 try { _ = sampleCol47.ComfortableTemperatureRange(); }
                                 catch (Exception ex) { extComfyDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                                ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                                 ParallelPreTickEngine.InParallelPhase = false;
                                 extStatHitDeferred &= (_extStatWorkerHits47 == 0);
                                 extComfyDeferred &= (_extComfyWorkerHits47 == 0);
                             }
                             finally
                             {
+                                ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                                 ParallelPreTickEngine.InParallelPhase = false;
                                 h47.UnpatchAll(compatId47);
                                 ModCompatibility.RefreshAllExternalPatchFlags();
@@ -9545,6 +9568,7 @@ public static class BenchmarkRunner
                             }
                             bool immWorkerWarmOk = false;
                             ParallelPreTickEngine.InParallelPhase = true;
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                             try
                             {
                                 float workerComfyMin47 = clothedCol47.GetStatValue(StatDefOf.ComfyTemperatureMin);
@@ -9557,12 +9581,14 @@ public static class BenchmarkRunner
                             }
                             finally
                             {
+                                ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                                 ParallelPreTickEngine.InParallelPhase = false;
                             }
                             liveMultiOk &= immWorkerWarmOk;
                         }
                         finally
                         {
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                             ParallelPreTickEngine.InParallelPhase = false;
                             RimTurboMod.Settings.enableStatCaching = true;
                             ModCompatibility.MultiFloorSingleMapActive = false;
@@ -9616,6 +9642,7 @@ public static class BenchmarkRunner
                             bool dirtyGuardsOk = true;
                             int dirtyNonDeferErrs = 0;
                             ParallelPreTickEngine.InParallelPhase = true;
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                             try
                             {
                                 bool d1 = false, d2 = false, d3 = false, d4 = false, d5 = false, d6 = false;
@@ -9644,6 +9671,7 @@ public static class BenchmarkRunner
                             }
                             finally
                             {
+                                ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                                 ParallelPreTickEngine.InParallelPhase = false;
                             }
 
@@ -9670,6 +9698,7 @@ public static class BenchmarkRunner
                             }
 
                             ParallelPreTickEngine.InParallelPhase = true;
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                             try
                             {
                                 if (ModsConfig.IdeologyActive && ideo47?.style != null && probeStyleDef != null)
@@ -9720,6 +9749,7 @@ public static class BenchmarkRunner
                             }
                             finally
                             {
+                                ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                                 ParallelPreTickEngine.InParallelPhase = false;
                                 if (ModsConfig.IdeologyActive && ideo47?.style != null && probeStyleDef != null && hadSavedStylePair)
                                 {
@@ -9772,6 +9802,7 @@ public static class BenchmarkRunner
                                         bool threwOnWorker = false;
                                         float workerScore = 0f;
                                         ParallelPreTickEngine.InParallelPhase = true;
+                                        ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                                         try
                                         {
                                             workerScore = MapSpatialCache.ComputeStyleDominanceFast(testRoomCell47, testRoomCell47, map, ideo47, ticks47);
@@ -9782,6 +9813,7 @@ public static class BenchmarkRunner
                                         }
                                         finally
                                         {
+                                            ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                                             ParallelPreTickEngine.InParallelPhase = false;
                                         }
                                         MapSpatialCache.GetOrCreate(map).RoomStyleCache.Clear();
@@ -9832,6 +9864,7 @@ public static class BenchmarkRunner
                                 FieldAccess.PawnCachedDisabledWorkTypesPermanent(sampleCol47) = null;
 
                                 ParallelPreTickEngine.InParallelPhase = true;
+                                ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                                 try
                                 {
                                     if (sampleCol47.genes != null && ModLister.BiotechInstalled)
@@ -9853,6 +9886,7 @@ public static class BenchmarkRunner
                                 }
                                 finally
                                 {
+                                    ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                                     ParallelPreTickEngine.InParallelPhase = false;
                                 }
 
@@ -9890,6 +9924,7 @@ public static class BenchmarkRunner
                             }
                             finally
                             {
+                                ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                                 ParallelPreTickEngine.InParallelPhase = false;
                                 if (sampleCol47.genes != null)
                                 {
@@ -9934,6 +9969,7 @@ public static class BenchmarkRunner
                         bool traitsSortedDeferred = false;
                         bool ideoPrefXenoDeferred = true;
                         ParallelPreTickEngine.InParallelPhase = true;
+                        ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                         try
                         {
                             if (sampleCol47.story?.traits != null)
@@ -9980,6 +10016,7 @@ public static class BenchmarkRunner
                         }
                         finally
                         {
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                             ParallelPreTickEngine.InParallelPhase = false;
                         }
 
@@ -10002,6 +10039,7 @@ public static class BenchmarkRunner
                 }
                 finally
                 {
+                    ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                     ParallelPreTickEngine.InParallelPhase = false;
                     RimTurboMod.Settings.enableOptimizations = prevOpt47;
                     RimTurboMod.Settings.enableStatCaching = prevStat47;
@@ -10392,9 +10430,14 @@ public static class BenchmarkRunner
                             bool canReachWorkerDeferred = false;
                             int reachHitsBeforeWorker = _extCanReachHits48;
                             ParallelPreTickEngine.InParallelPhase = true;
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
                             try { _ = map.reachability.CanReach(sampleCol48.Position, sampleCol48.Position, PathEndMode.OnCell, TraverseParms.For(sampleCol48)); }
                             catch (Exception ex) { canReachWorkerDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
-                            finally { ParallelPreTickEngine.InParallelPhase = false; }
+                            finally
+                            {
+                                ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
+                                ParallelPreTickEngine.InParallelPhase = false;
+                            }
                             canReachWorkerDeferred &= (_extCanReachHits48 == reachHitsBeforeWorker);
 
                             Pawn rangedCol48 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p.CurrentEffectiveVerb is Verb_LaunchProjectile);
@@ -10428,6 +10471,7 @@ public static class BenchmarkRunner
                         }
                         finally
                         {
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
                             ParallelPreTickEngine.InParallelPhase = false;
                             h48.UnpatchAll(compatId48);
                             ModCompatibility.RefreshAllExternalPatchFlags();
@@ -10505,6 +10549,712 @@ public static class BenchmarkRunner
                 high5ExternalCompatOk &&
                 high6Med2MultiMapOk,
                 $"{details48}, ErrorsDelta={_errorCount - errBefore48}");
+
+            // =========================================================================
+            // Test 49: Waylith Concurrent Background Worker Isolation (No DeferToMainThreadSignal on Non-Turbo Threads + StatWorker/PawnCapacities Lock Safety)
+            // =========================================================================
+            int errBefore49 = _errorCount;
+            bool waylithIsolationOk = false;
+            string details49 = "";
+            {
+                bool prevOpt49 = RimTurboMod.Settings.enableOptimizations;
+                bool prevStat49 = RimTurboMod.Settings.enableStatCaching;
+                bool prevMulti49 = ModCompatibility.MultiFloorSingleMapActive;
+                Building_Door spawnedDoor49 = null;
+                const string extWaylithId49 = "test.v110.waylith49";
+                var extH49 = new Harmony(extWaylithId49);
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    Pawn sampleCol49 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p != null && p.Spawned && !p.Dead);
+                    Building_Door door49 = map.listerBuildings.allBuildingsColonist.OfType<Building_Door>().FirstOrDefault(d => d != null && d.Spawned);
+                    if (door49 == null && sampleCol49 != null)
+                    {
+                        IntVec3 dCell = GenRadial.RadialCellsAround(sampleCol49.Position, 6f, useCenter: false)
+                            .FirstOrDefault(c => c.InBounds(map) && c.Standable(map) && c.GetEdifice(map) == null);
+                        if (dCell.IsValid)
+                        {
+                            spawnedDoor49 = (Building_Door)ThingMaker.MakeThing(ThingDefOf.Door, ThingDefOf.WoodLog);
+                            GenSpawn.Spawn(spawnedDoor49, dCell, map);
+                            door49 = spawnedDoor49;
+                        }
+                    }
+
+                    if (sampleCol49 != null && door49 != null)
+                    {
+                        IntVec3 adjCenter49 = door49.Position;
+                        List<IntVec3> expAdj49 = new List<IntVec3>(GenAdjFast.AdjacentCells8Way(adjCenter49));
+                        int bgDeferSignals = 0;
+                        int bgOtherExceptions = 0;
+                        int bgBadValues = 0;
+
+                        // Phase 49a: InParallelPhase = true, SimulateWorkerDeferForTest = false (cached & invalidated uncached misses across 4 real background threads + Main Thread!)
+                        ParallelPreTickEngine.InParallelPhase = true;
+                        ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
+                        try
+                        {
+                            var tasks49a = new System.Threading.Tasks.Task[4];
+                            for (int tIdx = 0; tIdx < tasks49a.Length; tIdx++)
+                            {
+                                tasks49a[tIdx] = System.Threading.Tasks.Task.Run(() =>
+                                {
+                                    for (int iter = 0; iter < 150; iter++)
+                                    {
+                                        try
+                                        {
+                                            if (ParallelPreTickEngine.IsInParallelPreTickWorker || ParallelPreTickEngine.ShouldDeferToMainThread)
+                                            {
+                                                System.Threading.Interlocked.Increment(ref bgBadValues);
+                                            }
+                                            if ((iter & 7) == 0)
+                                            {
+                                                FastStatCache.BumpThingVersion(door49);
+                                                sampleCol49.health.capacities.Notify_CapacityLevelsDirty();
+                                            }
+                                            float doorSpd = door49.GetStatValue(StatDefOf.DoorOpenSpeed);
+                                            float capLvl = sampleCol49.health.capacities.GetLevel(PawnCapacityDefOf.Consciousness);
+                                            List<IntVec3> adj = GenAdjFast.AdjacentCells8Way(adjCenter49);
+                                            if (doorSpd <= 0f || capLvl <= 0.05f || adj.Count != expAdj49.Count || adj[0] != expAdj49[0] || adj[7] != expAdj49[7])
+                                            {
+                                                System.Threading.Interlocked.Increment(ref bgBadValues);
+                                            }
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            if (ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal))
+                                                System.Threading.Interlocked.Increment(ref bgDeferSignals);
+                                            else
+                                                System.Threading.Interlocked.Increment(ref bgOtherExceptions);
+                                        }
+                                    }
+                                });
+                            }
+
+                            // Main Thread running concurrently (cache misses + capacity recalcs + GenAdjFast)!
+                            for (int mIter = 0; mIter < 150; mIter++)
+                            {
+                                if ((mIter & 7) == 3)
+                                {
+                                    FastStatCache.BumpThingVersion(door49);
+                                    sampleCol49.health.capacities.Notify_CapacityLevelsDirty();
+                                }
+                                float mDoor = door49.GetStatValue(StatDefOf.DoorOpenSpeed);
+                                float mCap = sampleCol49.health.capacities.GetLevel(PawnCapacityDefOf.Consciousness);
+                                List<IntVec3> mAdj = GenAdjFast.AdjacentCells8Way(adjCenter49);
+                                if (mDoor <= 0f || mCap <= 0.05f || mAdj.Count != expAdj49.Count)
+                                {
+                                    System.Threading.Interlocked.Increment(ref bgBadValues);
+                                }
+                            }
+                            System.Threading.Tasks.Task.WaitAll(tasks49a);
+                        }
+                        finally
+                        {
+                            ParallelPreTickEngine.InParallelPhase = false;
+                        }
+
+                        // Phase 49b: Worst-case enableStatCaching = false + MultiFloorSingleMapActive = true + external StatWorker.GetValue postfix
+                        // while InParallelPhase = true & SimulateWorkerDeferForTest = false -> non-Turbo threads MUST NOT throw DeferToMainThreadSignal and MUST serialize temporaryStatCache!
+                        _extWaylithStatHits49 = 0;
+                        var miGetValThing49 = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetValue), new[] { typeof(Thing), typeof(bool), typeof(int) });
+                        extH49.Patch(miGetValThing49, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtWaylithStatPostfix49)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        RimTurboMod.Settings.enableStatCaching = false;
+                        ModCompatibility.MultiFloorSingleMapActive = true;
+
+                        ParallelPreTickEngine.InParallelPhase = true;
+                        ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
+                        try
+                        {
+                            var tasks49b = new System.Threading.Tasks.Task[4];
+                            for (int tIdx = 0; tIdx < tasks49b.Length; tIdx++)
+                            {
+                                tasks49b[tIdx] = System.Threading.Tasks.Task.Run(() =>
+                                {
+                                    for (int iter = 0; iter < 80; iter++)
+                                    {
+                                        try
+                                        {
+                                            float dSpd = door49.GetStatValue(StatDefOf.DoorOpenSpeed);
+                                            float wSpd = sampleCol49.GetStatValue(StatDefOf.WorkSpeedGlobal);
+                                            float cLvl = sampleCol49.health.capacities.GetLevel(PawnCapacityDefOf.Manipulation);
+                                            List<IntVec3> adj = GenAdjFast.AdjacentCells8Way(adjCenter49);
+                                            if (dSpd <= 0f || wSpd < 0f || cLvl < 0f || adj.Count != 8)
+                                            {
+                                                System.Threading.Interlocked.Increment(ref bgBadValues);
+                                            }
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            if (ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal))
+                                                System.Threading.Interlocked.Increment(ref bgDeferSignals);
+                                            else
+                                                System.Threading.Interlocked.Increment(ref bgOtherExceptions);
+                                        }
+                                    }
+                                });
+                            }
+                            for (int mIter = 0; mIter < 80; mIter++)
+                            {
+                                _ = door49.GetStatValue(StatDefOf.DoorOpenSpeed);
+                                _ = sampleCol49.GetStatValue(StatDefOf.WorkSpeedGlobal);
+                                _ = sampleCol49.health.capacities.GetLevel(PawnCapacityDefOf.Manipulation);
+                            }
+                            System.Threading.Tasks.Task.WaitAll(tasks49b);
+                        }
+                        finally
+                        {
+                            ParallelPreTickEngine.InParallelPhase = false;
+                        }
+
+                        // Phase 49c: SimulateWorkerDeferForTest = true MUST still trigger DeferToMainThreadSignal!
+                        bool simDeferTriggered = false;
+                        ParallelPreTickEngine.InParallelPhase = true;
+                        ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
+                        try
+                        {
+                            _ = door49.GetStatValue(StatDefOf.DoorOpenSpeed);
+                        }
+                        catch (Exception ex)
+                        {
+                            simDeferTriggered = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal);
+                        }
+                        finally
+                        {
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
+                            ParallelPreTickEngine.InParallelPhase = false;
+                        }
+
+                        bool extHitsOk = _extWaylithStatHits49 > 100;
+                        waylithIsolationOk = bgDeferSignals == 0 && bgOtherExceptions == 0 && bgBadValues == 0 && extHitsOk && simDeferTriggered;
+                        details49 = $"BgDeferSignals={bgDeferSignals}, BgExceptions={bgOtherExceptions}, BgBadVals={bgBadValues}, ExtStatHits={_extWaylithStatHits49}, SimDeferOk={simDeferTriggered}";
+                    }
+                }
+                finally
+                {
+                    ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
+                    ParallelPreTickEngine.InParallelPhase = false;
+                    extH49.UnpatchAll(extWaylithId49);
+                    RimTurboMod.Settings.enableOptimizations = prevOpt49;
+                    RimTurboMod.Settings.enableStatCaching = prevStat49;
+                    ModCompatibility.MultiFloorSingleMapActive = prevMulti49;
+                    ModCompatibility.RefreshAllExternalPatchFlags();
+                    if (spawnedDoor49 != null && !spawnedDoor49.Destroyed) { if (spawnedDoor49.Spawned) spawnedDoor49.DeSpawn(); spawnedDoor49.Destroy(); }
+                }
+            }
+            RecordTest("49_WaylithConcurrentWorkerIsolation",
+                _errorCount == errBefore49 && waylithIsolationOk,
+                $"{details49}, ErrorsDelta={_errorCount - errBefore49}");
+
+            // =========================================================================
+            // Test 50: Complete dd.Logical Floors (MultiFloorSingleMapActive) 3D Z-Level Bypass & External Patch Guards
+            // =========================================================================
+            int errBefore50 = _errorCount;
+            bool multiFloorCompleteOk = false;
+            string details50 = "";
+            {
+                bool prevOpt50 = RimTurboMod.Settings.enableOptimizations;
+                bool prevWg50 = RimTurboMod.Settings.enableWorkGiverOptimizations;
+                bool prevHaul50 = RimTurboMod.Settings.enableHaulAndStorageIndex;
+                bool prevMulti50 = ModCompatibility.MultiFloorSingleMapActive;
+                Building_Door spawnedDoor50 = null;
+                Fire probeFire50 = null;
+                const string extCompatId50 = "test.v110.ext50";
+                var extH50 = new Harmony(extCompatId50);
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    RimTurboMod.Settings.enableWorkGiverOptimizations = true;
+                    RimTurboMod.Settings.enableHaulAndStorageIndex = true;
+
+                    Pawn sampleCol50 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p != null && p.Spawned && !p.Dead && p.jobs?.curDriver != null)
+                                       ?? map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p != null && p.Spawned && !p.Dead);
+                    Building_Door door50 = map.listerBuildings.allBuildingsColonist.OfType<Building_Door>().FirstOrDefault(d => d != null && d.Spawned);
+                    if (door50 == null && sampleCol50 != null)
+                    {
+                        IntVec3 dCell = GenRadial.RadialCellsAround(sampleCol50.Position, 6f, useCenter: false)
+                            .FirstOrDefault(c => c.InBounds(map) && c.Standable(map) && c.GetEdifice(map) == null);
+                        if (dCell.IsValid)
+                        {
+                            spawnedDoor50 = (Building_Door)ThingMaker.MakeThing(ThingDefOf.Door, ThingDefOf.WoodLog);
+                            GenSpawn.Spawn(spawnedDoor50, dCell, map);
+                            door50 = spawnedDoor50;
+                        }
+                    }
+                    probeFire50 = (Fire)ThingMaker.MakeThing(ThingDefOf.Fire);
+                    FieldAccess.ThingTickDelta(probeFire50) = 1;
+
+                    if (sampleCol50 != null && door50 != null)
+                    {
+                        ModCompatibility.MultiFloorSingleMapActive = true;
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        int now50 = Find.TickManager.TicksGame;
+
+                        // 1. ParallelPreTickEngine.TickListTickPrefix + WarmFlags (VerifyEndOrFail & SituationalThoughts) + Aurora/RotStinkLingering
+                        TickList normalTickList = AccessTools.Field(typeof(TickManager), "tickListNormal")?.GetValue(Find.TickManager) as TickList;
+                        bool tickListYields = normalTickList != null && ParallelPreTickEngine.TickListTickPrefix(normalTickList);
+                        bool no2DWarmFlags = !ParallelPreTickEngine.DiagHas2DUnsafeWarmFlags(sampleCol50, now50);
+                        bool auroraAndRotSafe = true;
+                        foreach (ThoughtDef td in DefDatabase<ThoughtDef>.AllDefsListForReading)
+                        {
+                            Type wt = td.Worker?.GetType();
+                            if ((wt == typeof(ThoughtWorker_Aurora) || wt == typeof(ThoughtWorker_RotStinkLingering)) &&
+                                FastPawnTickPatches.IsThoughtDefAllowedOnWorker(td))
+                            {
+                                auroraAndRotSafe = false;
+                            }
+                        }
+
+                        // 2. CheckCurrentToilEndOrFailPrefix + PawnTickPrefix + PawnTickIntervalPrefix
+                        bool dummyEndRes = true;
+                        bool endOrFailYields = sampleCol50.jobs?.curDriver == null || FastPawnTickPatches.CheckCurrentToilEndOrFailPrefix(sampleCol50.jobs.curDriver, ref dummyEndRes);
+                        bool pawnTickYields = FastPawnTickPatches.PawnTickPrefix(sampleCol50) && FastPawnTickPatches.PawnTickIntervalPrefix(sampleCol50, 15);
+
+                        // 3. FastReservationCache all 7 prefixes
+                        ReservationManager rm50 = map.reservationManager;
+                        PhysicalInteractionReservationManager pm50 = map.physicalInteractionReservationManager;
+                        LocalTargetInfo targ50 = door50;
+                        bool rBool = false;
+                        Pawn rPawn = null;
+                        bool resAll7Yield =
+                            FastReservationCache.IsReservedPrefix(rm50, targ50, ref rBool) &&
+                            FastReservationCache.FirstRespectedReserverPrefix(rm50, targ50, ref rPawn) &&
+                            FastReservationCache.TryGetReserverPrefix(rm50, targ50, out _, ref rBool) &&
+                            FastReservationCache.ReservedByPrefix(rm50, targ50, ref rBool) &&
+                            FastReservationCache.CanReservePrefix(rm50, sampleCol50, targ50, 1, -1, null, false, ref rBool) &&
+                            FastReservationCache.PhysFirstReserverPrefix(pm50, targ50, ref rPawn) &&
+                            FastReservationCache.PhysIsReservedByPrefix(pm50, targ50, ref rBool);
+
+                        // 4. FastWorkAndSearchPatches all 5 prefixes + ClosestThingGlobalPrefix
+                        WorkGiverDef billWgDef50 = DefDatabase<WorkGiverDef>.AllDefsListForReading.FirstOrDefault(w => w.Worker is WorkGiver_DoBill);
+                        WorkGiver_DoBill doBill50 = billWgDef50?.Worker as WorkGiver_DoBill;
+                        IEnumerable<Thing> dummyEnum = null;
+                        Thing dummyClosest = null;
+                        Bill dummyBill50 = new Bill_Production(DefDatabase<RecipeDef>.AllDefsListForReading.First(r => r.ingredients != null && r.ingredients.Count > 0));
+                        bool workAll5Yield =
+                            FastWorkAndSearchPatches.TryRebuildDirtyRegionsPrefix(map.regionAndRoomUpdater) &&
+                            (doBill50 == null || (
+                                FastWorkAndSearchPatches.PawnCanUseWorkGiverPrefix(sampleCol50, doBill50, ref rBool, out _) &&
+                                FastWorkAndSearchPatches.ScannerPotentialWorkThingsPrefix(doBill50, sampleCol50, ref dummyEnum) &&
+                                FastWorkAndSearchPatches.DoBillShouldSkipPrefix(doBill50, sampleCol50, false, ref rBool))) &&
+                            FastWorkAndSearchPatches.TryFindBestBillIngredientsPrefix(dummyBill50, sampleCol50, door50, new List<ThingCount>(), null, ref rBool) &&
+                            FastWorkAndSearchPatches.ClosestThingGlobalPrefix(sampleCol50.Position, map.listerThings.AllThings, 50f, null, null, false, ref dummyClosest);
+
+                        // 5. FastThingCompPatches Building_Door & Fire + FastPathFinderPatches + FastMapAndWorldPatches / MapSpatialCache
+                        bool doorFireNotSkipped = !FastThingCompPatches.TryFastSkipNonPawnNormalTick(door50) &&
+                                                  !FastThingCompPatches.TryFastSkipNonPawnNormalTick(probeFire50);
+                        bool pfDisabled = !FastPathFinderPatches.IsFastPathFinderEnabled();
+                        Plant anyPlant50 = map.listerThings.ThingsInGroup(ThingRequestGroup.Plant).OfType<Plant>().FirstOrDefault();
+                        bool map2DYields =
+                            FastMapAndWorldPatches.TempTerrainTickPrefix(map.tempTerrain) &&
+                            FastMapAndWorldPatches.WindManagerTickPrefix(map.windManager) &&
+                            (anyPlant50 == null || FastMapAndWorldPatches.PlantTickLongPrefix(anyPlant50)) &&
+                            FastMapAndWorldPatches.WildPlantSpawnerTickInternalPrefix(map.wildPlantSpawner) &&
+                            FastMapAndWorldPatches.WildAnimalSpawnerTickPrefix(map.wildAnimalSpawner) &&
+                            MapSpatialCache.SteadyEnvironmentEffectsTickPrefix(map.steadyEnvironmentEffects);
+
+                        // 6. Also verify external Harmony patch guards when MultiFloorSingleMapActive == false!
+                        ModCompatibility.MultiFloorSingleMapActive = false;
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        bool pfEnabledNormal = FastPathFinderPatches.IsFastPathFinderEnabled();
+
+                        extH50.Patch(AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.IsReserved)),
+                            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)) { priority = Priority.Last - 500 });
+                        extH50.Patch(AccessTools.Method(typeof(PathGridDoorsBlockedJob), nameof(PathGridDoorsBlockedJob.Execute)),
+                            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)) { priority = Priority.Last - 500 });
+                        extH50.Patch(AccessTools.Method(typeof(Building_Door), "Tick"),
+                            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        extH50.Patch(AccessTools.Method(typeof(Fire), "Tick"),
+                            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+
+                        bool extGuardsOk =
+                            pfEnabledNormal &&
+                            !FastPathFinderPatches.IsFastPathFinderEnabled() &&
+                            FastReservationCache.IsReservedPrefix(rm50, targ50, ref rBool) &&
+                            !FastThingCompPatches.TryFastSkipNonPawnNormalTick(door50) &&
+                            !FastThingCompPatches.TryFastSkipNonPawnNormalTick(probeFire50);
+
+                        multiFloorCompleteOk = tickListYields && no2DWarmFlags && auroraAndRotSafe && endOrFailYields &&
+                                               pawnTickYields && resAll7Yield && workAll5Yield && doorFireNotSkipped &&
+                                               pfDisabled && map2DYields && extGuardsOk;
+                        details50 = $"TickList={tickListYields}, No2DWarm={no2DWarmFlags}, AuroraRot={auroraAndRotSafe}, EndFail={endOrFailYields}, PawnTick={pawnTickYields}, Res7={resAll7Yield}, Work5={workAll5Yield}, DoorFire={doorFireNotSkipped}, PfOff={pfDisabled}, Map2D={map2DYields}, ExtGuards={extGuardsOk}";
+                    }
+                }
+                finally
+                {
+                    extH50.UnpatchAll(extCompatId50);
+                    ModCompatibility.MultiFloorSingleMapActive = prevMulti50;
+                    RimTurboMod.Settings.enableOptimizations = prevOpt50;
+                    RimTurboMod.Settings.enableWorkGiverOptimizations = prevWg50;
+                    RimTurboMod.Settings.enableHaulAndStorageIndex = prevHaul50;
+                    ModCompatibility.RefreshAllExternalPatchFlags();
+                    if (probeFire50 != null && !probeFire50.Destroyed) probeFire50.Destroy();
+                    if (spawnedDoor50 != null && !spawnedDoor50.Destroyed) { if (spawnedDoor50.Spawned) spawnedDoor50.DeSpawn(); spawnedDoor50.Destroy(); }
+                }
+            }
+            RecordTest("50_MultiFloorLogicalFloorsCompleteBypass",
+                _errorCount == errBefore50 && multiFloorCompleteOk,
+                $"{details50}, ErrorsDelta={_errorCount - errBefore50}");
+
+            // =========================================================================
+            // Test 51: PathFinderMapData.GatherData Same-Tick AreaSource.areaToDeltas Preservation
+            // =========================================================================
+            int errBefore51 = _errorCount;
+            bool sameTickAreaPreservedOk = false;
+            string details51 = "";
+            {
+                bool prevOpt51 = RimTurboMod.Settings.enableOptimizations;
+                bool prevMulti51 = ModCompatibility.MultiFloorSingleMapActive;
+                PathFinderMapData pfMapData51 = FieldAccess.PathFinderMapDataField(map.pathFinder);
+                Area homeArea51 = map.areaManager.Home;
+                IntVec3 cell51 = new IntVec3(7, 0, 7);
+                bool origHomeBit51 = homeArea51[cell51];
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    ModCompatibility.MultiFloorSingleMapActive = false;
+                    int now51 = Find.TickManager.TicksGame;
+
+                    // 1. Drain any prior deltas so lastGatherTick == now51
+                    FieldAccess.PathMapDataLastGatherTick(pfMapData51) = now51 - 1;
+                    _ = pfMapData51.GatherData(Array.Empty<PathRequest>());
+
+                    AreaSource areaSrc51 = FieldAccess.PathMapDataAreas(pfMapData51);
+                    Dictionary<Area, List<IntVec3>> deltasDict51 = FieldAccess.AreaSourceDeltas(areaSrc51);
+
+                    // 2. Flip Home[cell51] mid-tick AFTER GatherData already ran at now51
+                    homeArea51[cell51] = !origHomeBit51;
+                    if (!deltasDict51.TryGetValue(homeArea51, out List<IntVec3> dList) || dList.Count == 0)
+                    {
+                        pfMapData51.Notify_AreaDelta(homeArea51, cell51);
+                    }
+                    int countBeforeSameTick = deltasDict51.TryGetValue(homeArea51, out dList) ? dList.Count : 0;
+
+                    // 3. Trigger same-tick GatherData in BOTH normal mode AND MultiFloorSingleMapActive fallback mode -> both return false and MUST NOT wipe areaToDeltas!
+                    bool sameTickNormalRes = pfMapData51.GatherData(Array.Empty<PathRequest>());
+                    int countAfterNormalSameTick = deltasDict51.TryGetValue(homeArea51, out dList) ? dList.Count : 0;
+
+                    ModCompatibility.MultiFloorSingleMapActive = true;
+                    bool sameTickVanillaFallbackRes = pfMapData51.GatherData(Array.Empty<PathRequest>());
+                    int countAfterFallbackSameTick = deltasDict51.TryGetValue(homeArea51, out dList) ? dList.Count : 0;
+                    ModCompatibility.MultiFloorSingleMapActive = false;
+
+                    // 4. Advance to next tick -> GatherData applies delta to NativeBitArray AND clears areaToDeltas!
+                    FieldAccess.PathMapDataLastGatherTick(pfMapData51) = now51 - 1;
+                    bool nextTickAppliedRes = pfMapData51.GatherData(Array.Empty<PathRequest>());
+                    int countAfterNextTick = deltasDict51.TryGetValue(homeArea51, out dList) ? dList.Count : 0;
+                    int cellIdx51 = map.cellIndices.CellToIndex(cell51);
+                    bool bitMatches51 = areaSrc51.DataForArea(homeArea51).IsSet(cellIdx51) == (!origHomeBit51);
+
+                    sameTickAreaPreservedOk =
+                        countBeforeSameTick > 0 &&
+                        !sameTickNormalRes &&
+                        countAfterNormalSameTick == countBeforeSameTick &&
+                        !sameTickVanillaFallbackRes &&
+                        countAfterFallbackSameTick == countBeforeSameTick &&
+                        nextTickAppliedRes &&
+                        countAfterNextTick == 0 &&
+                        bitMatches51;
+                    details51 = $"Before={countBeforeSameTick}, AfterSameNorm={countAfterNormalSameTick}, AfterSameFallback={countAfterFallbackSameTick}, NextApplied={nextTickAppliedRes}, AfterNext={countAfterNextTick}, BitMatches={bitMatches51}";
+                }
+                finally
+                {
+                    homeArea51[cell51] = origHomeBit51;
+                    pfMapData51.Notify_AreaDelta(homeArea51, cell51);
+                    FieldAccess.PathMapDataLastGatherTick(pfMapData51) = Find.TickManager.TicksGame - 1;
+                    _ = pfMapData51.GatherData(Array.Empty<PathRequest>());
+                    ModCompatibility.MultiFloorSingleMapActive = prevMulti51;
+                    RimTurboMod.Settings.enableOptimizations = prevOpt51;
+                }
+            }
+            RecordTest("51_PathFinderGatherDataSameTickAreaDelta",
+                _errorCount == errBefore51 && sameTickAreaPreservedOk,
+                $"{details51}, ErrorsDelta={_errorCount - errBefore51}");
+
+            // =========================================================================
+            // Test 52: ConditionalStatAffecter_InSunlight PosKind, Odyssey Animal Vacuum FindOxygen, Unregistered Map Thought Guard & Forced DoBill.ShouldSkip
+            // =========================================================================
+            int errBefore52 = _errorCount;
+            bool sunlightPosOk = false;
+            bool odysseyAnimalVacOk = false;
+            bool unregMapThoughtOk = false;
+            bool forcedBillSkipOk = false;
+            string details52 = "";
+            {
+                bool prevOpt52 = RimTurboMod.Settings.enableOptimizations;
+                bool prevWg52 = RimTurboMod.Settings.enableWorkGiverOptimizations;
+                Pawn prevMakingFor = FloatMenuMakerMap.makingFor;
+                Building_WorkTable spawnedBench52 = null;
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    RimTurboMod.Settings.enableWorkGiverOptimizations = true;
+                    FastStatCache.EnsureMetadataInitialized();
+
+                    // 52a. Verify every stat targeted by ConditionalStatAffecter_InSunlight has PosKind >= PosRoomGlowOutdoors
+                    // AND live MoveSpeed updates in 0 ticks when a pawn with ConditionalStatAffecter_InSunlight steps between roofed shade and sunlight!
+                    int sunlightStatsChecked = 0;
+                    bool allSunlightPromoted = true;
+                    GeneDef uvGeneDef52 = null;
+                    StatDef uvTargetStat52 = null;
+                    foreach (GeneDef gd in DefDatabase<GeneDef>.AllDefsListForReading)
+                    {
+                        if (gd?.conditionalStatAffecters == null) continue;
+                        foreach (ConditionalStatAffecter aff in gd.conditionalStatAffecters)
+                        {
+                            if (aff is not ConditionalStatAffecter_InSunlight) continue;
+                            if (aff.statOffsets != null)
+                            {
+                                foreach (StatModifier sm in aff.statOffsets)
+                                {
+                                    if (sm?.stat == null) continue;
+                                    sunlightStatsChecked++;
+                                    if (uvGeneDef52 == null && sm.value != 0f) { uvGeneDef52 = gd; uvTargetStat52 = sm.stat; }
+                                    if (FastStatCache.GetStatPosKind(sm.stat) < FastStatCache.PosRoomGlowOutdoors) allSunlightPromoted = false;
+                                }
+                            }
+                            if (aff.statFactors != null)
+                            {
+                                foreach (StatModifier sm in aff.statFactors)
+                                {
+                                    if (sm?.stat == null) continue;
+                                    sunlightStatsChecked++;
+                                    if (uvGeneDef52 == null && Math.Abs(sm.value - 1f) > 0.01f) { uvGeneDef52 = gd; uvTargetStat52 = sm.stat; }
+                                    if (FastStatCache.GetStatPosKind(sm.stat) < FastStatCache.PosRoomGlowOutdoors) allSunlightPromoted = false;
+                                }
+                            }
+                        }
+                    }
+
+                    bool liveSunlightTransitionOk = true;
+                    if (ModsConfig.BiotechActive && uvGeneDef52 != null && uvTargetStat52 != null && map.skyManager != null)
+                    {
+                        Pawn uvPawn = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p != null && p.Spawned && !p.Dead && p.genes != null && !p.genes.HasActiveGene(uvGeneDef52));
+                        IntVec3 roofedC = map.AllCells.FirstOrDefault(c => c.Standable(map) && map.roofGrid.Roofed(c) && c.GetEdifice(map) == null);
+                        IntVec3 sunlitC = map.AllCells.FirstOrDefault(c => c.Standable(map) && !map.roofGrid.Roofed(c) && c.GetEdifice(map) == null);
+                        if (uvPawn != null && roofedC.IsValid && sunlitC.IsValid && map.skyManager.CurSkyGlow > 0.1f)
+                        {
+                            IntVec3 origUvPos = uvPawn.Position;
+                            Gene addedUvGene = null;
+                            try
+                            {
+                                addedUvGene = uvPawn.genes.AddGene(uvGeneDef52, xenogene: true);
+                                uvPawn.Position = roofedC;
+                                float shadedVal = uvPawn.GetStatValue(uvTargetStat52);
+                                uvPawn.Position = sunlitC;
+                                float sunlitVal = uvPawn.GetStatValue(uvTargetStat52);
+                                uvPawn.Position = roofedC;
+                                float shadedAgainVal = uvPawn.GetStatValue(uvTargetStat52);
+                                liveSunlightTransitionOk = Math.Abs(shadedVal - sunlitVal) > 0.01f && Math.Abs(shadedVal - shadedAgainVal) < 1e-4f;
+                            }
+                            finally
+                            {
+                                uvPawn.Position = origUvPos;
+                                if (addedUvGene != null) uvPawn.genes.RemoveGene(addedUvGene);
+                            }
+                        }
+                    }
+                    sunlightPosOk = allSunlightPromoted && liveSunlightTransitionOk && (!ModsConfig.BiotechActive || sunlightStatsChecked > 0);
+
+                    // 52b. Odyssey non-humanlike animal with VacuumExposure stage >= 1 is NOT skipped by FindOxygenTryGiveJobPrefix even when humanlikes have 0 VacuumExposure!
+                    if (ModsConfig.OdysseyActive && HediffDefOf.VacuumExposure != null)
+                    {
+                        Pawn animal52 = map.mapPawns.AllPawnsSpawned.FirstOrDefault(p => p != null && p.Spawned && !p.Dead && p.RaceProps.Animal);
+                        if (animal52 != null)
+                        {
+                            Hediff vacHd = null;
+                            try
+                            {
+                                Job dummyJob = null;
+                                bool unexposedSkipped = !FastWorkAndSearchPatches.FindOxygenTryGiveJobPrefix(animal52, ref dummyJob) && dummyJob == null;
+
+                                vacHd = HediffMaker.MakeHediff(HediffDefOf.VacuumExposure, animal52);
+                                animal52.health.AddHediff(vacHd);
+                                vacHd = animal52.health.hediffSet.GetFirstHediffOfDef(HediffDefOf.VacuumExposure);
+                                if (vacHd != null)
+                                {
+                                    float stage0Sev = (HediffDefOf.VacuumExposure.stages != null && HediffDefOf.VacuumExposure.stages.Count > 1)
+                                        ? Math.Max(0.001f, HediffDefOf.VacuumExposure.stages[1].minSeverity * 0.5f)
+                                        : 0.01f;
+                                    vacHd.Severity = stage0Sev;
+                                    bool stage0Skipped = vacHd.CurStageIndex == 0 && !FastWorkAndSearchPatches.FindOxygenTryGiveJobPrefix(animal52, ref dummyJob);
+
+                                    float stage1MinSev = (HediffDefOf.VacuumExposure.stages != null && HediffDefOf.VacuumExposure.stages.Count > 1)
+                                        ? (HediffDefOf.VacuumExposure.stages[1].minSeverity + 0.001f)
+                                        : 0.25f;
+                                    vacHd.Severity = stage1MinSev;
+                                    bool stage1NotSkipped = animal52.Spawned && vacHd.CurStageIndex >= 1 && FastWorkAndSearchPatches.FindOxygenTryGiveJobPrefix(animal52, ref dummyJob);
+                                    MapSpatialCache.GetOrCreate(map).PreparedTick = -1;
+                                    MapSpatialCache.PrepareMapForTick(map, Find.TickManager.TicksGame);
+                                    bool spatialSeesAnimalVac = MapSpatialCache.GetOrCreate(map).HasAnyVacuumExposedPawn;
+                                    odysseyAnimalVacOk = unexposedSkipped && stage0Skipped && stage1NotSkipped && spatialSeesAnimalVac;
+                                    if (!odysseyAnimalVacOk)
+                                    {
+                                        details52 += $"[VacDiag:unexp={unexposedSkipped},s0={stage0Skipped},s1={stage1NotSkipped},sp={spatialSeesAnimalVac},stgCnt={HediffDefOf.VacuumExposure.stages?.Count ?? -1},curStg={vacHd.CurStageIndex},sev={vacHd.Severity:F3}] ";
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                Hediff remHd = animal52.health?.hediffSet?.GetFirstHediffOfDef(HediffDefOf.VacuumExposure);
+                                if (remHd != null)
+                                {
+                                    animal52.health.RemoveHediff(remHd);
+                                }
+                                MapSpatialCache.GetOrCreate(map).PreparedTick = -1;
+                                MapSpatialCache.PrepareMapForTick(map, Find.TickManager.TicksGame);
+                            }
+                        }
+                        else
+                        {
+                            odysseyAnimalVacOk = true;
+                        }
+                    }
+                    else
+                    {
+                        odysseyAnimalVacOk = true;
+                    }
+
+                    // 52c. FastColonyThoughtCache safely handles unregistered Map (map.Index == -1) without IndexOutOfRangeException!
+                    Pawn probePawn52 = null;
+                    try
+                    {
+                        Map unregMap52 = new Map();
+                        bool indexIsMinusOne = unregMap52.Index == -1;
+                        bool statsSafe = FastColonyThoughtCache.DiagCanHandleMapStatsSafely(unregMap52, Find.TickManager.TicksGame) &&
+                                         FastColonyThoughtCache.DiagCanHandleMapStatsSafely(null, Find.TickManager.TicksGame);
+
+                        probePawn52 = PawnGenerator.GeneratePawn(PawnKindDefOf.Colonist, Faction.OfPlayer);
+                        var holder52 = new TestUnregisteredMapHolder52(unregMap52);
+                        holder52.Inner.TryAdd(probePawn52, canMergeWithExistingStacks: false);
+                        bool mapHeldMinusOne = probePawn52.MapHeld == unregMap52 && probePawn52.MapHeld.Index == -1;
+
+                        ThoughtState dummyTs = default;
+                        int dummyInt = 0;
+                        float dummyFloat = 0f;
+                        var joyDef52 = DefDatabase<ThoughtDef>.AllDefsListForReading.FirstOrDefault(d => d.Worker is ThoughtWorker_JoyousPresence);
+                        bool joyYields = joyDef52 == null || !ModsConfig.AnomalyActive ||
+                                         FastColonyThoughtCache.JoyousPresencePrefix((ThoughtWorker_JoyousPresence)joyDef52.Worker, probePawn52, ref dummyTs);
+                        bool childYields = FastColonyThoughtCache.ChildrenWithMoodPrefix(probePawn52, ref dummyInt);
+                        bool bedYields = FastColonyThoughtCache.BedroomJealousPrefix(probePawn52, ref dummyTs);
+                        bool venYields = FastColonyThoughtCache.VeneratedDensityPrefix(probePawn52, ref dummyFloat, out _);
+                        unregMapThoughtOk = indexIsMinusOne && statsSafe && mapHeldMinusOne && joyYields && childYields && bedYields && venYields;
+                    }
+                    finally
+                    {
+                        if (probePawn52 != null && !probePawn52.Destroyed) probePawn52.Destroy();
+                    }
+
+                    // 52d. WorkGiver_DoBill.ShouldSkip(pawn, forced) respects forced: true and FloatMenuMakerMap.makingFor!
+                    Pawn sampleCol52 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p != null && p.Spawned && !p.Dead);
+                    if (sampleCol52 != null)
+                    {
+                        WorkGiverDef wgDef52 = DefDatabase<WorkGiverDef>.AllDefsListForReading.FirstOrDefault(w =>
+                            w.Worker is WorkGiver_DoBill &&
+                            w.fixedBillGiverDefs != null &&
+                            w.fixedBillGiverDefs.Count > 0 &&
+                            !w.billGiversAllHumanlikes &&
+                            !w.billGiversAllMechanoids &&
+                            !w.billGiversAllAnimals &&
+                            !w.billGiversAllHumanlikesCorpses &&
+                            !w.billGiversAllMechanoidsCorpses &&
+                            !w.billGiversAllAnimalsCorpses &&
+                            w.fixedBillGiverDefs.Any(td => td?.AllRecipes != null && td.AllRecipes.Count > 0));
+                        ThingDef benchDef52 = wgDef52?.fixedBillGiverDefs?.FirstOrDefault(td => td?.AllRecipes != null && td.AllRecipes.Count > 0);
+                        RecipeDef rec52 = benchDef52?.AllRecipes?.FirstOrDefault();
+
+                        if (wgDef52?.Worker is WorkGiver_DoBill wgDoBill52 && benchDef52 != null && rec52 != null)
+                        {
+                            var savedBillSuspensions = new List<(Bill bill, bool origSusp)>();
+                            Bill_Production addedBill52 = null;
+                            Building_WorkTable targetBench52 = null;
+                            try
+                            {
+                                foreach (ThingDef td in wgDef52.fixedBillGiverDefs)
+                                {
+                                    foreach (Thing existing in map.listerThings.ThingsOfDef(td))
+                                    {
+                                        if (existing is Building_WorkTable ewt)
+                                        {
+                                            targetBench52 ??= ewt;
+                                            foreach (Bill eb in ewt.BillStack)
+                                            {
+                                                savedBillSuspensions.Add((eb, eb.suspended));
+                                                eb.suspended = true;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (targetBench52 == null)
+                                {
+                                    IntVec3 bCell = GenRadial.RadialCellsAround(sampleCol52.Position, 12f, useCenter: false)
+                                        .FirstOrDefault(c => c.InBounds(map) && c.Standable(map) && c.GetEdifice(map) == null);
+                                    if (bCell.IsValid)
+                                    {
+                                        ThingDef stuff52 = benchDef52.MadeFromStuff ? GenStuff.DefaultStuffFor(benchDef52) : null;
+                                        spawnedBench52 = (Building_WorkTable)ThingMaker.MakeThing(benchDef52, stuff52);
+                                        GenSpawn.Spawn(spawnedBench52, bCell, map);
+                                        targetBench52 = spawnedBench52;
+                                    }
+                                }
+
+                                if (targetBench52 != null)
+                                {
+                                    // Ensure bench is powered/fueled if needed so HasAnyReadyBillForPawn reaches the bill cooldown/skill check
+                                    CompPowerTrader cpt52 = targetBench52.GetComp<CompPowerTrader>();
+                                    bool origPowerOn = cpt52?.PowerOn ?? true;
+                                    if (cpt52 != null) cpt52.PowerOn = true;
+                                    try
+                                    {
+                                        addedBill52 = new Bill_Production(rec52)
+                                        {
+                                            repeatMode = BillRepeatModeDefOf.Forever,
+                                            nextTickToSearchForIngredients = Find.TickManager.TicksGame + 5000
+                                        };
+                                        targetBench52.BillStack.AddBill(addedBill52);
+
+                                        FloatMenuMakerMap.makingFor = null;
+                                        bool skipWhenUnforced = wgDoBill52.ShouldSkip(sampleCol52, forced: false);
+                                        bool noSkipWhenForced = !wgDoBill52.ShouldSkip(sampleCol52, forced: true);
+                                        FloatMenuMakerMap.makingFor = sampleCol52;
+                                        bool noSkipWhenFloatMenu = !wgDoBill52.ShouldSkip(sampleCol52, forced: false);
+                                        FloatMenuMakerMap.makingFor = null;
+                                        forcedBillSkipOk = skipWhenUnforced && noSkipWhenForced && noSkipWhenFloatMenu;
+                                    }
+                                    finally
+                                    {
+                                        if (cpt52 != null) cpt52.PowerOn = origPowerOn;
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                if (addedBill52 != null && targetBench52 != null)
+                                {
+                                    targetBench52.BillStack.Delete(addedBill52);
+                                }
+                                foreach (var (b, origS) in savedBillSuspensions)
+                                {
+                                    b.suspended = origS;
+                                }
+                            }
+                        }
+                    }
+                    details52 += $"SunlightPos={sunlightPosOk}(n={sunlightStatsChecked}), AnimalVac={odysseyAnimalVacOk}, UnregMap={unregMapThoughtOk}, ForcedBill={forcedBillSkipOk}";
+                }
+                finally
+                {
+                    FloatMenuMakerMap.makingFor = prevMakingFor;
+                    if (spawnedBench52 != null && !spawnedBench52.Destroyed) { if (spawnedBench52.Spawned) spawnedBench52.DeSpawn(); spawnedBench52.Destroy(); }
+                    RimTurboMod.Settings.enableOptimizations = prevOpt52;
+                    RimTurboMod.Settings.enableWorkGiverOptimizations = prevWg52;
+                }
+            }
+            RecordTest("52_SunlightAffecterOdysseyAnimalVacuumAndForcedBill",
+                _errorCount == errBefore52 && sunlightPosOk && odysseyAnimalVacOk && unregMapThoughtOk && forcedBillSkipOk,
+                $"{details52}, ErrorsDelta={_errorCount - errBefore52}");
 
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
@@ -11420,6 +12170,25 @@ public static class BenchmarkRunner
         public void GetChildHolders(List<IThingHolder> outChildren) => ThingOwnerUtility.AppendThingHoldersFromThings(outChildren, GetDirectlyHeldThings());
         public ThingOwner GetDirectlyHeldThings() => Inner;
     }
+
+    private sealed class TestUnregisteredMapHolder52 : IThingHolder
+    {
+        public readonly Map UnregisteredMap;
+        public readonly ThingOwner<Pawn> Inner;
+
+        public TestUnregisteredMapHolder52(Map unregisteredMap)
+        {
+            UnregisteredMap = unregisteredMap;
+            Inner = new ThingOwner<Pawn>(this);
+        }
+
+        public IThingHolder ParentHolder => UnregisteredMap;
+        public void GetChildHolders(List<IThingHolder> outChildren) => ThingOwnerUtility.AppendThingHoldersFromThings(outChildren, GetDirectlyHeldThings());
+        public ThingOwner GetDirectlyHeldThings() => Inner;
+    }
+
+    private static int _extWaylithStatHits49;
+    private static void ExtWaylithStatPostfix49() => System.Threading.Interlocked.Increment(ref _extWaylithStatHits49);
 
     private static int _extHediffHasHits43;
     private static int _extGeneActiveHits43;

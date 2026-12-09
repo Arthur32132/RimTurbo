@@ -128,6 +128,8 @@ public static class ModCompatibility
         FastWorkAndSearchPatches.RefreshExternalPatchFlags();
         FastStatCache.RefreshExternalPatchFlags();
         WorkerThreadSafetyAuditor.ClearCache();
+        FastReservationCache.RefreshExternalPatchFlags();
+        FastPathFinderPatches.RefreshExternalPatchFlags();
         FastPawnTickPatches.RefreshExternalPatchFlags();
         FastThingCompPatches.RefreshExternalPatchFlags();
         FastModdedLookupsPatches.RefreshExternalPatchFlags();

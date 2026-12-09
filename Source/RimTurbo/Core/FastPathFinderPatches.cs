@@ -118,11 +118,41 @@ public static class FastPathFinderPatches
     internal static bool HasGridMetaFor(PathFinder pf) => pf != null && GridMetas.ContainsKey(pf);
     internal static int GetGridMetaCountFor(PathFinder pf) => pf != null && GridMetas.TryGetValue(pf, out var d) ? d.Count : 0;
 
+    private static MethodInfo _miPathFinderTick;
+    private static MethodInfo _miFindPathNow;
+    private static MethodInfo _miRecycleGridJobData;
+    private static MethodInfo _miMapGridRequestFor;
+    private static MethodInfo _miScheduleGridJobs;
+    private static MethodInfo _miScheduleSingleGridJob;
+    private static MethodInfo _miScheduleBatchedPathJobs;
+    private static MethodInfo _miForceCompleteScheduledJobs;
+    private static MethodInfo _miDoorsBlockedExecute;
+    private static MethodInfo _miPathFinderJobExecute;
+    private static MethodInfo _miPathGridJobExecute;
+    private static volatile bool _hasExternalPathFinderPatch;
+
+    public static void RefreshExternalPatchFlags()
+    {
+        _hasExternalPathFinderPatch =
+            ModCompatibility.HasExternalHarmonyPatch(_miPathFinderTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miFindPathNow) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miRecycleGridJobData) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMapGridRequestFor) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miScheduleGridJobs) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miScheduleSingleGridJob) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miScheduleBatchedPathJobs) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miForceCompleteScheduledJobs) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miDoorsBlockedExecute) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPathFinderJobExecute) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPathGridJobExecute);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsFastPathFinderEnabled() =>
+    internal static bool IsFastPathFinderEnabled() =>
         RimTurboMod.Settings.enableOptimizations &&
         RimTurboMod.Settings.enableWorkGiverOptimizations &&
-        !ModCompatibility.MultiFloorSingleMapActive;
+        !ModCompatibility.MultiFloorSingleMapActive &&
+        !_hasExternalPathFinderPatch;
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "normalCost")]
     private static extern ref CostSource MapDataNormalCost(PathFinderMapData instance);
@@ -506,10 +536,10 @@ public static class FastPathFinderPatches
         _bitPtrVerified = VerifyBitArrayLayout();
         _pqLayoutVerified = VerifyPriorityQueueLayout();
 
-        var pfTick = AccessTools.Method(typeof(PathFinder), nameof(PathFinder.PathFinderTick));
-        if (pfTick != null && GetScheduledPathJobsList != null)
+        _miPathFinderTick = AccessTools.Method(typeof(PathFinder), nameof(PathFinder.PathFinderTick));
+        if (_miPathFinderTick != null && GetScheduledPathJobsList != null)
         {
-            harmony.Patch(pfTick, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(PathFinderTickPrefix)) { priority = Priority.Last });
+            harmony.Patch(_miPathFinderTick, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(PathFinderTickPrefix)) { priority = Priority.Last });
         }
 
         var pfDispose = AccessTools.Method(typeof(PathFinder), nameof(PathFinder.Dispose));
@@ -520,7 +550,7 @@ public static class FastPathFinderPatches
                 postfix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(OnPathFinderDisposed)));
         }
 
-        var findPathNow = AccessTools.Method(
+        _miFindPathNow = AccessTools.Method(
             typeof(PathFinder),
             nameof(PathFinder.FindPathNow),
             new[]
@@ -532,68 +562,73 @@ public static class FastPathFinderPatches
                 typeof(PathEndMode),
                 typeof(PathRequest.IPathGridCustomizer)
             });
-        if (findPathNow != null)
+        if (_miFindPathNow != null)
         {
-            harmony.Patch(findPathNow,
+            harmony.Patch(_miFindPathNow,
                 prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(FindPathNowPrefix)),
                 finalizer: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(FindPathNowFinalizer)));
         }
 
-        var recycleGrids = AccessTools.Method(typeof(PathFinder), "RecycleGridJobData");
-        if (recycleGrids != null)
+        _miRecycleGridJobData = AccessTools.Method(typeof(PathFinder), "RecycleGridJobData");
+        if (_miRecycleGridJobData != null)
         {
-            harmony.Patch(recycleGrids, postfix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(OnRecycleGridJobData)));
+            harmony.Patch(_miRecycleGridJobData, postfix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(OnRecycleGridJobData)));
         }
 
-        var mapGridFor = AccessTools.Method(typeof(PathFinder.MapGridRequest), nameof(PathFinder.MapGridRequest.For), new[] { typeof(PathRequest) });
-        if (mapGridFor != null)
+        _miMapGridRequestFor = AccessTools.Method(typeof(PathFinder.MapGridRequest), nameof(PathFinder.MapGridRequest.For), new[] { typeof(PathRequest) });
+        if (_miMapGridRequestFor != null)
         {
-            harmony.Patch(mapGridFor, postfix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(MapGridRequestForPostfix)));
+            harmony.Patch(_miMapGridRequestFor, postfix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(MapGridRequestForPostfix)));
         }
 
+        _miScheduleGridJobs = AccessTools.Method(typeof(PathFinder), "ScheduleGridJobs");
+        _miScheduleSingleGridJob = AccessTools.Method(typeof(PathFinder), "ScheduleGridJob");
+        _miPathGridJobExecute = AccessTools.Method(typeof(PathGridJob), nameof(PathGridJob.Execute));
         if (_bitPtrVerified && GridLookupContainsKey != null && StoreScheduledGridJob != null)
         {
-            var schedGrids = AccessTools.Method(typeof(PathFinder), "ScheduleGridJobs");
-            if (schedGrids != null)
+            if (_miScheduleGridJobs != null)
             {
-                harmony.Patch(schedGrids, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobsPrefix)) { priority = Priority.Last });
+                harmony.Patch(_miScheduleGridJobs, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobsPrefix)) { priority = Priority.Last });
             }
 
-            var schedSingleGrid = AccessTools.Method(typeof(PathFinder), "ScheduleGridJob");
-            if (schedSingleGrid != null)
+            if (_miScheduleSingleGridJob != null &&
+                !ModCompatibility.MultiFloorSingleMapActive &&
+                !ModCompatibility.HasExternalHarmonyPatch(_miScheduleSingleGridJob))
             {
-                harmony.Patch(schedSingleGrid,
+                harmony.Patch(_miScheduleSingleGridJob,
                     transpiler: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobTranspiler)),
                     postfix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobPostfix)));
             }
         }
 
-        var schedBatched = AccessTools.Method(typeof(PathFinder), "ScheduleBatchedPathJobs");
-        if (schedBatched != null)
+        _miScheduleBatchedPathJobs = AccessTools.Method(typeof(PathFinder), "ScheduleBatchedPathJobs");
+        if (_miScheduleBatchedPathJobs != null)
         {
-            harmony.Patch(schedBatched, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleBatchedPathJobsPrefix)) { priority = Priority.Last });
+            harmony.Patch(_miScheduleBatchedPathJobs, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleBatchedPathJobsPrefix)) { priority = Priority.Last });
         }
 
+        _miForceCompleteScheduledJobs = AccessTools.Method(typeof(PathFinder), "ForceCompleteScheduledJobs");
         if (GetScheduledPathJobsList != null && GetScheduledGridJobsList != null && GetScheduledPathHandleAt != null && GetScheduledGridHandleAt != null)
         {
-            var forceComplete = AccessTools.Method(typeof(PathFinder), "ForceCompleteScheduledJobs");
-            if (forceComplete != null)
+            if (_miForceCompleteScheduledJobs != null)
             {
-                harmony.Patch(forceComplete, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ForceCompleteScheduledJobsPrefix)) { priority = Priority.Last });
+                harmony.Patch(_miForceCompleteScheduledJobs, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ForceCompleteScheduledJobsPrefix)) { priority = Priority.Last });
             }
         }
 
-        var doorsBlockedExec = AccessTools.Method(typeof(PathGridDoorsBlockedJob), nameof(PathGridDoorsBlockedJob.Execute));
-        if (doorsBlockedExec != null)
+        _miDoorsBlockedExecute = AccessTools.Method(typeof(PathGridDoorsBlockedJob), nameof(PathGridDoorsBlockedJob.Execute));
+        if (_miDoorsBlockedExecute != null)
         {
-            harmony.Patch(doorsBlockedExec, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(PathGridDoorsBlockedJobExecutePrefix)) { priority = Priority.Last });
+            harmony.Patch(_miDoorsBlockedExecute, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(PathGridDoorsBlockedJobExecutePrefix)) { priority = Priority.Last });
         }
 
-        var pathJobExec = AccessTools.Method(typeof(PathFinderJob), nameof(PathFinderJob.Execute));
-        if (pathJobExec != null)
+        _miPathFinderJobExecute = AccessTools.Method(typeof(PathFinderJob), nameof(PathFinderJob.Execute));
+        if (_miPathFinderJobExecute != null)
         {
-            harmony.Patch(pathJobExec, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(PathFinderJobExecutePrefix)) { priority = Priority.Last });
+            harmony.Patch(_miPathFinderJobExecute, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(PathFinderJobExecutePrefix)) { priority = Priority.Last });
         }
+
+        RefreshExternalPatchFlags();
     }
 
     private static void CompleteScheduledHandles(PathFinder pf)
@@ -906,9 +941,13 @@ public static class FastPathFinderPatches
 
     public static JobHandle ScheduleOrComputePathGrid(PathGridJob job, int arrayLength, int innerloopBatchCount, JobHandle dependsOn)
     {
+        if (!IsFastPathFinderEnabled())
+        {
+            _lastSingleScheduledGrid = default;
+            return job.Schedule(arrayLength, innerloopBatchCount, dependsOn);
+        }
         _lastSingleScheduledGrid = job.grid;
-        if (IsFastPathFinderEnabled() &&
-            _bitPtrVerified &&
+        if (_bitPtrVerified &&
             job.grid.IsCreated &&
             job.grid.Length == arrayLength &&
             arrayLength > 0)

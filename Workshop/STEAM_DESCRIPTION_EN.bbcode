@@ -17,24 +17,24 @@ Late-game RimWorld colonies usually die to TPS death long before raids kill them
 [h2]What Does It Do?[/h2]
 
 [quote]
-[h3]Multi-Core Pre-Tick (P-Core Worker Pool)[/h3]
+[h3]Multi-Core Pre-Tick & Fused Pawn Engine (P-Core Worker Pool)[/h3]
 In vanilla RimWorld, the simulation runs on a single main thread while the rest of your CPU cores barely work.
 
-RimTurbo detects hybrid CPU layouts, pins worker threads to fast physical [b]P-cores[/b] (disabling Windows EcoQoS throttling), and runs thread-safe pre-tick work in parallel — movement steps, job/sleep/aim timers, and cache warming — before committing state changes deterministically on the main thread. Any unsafe modded call automatically falls back to the main thread, avoiding RimThreaded-style race conditions.
+RimTurbo detects hybrid CPU layouts, pins worker threads to fast physical [b]P-cores[/b] (disabling Windows EcoQoS throttling), and runs thread-safe pre-tick & pure-local pawn interval work in parallel — movement steps, job/sleep/aim timers, and cache warming — before committing state changes deterministically on the main thread. A startup recursive IL call-graph auditor + thread-scoped Waylith worker isolation automatically defers any unsafe modded call to the main thread, avoiding RimThreaded-style race conditions.
 [/quote]
 
 [quote]
-[h3]Instant-Invalidation Stat & Thought Cache[/h3]
-Without caching, RimWorld recalculates the exact same [i]StatDefs[/i], room beauty, ideology precepts/style, and colony-wide thoughts over and over every tick.
+[h3]Instant-Invalidation Stat, Thought & O(1) Modded Lookup Caches[/h3]
+Without caching, RimWorld recalculates the exact same [i]StatDefs[/i], room beauty, ideology precepts/style, colony-wide thoughts, and linear [i]Hediff / Gene / Skill / Need[/i] lists over and over every tick.
 
-RimTurbo caches these across threads and invalidates entries [b]the exact tick[/b] gear, hediffs/injuries, power, inspirations, or roles change. There is no 45-minute "adaptive training" warmup and zero delay when a pawn takes a leg shot in combat.
+RimTurbo caches stats/thoughts across threads, replaces linear [i]HediffSet / GeneTracker / Skill / Need[/i] scans with [b]O(1) Def-indexed tables (3.5–4.8x faster on 100–300 mod packs)[/b], and invalidates entries [b]the exact tick[/b] gear, hediffs/injuries, power, inspirations, or roles change — zero warmup delay when a pawn takes a leg shot or steps into sunlight.
 [/quote]
 
 [quote]
-[h3]Pathfinding, Hauling, WorkGivers & Raid Combat[/h3]
-Vanilla A* pathfinding wipes full 250,000-cell grids between searches, repeatedly scans empty haul/bill/crop lists, and allocates memory checking friendly-fire cones during big raids.
+[h3]16x16 Spatial Chunks, Pathfinding, World & Raid Combat (+15–20% Raid TPS)[/h3]
+Vanilla A* pathfinding wipes full 250,000-cell grids between searches, scans every map object for off-screen draw culling and [i]GenClosest[/i], and allocates memory checking targets and friendly-fire cones during big raids.
 
-RimTurbo delta-clears only touched path cells, maintains spatial haulable & stockpile indices, skips redundant empty WorkGiver scans, and caches line-of-sight aiming checks during raids.
+RimTurbo partitions maps into [b]16x16 spatial chunks (60x faster camera draw culling, 21x faster dense GenClosest)[/b], delta-clears only touched A* path cells, accelerates [i]Plant.TickLong / SteadyEnvironmentEffects / WindManager / WorldPawnGC[/i], and pre-filters raid targets ([b]-22% GC allocs/tick[/b]).
 [/quote]
 
 [quote]
@@ -75,8 +75,8 @@ Managing 100 pawns in vanilla also eats UI FPS and [i]JobGiver_Work[/i] TPS:
 [td][b]100 vs 70 Raid Combat[/b][/td]
 [td]260 TPS[/td]
 [td]204 TPS[/td]
-[td][b]404 TPS[/b][/td]
-[td][b]~2.0x raid TPS[/b][/td]
+[td][b]442 TPS[/b][/td]
+[td][b]2.17x raid TPS (-22% GC)[/b][/td]
 [/tr]
 [tr]
 [td][b]2 Maps + Odyssey (194p)[/b][/td]
@@ -86,14 +86,14 @@ Managing 100 pawns in vanilla also eats UI FPS and [i]JobGiver_Work[/i] TPS:
 [td][b]+96% vs 1.6 (+26% vs 1.7)[/b][/td]
 [/tr]
 [/table]
-[i]Note: Tested on deterministic saves with all 5 DLCs (1080p, VSync Off, 0 log errors). Your actual gains depend on your CPU, colony size, and mod list — if a fresh 5-pawn save is already maxed at 60/360 TPS, you won't notice much until your colony and raids grow.[/i]
+[i]Note: Tested on deterministic saves with all 5 DLCs (1080p, VSync Off, 52/52 automated parity tests, 0 log errors). Your actual gains depend on your CPU, colony size, and mod list — if a fresh 5-pawn save is already maxed at 60/360 TPS, you won't notice much until your colony and raids grow.[/i]
 
 [hr][/hr]
 [h2]Load Order & Compatibility[/h2]
 [list]
 [*][b]Load Order:[/b] [i]Harmony[/i] -> [i]Core[/i] -> [i]Official DLCs (all optional)[/i] -> [i]Other Mods[/i] -> [b]RimTurbo 1.7[/b] (at the bottom).
 [*][b]Compatible with:[/b] All 5 official DLCs ([i]Royalty, Ideology, Biotech, Anomaly, Odyssey[/i]), [i]Combat Extended[/i], [i]Vanilla Expanded Framework[/i], [i]Hospitality[/i], [i]Dubs Performance Analyzer[/i], [i][CM] Color Coded Mood Bar[/i], [i]Graphics Settings[/i], [i]Smarter Construction[/i], [i]RimHUD[/i], and general content mods.
-[*][b]Multi-Floor / Z-Level Safe Mode:[/b] Automatically detects [i]dd.Logical Floors[/i] ([i]MultiFloors[/i]) and switches off flat 2D cell/path/LOS/culling caches so stacked floors on a single [i]Map[/i] never collide, while keeping P-core multithreading, non-positional [i]StatDef[/i] caching, Pawn/Comp accelerators, and UI active.
+[*][b]Multi-Floor / Z-Level Safe Mode (v1.1.0 Waylith Door & Roof-Edge Fix):[/b] Automatically detects [i]dd.Logical Floors[/i] ([i]MultiFloors[/i]), isolates Waylith background door/barrier jobs, and yields 2D cell/path/tick/reservation caches to active Z-level contexts so lower-floor doors and upper-floor roof edges work seamlessly while keeping non-positional [i]StatDef[/i] caching, [i]O(1)[/i] Hediff/Gene/Skill/Need lookups, and UI active.
 [*][b]Overlapping Performance / UI Mods:[/b] RimTurbo already includes its own thread-safe StatDef cache; if stacking with [i]Missile Girl / RocketMan[/i], disable one of the stat caches in Mod Settings to avoid double-patching. If using [i][LTO] Colony Groups[/i] or a custom [i]Work Tab[/i] overhaul, toggle off RimTurbo's Colonist Bar Grouping or Work Tab button in Mod Settings.
 [*][b]Incompatible with:[/b] [i]RimThreaded[/i], [i]Multiplayer[/i].
 [/list]

@@ -7,14 +7,14 @@
 **Многоядерный и алгоритмический оптимизатор симуляции для RimWorld 1.7 (`Waylith` / `.NET 8–10`), спроектированный под колонии на 100+ пешек без урезания игровой логики**
 
 [![Steam Workshop](https://img.shields.io/badge/Steam_Workshop-Subscribe_(3852321284)-1b2838?style=flat-square&logo=steam)](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284)
-[![Version](https://img.shields.io/badge/Version-v1.0.3-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.0.3)
+[![Version](https://img.shields.io/badge/Version-v1.1.0-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.1.0)
 [![RimWorld](https://img.shields.io/badge/RimWorld-1.7-d98b2b?style=flat-square)](https://rimworldgame.com/)
 [![Runtime](https://img.shields.io/badge/Runtime-Waylith_%2F_.NET_8--10-512bd4?style=flat-square)](docs/ARCHITECTURE.md)
 [![DLC](https://img.shields.io/badge/DLC-Core_%2B_All_5_DLCs-2ea043?style=flat-square)](docs/BENCHMARKS.md)
-[![Tests](https://img.shields.io/badge/Edge--Case_Tests-37%2F37_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md#6-автоматический-набор-из-29-тестов-корректности-и-граничных-случаев)
+[![Tests](https://img.shields.io/badge/Edge--Case_Tests-52%2F52_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.0.3`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**English README**](README.en.md) · [**Архитектура**](docs/ARCHITECTURE.md) · [**Бенчмарки `1.6` vs `1.7` vs `RimTurbo`**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
+[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.1.0`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**English README**](README.en.md) · [**Архитектура**](docs/ARCHITECTURE.md) · [**Бенчмарки `1.6` vs `1.7` vs `RimTurbo`**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
 
 </div>
 
@@ -37,11 +37,13 @@
 - **Пул воркеров без аллокаций и false-sharing:** все элементы кольцевого буфера и задач пешек выровнены по **64-байтным кэш-линиям** (`[StructLayout(Size = 64)]`). Внутри пачки тиков одного кадра (`< 2.5 мс`) потоки остаются «горячими», а по завершении кадра паркуются за `65 мкс`, не нагружая CPU на паузе.
 - **Детерминированная двухфазная схема:** параллельно рассчитываются шаги движения, таймеры работ/сна/перезарядки/прицеливания и прогреваются кэши характеристик, красоты, идеологического стиля и ситуативных мыслей, после чего мутации игрового мира атомарно коммитятся на главном потоке. Любой небезопасный вызов автоматически передаётся главному потоку без гонок данных.
 
-### 2. Двухуровневое lock-free кэширование и алгоритмические ускорения
-- **`FastStatCache` (L1 + SeqLock L2):** потоко-локальный L1 (`8 192` слота, помещается в L2-кэш ядра) и общий L2 (`262 144` слота с чётно-нечётным SeqLock) с пообъектными счётчиками версий `ThingVersions` и мгновенной инвалидацией при смене экипировки, здоровья, электропитания, вдохновений, идеологических ролей или откате сейва.
+### 2. Двухуровневое lock-free кэширование, чанки `16×16` и алгоритмические ускорения (`v1.1.0`)
+- **`SpatialChunkIndex` (пространственные чанки `16×16`):** ускоряет отсечение невидимых объектов за камерой в `DynamicDrawManager` в **`60×`** на плотных картах (`15 000+` объектов) и ускоряет кольцевой поиск `GenClosest.ClosestThing_Global` / `Reachable` до **`21×`** с полным соблюдением `IHaulSource` и приоритетов.
+- **`FastModdedLookupsPatches` + `WorkerThreadSafetyAuditor`:** `O(1)` таблицы поиска по `Def.index` для `HediffSet`, `Pawn_GeneTracker`, `Pawn_SkillTracker` и `Pawn_NeedsTracker` (**в `3.5–4.8×` быстрее** на сборках из 100–300 модов с 40–50+ генами/имплантами на пешку, с проверкой `List._version`) и рекурсивный IL-аудитор графа вызовов + потоко-локальная изоляция фоновых задач Waylith (включая полный 3D-безопасный режим для `dd.Logical Floors` / `MultiFloors`).
+- **`FastStatCache` (L1 + SeqLock L2):** потоко-локальный L1 (`8 192` слота, помещается в L2-кэш ядра) и общий L2 (`262 144` слота с чётно-нечётным SeqLock) с пообъектными счётчиками версий `ThingVersions`, учётом солнечного света `ConditionalStatAffecter_InSunlight` и мгновенной инвалидацией при смене экипировки, здоровья, электропитания, вдохновений, идеологических ролей или откате сейва.
 - **`FastPathFinderPatches` (разреженный A* и сетки путей):** дельта-очистка только изменённых ячеек `CalcGrid` и заблокированных дверей вместо обнуления всей карты `250 000` клеток, пакетное переиспользование `MapGridRequest` и расчёт конуса дружественного огня с `0` аллокаций и побитовым совпадением путей с ванилью.
-- **`FastWorkAndSearchPatches` и `MapSpatialCache`:** кэш достижимости `Reachability` на `32 768` слотов, кэш пустых сканеров `WorkGiver`, сегментированный итератор засева/сбора урожая без `yield`-аллокаций (сохраняющий изоляцию культур между зонами), пространственные индексы переноски/складов, быстрый кэш линии огня `CanHitTargetFrom` и `O(1)` флаги угроз карты (включая вакуум и грави-двигатели *Odyssey*).
-- **`FastPawnTickPatches`, `FastColonyThoughtCache`, `FastReservationCache`, `FastThingCompPatches`:** предкомпилированные расписания тикающих `ThingComp` / `Gene` / `Hediff` / `Ability` (пропуск пустых виртуальных вызовов), `O(1)` кэши общеколониальных мыслей (*YoungstersMood*, *JoyousPresence*, *BedroomJealous*, священные животные, 89-клеточный радиальный `PawnObserver`) и `HashSet`-индекс резерваций `O(1)`.
+- **`FastWorkAndSearchPatches`, `FastMapAndWorldPatches` и `MapSpatialCache`:** кэш достижимости `Reachability` на `32 768` слотов, кэш пустых сканеров `WorkGiver`, сегментированный итератор засева/сбора урожая без `yield`-аллокаций, пространственный отбор целей `BestAttackTarget` и кэш линии огня `CanHitTargetFrom` (**`+15–20%` TPS в рейдах, `−22%` аллокаций GC**), однопроходный `Plant.TickLong`, кэши `SteadyEnvironmentEffects` / `FreezeManager`, сброс шейдера ветра `1×/кадр` и плоский `WorldPawnGC`.
+- **`FastPawnTickPatches`, `FastColonyThoughtCache`, `FastReservationCache`, `FastThingCompPatches`:** слитый однопроходный `Pawn.Tick` / `TickInterval` / `PatherTick`, предкомпилированные расписания тикающих `ThingComp` / `Gene` / `Hediff` / `Ability`, `O(1)` кэши общеколониальных мыслей и `HashSet`-индекс резерваций `O(1)`.
 
 ### 3. Умная кнопка «Авто-назначение» во вкладке «Работа» (`WorkAutoAssigner`)
 - В заголовке таблицы **«Работа»** добавлена кнопка **«Авто-назначение»**, за один клик рассчитывающая оптимальные приоритеты `[1]–[4]` для всей колонии (даже на 100+ пешек).
@@ -72,7 +74,7 @@
 |---|---:|---:|---:|---|
 | **100 колонистов + 65 животных** (`2 500` тиков, Ultrafast) | `429.0 TPS`<br>`2.027 мс/тик` | `317.8 TPS`<br>`2.723 мс/тик` | **`816.5 TPS`** *(Pure Sim: `950 TPS`)*<br>**`1.053 мс/тик`** *(P50: `0.855 мс`)* | **`+90.3%` (`1.90x`) к `1.6`**<br>**`2.57x` к холодной `1.7`** |
 | **100 колонистов — Speed 3** (потолок `360 TPS`, плавность камеры) | `355.3 TPS`<br>`43.3 FPS` | `299.2 TPS`<br>`32.2 FPS` | **`360.5 TPS`** *(потолок)*<br>**`116.9 FPS`** | **Стабильные 360 TPS + в `2.70x` выше FPS камеры (`3.63x` к `1.7`)** |
-| **Рейд 100 vs 70 в активном бою** (`2 500` тиков, Ultrafast) | `260.0 TPS`<br>`3.311 мс/тик` | `203.9 TPS`<br>`4.195 мс/тик` | **`404.4 TPS`** *(Pure Sim: `493 TPS`)*<br>**`2.028 мс/тик`** | **`+55.5%` (`1.56x`) к `1.6`**<br>**`1.98x` к `1.7`** |
+| **Рейд 100 vs 70 в активном бою** (`2 500` тиков, Ultrafast) | `260.0 TPS`<br>`3.311 мс/тик` | `203.9 TPS`<br>`4.195 мс/тик` | **`442.5 TPS`** *(Pure Sim: `526 TPS`)*<br>**`1.900 мс/тик`** *(−22% GC alloc)* | **`+70.2%` (`1.70x`) к `1.6`**<br>**`2.17x` к `1.7` (`+15–20%` в `v1.1.0`)** |
 | **2 карты + орбитальный вакуум Odyssey** (`194` пешки, `10 000` тиков) | `364.7 TPS`<br>`27.46 сек` | `567.3 TPS`<br>`17.63 сек` | **`714.7 TPS`** *(Pure Sim: `847 TPS`)*<br>**`13.99 сек`** | **`+96.0%` (`1.96x`) быстрее `1.6`**<br>**`+26.0%` сверх разогретого PGO `1.7`** |
 | **Сценарий «Экспедиция: 100 колонистов»** (`4` биома, старт / `20 000` тиков) | — | `239.6–243.0 TPS`<br>`3.22–3.26 мс/тик` | **`504.8–569.9 TPS`** *(старт)*<br>**`1 025.9 TPS`** *(`20k` тиков, `0.61 мс` P50)* | **`2.2x–2.35x` со старта дня 1**<br>**`> 1 000 TPS` на длинной дистанции** |
 
@@ -116,16 +118,16 @@ RimTurbo/
 │   ├── Core/                        # Пул P-ядер, ParallelPreTickEngine, кэши и алгоритмические патчи
 │   ├── UI/                          # Группировка портретов ColonistBarGrouping
 │   ├── Work/                        # Математическое авто-назначение работ WorkAutoAssigner
-│   ├── Benchmarks/                  # Встроенный BenchmarkRunner, DeepTickProfiler и 29 автотестов
+│   ├── Benchmarks/                  # Встроенный BenchmarkRunner, DeepTickProfiler и 52 автотеста
 │   ├── RimTurboMod.cs               # Точка входа мода и инициализация Harmony
 │   ├── RimTurboSettings.cs          # Окно настроек мода и сериализация Scribe
 │   └── RimTurbo.csproj              # Проект сборки (.NET / Release / Optimize)
 ├── Benchmarks/
-│   └── Run-Benchmark.ps1            # CLI-скрипт прогона бенчмарков и 29 edge-case тестов
+│   └── Run-Benchmark.ps1            # CLI-скрипт прогона бенчмарков и 52 edge-case тестов
 ├── Workshop/
 │   ├── STEAM_DESCRIPTION_RU.bbcode  # Готовое описание для страницы Steam Workshop (RU, BBCode)
 │   ├── STEAM_DESCRIPTION_EN.bbcode  # Готовое описание для вкладки английского языка в Steam (EN, BBCode)
-│   └── CHANGELOG_v1.0.3.txt         # Готовый текст списка изменений актуального релиза v1.0.3 для Steam
+│   └── CHANGELOG_v1.1.0.txt         # Готовый текст списка изменений актуального релиза v1.1.0 для Steam
 ├── scripts/
 │   ├── Prepare-Workshop.ps1         # Валидатор, упаковщик релиза и безопасный стейджинг для Workshop
 │   ├── Sync-Workshop-Card.ps1       # Прямая синхронизация обложки, пакета и EN/RU описаний в SteamUGC
@@ -153,9 +155,9 @@ dotnet build Source\RimTurbo\RimTurbo.csproj -c Release `
   -p:HarmonyDir="C:\Program Files (x86)\Steam\steamapps\workshop\content\294100\2009463077\1.7\Assemblies"
 ```
 
-### Запуск 37 автоматических in-engine тестов и бенчмарков
+### Запуск 52 автоматических in-engine тестов и бенчмарков
 ```powershell
-# Полный прогон 37 интеграционных и граничных тестов внутри движка RimWorld 1.7:
+# Полный прогон 52 интеграционных и граничных тестов внутри движка RimWorld 1.7:
 powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Tag verify
 
 # Замер производительности оптимизированной сборки (2500 тиков Ultrafast):
@@ -173,7 +175,7 @@ powershell -ExecutionPolicy Bypass -File scripts\Prepare-Workshop.ps1 -Interacti
 ```
 *(или дважды кликните `scripts\Interactive-Workshop-Upload.cmd`)*
 
-Скрипт проверит все 12 требований Steam Workshop, соберёт чистый релизный архив `Dist\RimTurbo-v1.0.3.zip`, временно вынесет `.git` и dev-папки из `Mods\RimTurbo` на время нажатия кнопки **«Расширенные настройки... → Загрузить в Мастерскую Steam»** в игре, а затем мгновенно вернёт весь рабочий репозиторий на место, сохранив выданный Steam идентификатор `About\PublishedFileId.txt`.
+Скрипт проверит все 12 требований Steam Workshop, соберёт чистый релизный архив `Dist\RimTurbo-v1.1.0.zip`, временно вынесет `.git` и dev-папки из `Mods\RimTurbo` на время нажатия кнопки **«Расширенные настройки... → Загрузить в Мастерскую Steam»** в игре, а затем мгновенно вернёт весь рабочий репозиторий на место, сохранив выданный Steam идентификатор `About\PublishedFileId.txt`.
 
 Для последующих обновлений обложки `About\Preview.png`, релизного пакета и обоих региональных описаний (`English` + `Русский`) напрямую через Steamworks UGC без запуска игры:
 ```powershell

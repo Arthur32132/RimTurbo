@@ -20,10 +20,10 @@ public static class FastStatCache
 
     private const int VersionMask = (1 << 16) - 1; // 65,536 version buckets
 
-    private const byte PosNone = 0;
-    private const byte PosGlowOnly = 1;
-    private const byte PosRoomGlowOutdoors = 2;
-    private const byte PosFullCell = 3;
+    internal const byte PosNone = 0;
+    internal const byte PosGlowOnly = 1;
+    internal const byte PosRoomGlowOutdoors = 2;
+    internal const byte PosFullCell = 3;
 
     private struct SeqCacheSlot
     {
@@ -55,6 +55,7 @@ public static class FastStatCache
         public ushort Epoch;
         public bool Active;
         public bool HasBypassFrame;
+        public bool LockTaken;
     }
 
     private static readonly SeqCacheSlot[] L2 = new SeqCacheSlot[L2Size];
@@ -71,6 +72,7 @@ public static class FastStatCache
     private static Thing _tBypassImmediateReqThing;
 
     private static byte[] _statPosKind;
+    private static bool[] _statPosSunlightOnly;
     private static bool[] _statNeedsWorkerLock;
     private static bool[] _statUncacheable;
     private static bool[] _statHasExternalPartOrWorker;
@@ -122,7 +124,7 @@ public static class FastStatCache
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching || stat == null || _hasExternalStatWorkerPatch) return false;
         if (!_metadataInitialized)
         {
-            if (ParallelPreTickEngine.InParallelPhase) return false;
+            if (ParallelPreTickEngine.ShouldDeferToMainThread || ParallelPreTickEngine.InParallelPhase || !ParallelPreTickEngine.IsMainThreadFast) return false;
             EnsureMetadataInitialized();
         }
         int idx = stat.index;
@@ -144,6 +146,15 @@ public static class FastStatCache
             return false;
         }
         return true;
+    }
+
+    internal static byte GetStatPosKind(StatDef stat)
+    {
+        if (stat == null) return PosNone;
+        EnsureMetadataInitialized();
+        byte[] pk = _statPosKind;
+        int idx = stat.index;
+        return pk != null && (uint)idx < (uint)pk.Length ? pk[idx] : PosNone;
     }
 
     internal static bool IsStatMarkedWorkerUnsafe(StatDef stat)
@@ -284,6 +295,7 @@ public static class FastStatCache
         Array.Clear(L2, 0, L2.Length);
         Array.Clear(ThingVersions, 0, ThingVersions.Length);
         Array.Clear(RoomVersions, 0, RoomVersions.Length);
+        _anyNonMainThreadCapacitySeen = false;
         RefreshExternalPatchFlags();
     }
 
@@ -320,6 +332,7 @@ public static class FastStatCache
             }
             int len = maxIdx + 16;
             byte[] posKind = new byte[len];
+            bool[] sunlightOnly = new bool[len];
             bool[] needsLock = new bool[len];
             bool[] uncacheable = new bool[len];
             bool[] externalPartOrWorker = new bool[len];
@@ -417,6 +430,30 @@ public static class FastStatCache
                 else if (hasGlow) posKind[idx] = PosGlowOnly;
             }
 
+            // Scan ConditionalStatAffecters on all GeneDefs & PreceptDefs before transitive propagation!
+            bool baseAffecterPatched = ModCompatibility.HasExternalHarmonyPatch(
+                AccessTools.Method(typeof(ConditionalStatAffecter), nameof(ConditionalStatAffecter.Applies), new[] { typeof(StatRequest) }));
+            bool extInSunlight = ModCompatibility.HasExternalHarmonyPatch(
+                AccessTools.Method(typeof(SanguophageUtility), nameof(SanguophageUtility.InSunlight)));
+            List<GeneDef> allGenes = DefDatabase<GeneDef>.AllDefsListForReading;
+            for (int i = 0; i < allGenes.Count; i++)
+            {
+                List<ConditionalStatAffecter> affecters = allGenes[i]?.conditionalStatAffecters;
+                if (affecters != null && affecters.Count > 0)
+                {
+                    ApplyConditionalStatAffecterMetadata(affecters, vanillaAsm, baseAffecterPatched, extInSunlight, len, posKind, sunlightOnly, needsLock, externalPartOrWorker, notWorkerSafe);
+                }
+            }
+            List<PreceptDef> allPrecepts = DefDatabase<PreceptDef>.AllDefsListForReading;
+            for (int i = 0; i < allPrecepts.Count; i++)
+            {
+                List<ConditionalStatAffecter> affecters = allPrecepts[i]?.conditionalStatAffecters;
+                if (affecters != null && affecters.Count > 0)
+                {
+                    ApplyConditionalStatAffecterMetadata(affecters, vanillaAsm, baseAffecterPatched, extInSunlight, len, posKind, sunlightOnly, needsLock, externalPartOrWorker, notWorkerSafe);
+                }
+            }
+
             // Transitive fixed-point propagation across statFactors and postProcessStatFactors:
             // If stat A depends on stat B (e.g., PlantWorkSpeed -> WorkSpeedGlobal with StatPart_OverseerStatOffset / StatPart_Glow),
             // A inherits B's worker-safety, external-part, lock, uncacheable, and position-sensitivity flags so workers never throw DeferToMainThreadSignal mid-warm!
@@ -438,11 +475,10 @@ public static class FastStatCache
                             if (dep == null) continue;
                             int depIdx = dep.index;
                             if (depIdx < 0 || depIdx >= len) continue;
-                            if (notWorkerSafe[depIdx] && !notWorkerSafe[idx]) { notWorkerSafe[idx] = true; changed = true; }
-                            if (externalPartOrWorker[depIdx] && !externalPartOrWorker[idx]) { externalPartOrWorker[idx] = true; changed = true; }
-                            if (needsLock[depIdx] && !needsLock[idx]) { needsLock[idx] = true; changed = true; }
-                            if (uncacheable[depIdx] && !uncacheable[idx]) { uncacheable[idx] = true; changed = true; }
-                            if (posKind[depIdx] > posKind[idx]) { posKind[idx] = posKind[depIdx]; changed = true; }
+                            if (PropagateStatDependency(idx, depIdx, posKind, sunlightOnly, notWorkerSafe, externalPartOrWorker, needsLock, uncacheable))
+                            {
+                                changed = true;
+                            }
                         }
                     }
 
@@ -455,11 +491,10 @@ public static class FastStatCache
                             if (dep == null) continue;
                             int depIdx = dep.index;
                             if (depIdx < 0 || depIdx >= len) continue;
-                            if (notWorkerSafe[depIdx] && !notWorkerSafe[idx]) { notWorkerSafe[idx] = true; changed = true; }
-                            if (externalPartOrWorker[depIdx] && !externalPartOrWorker[idx]) { externalPartOrWorker[idx] = true; changed = true; }
-                            if (needsLock[depIdx] && !needsLock[idx]) { needsLock[idx] = true; changed = true; }
-                            if (uncacheable[depIdx] && !uncacheable[idx]) { uncacheable[idx] = true; changed = true; }
-                            if (posKind[depIdx] > posKind[idx]) { posKind[idx] = posKind[depIdx]; changed = true; }
+                            if (PropagateStatDependency(idx, depIdx, posKind, sunlightOnly, notWorkerSafe, externalPartOrWorker, needsLock, uncacheable))
+                            {
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -467,11 +502,165 @@ public static class FastStatCache
             }
 
             _statPosKind = posKind;
+            _statPosSunlightOnly = sunlightOnly;
             _statNeedsWorkerLock = needsLock;
             _statUncacheable = uncacheable;
             _statHasExternalPartOrWorker = externalPartOrWorker;
             _statNotWorkerSafe = notWorkerSafe;
             _metadataInitialized = true;
+        }
+    }
+
+    private static bool PropagateStatDependency(
+        int idx,
+        int depIdx,
+        byte[] posKind,
+        bool[] sunlightOnly,
+        bool[] notWorkerSafe,
+        bool[] externalPartOrWorker,
+        bool[] needsLock,
+        bool[] uncacheable)
+    {
+        bool changed = false;
+        if (notWorkerSafe[depIdx] && !notWorkerSafe[idx]) { notWorkerSafe[idx] = true; changed = true; }
+        if (externalPartOrWorker[depIdx] && !externalPartOrWorker[idx]) { externalPartOrWorker[idx] = true; changed = true; }
+        if (needsLock[depIdx] && !needsLock[idx]) { needsLock[idx] = true; changed = true; }
+        if (uncacheable[depIdx] && !uncacheable[idx]) { uncacheable[idx] = true; changed = true; }
+
+        byte depPk = posKind[depIdx];
+        if (depPk != PosNone)
+        {
+            byte curPk = posKind[idx];
+            if (curPk == PosNone)
+            {
+                posKind[idx] = depPk;
+                sunlightOnly[idx] = (depPk == PosRoomGlowOutdoors && sunlightOnly[depIdx]);
+                changed = true;
+            }
+            else if (depPk > curPk)
+            {
+                posKind[idx] = depPk;
+                if (sunlightOnly[idx]) sunlightOnly[idx] = false;
+                changed = true;
+            }
+            else if (sunlightOnly[idx] && !(depPk == PosRoomGlowOutdoors && sunlightOnly[depIdx]))
+            {
+                sunlightOnly[idx] = false;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static void ApplyConditionalStatAffecterMetadata(
+        List<ConditionalStatAffecter> affecters,
+        Assembly vanillaAsm,
+        bool baseAffecterPatched,
+        bool extInSunlight,
+        int len,
+        byte[] posKind,
+        bool[] sunlightOnly,
+        bool[] needsLock,
+        bool[] externalPartOrWorker,
+        bool[] notWorkerSafe)
+    {
+        for (int a = 0; a < affecters.Count; a++)
+        {
+            ConditionalStatAffecter affecter = affecters[a];
+            if (affecter == null) continue;
+            Type at = affecter.GetType();
+            bool isModded = at.Assembly != vanillaAsm;
+            bool extApplies = baseAffecterPatched ||
+                              ModCompatibility.HasExternalHarmonyPatch(
+                                  AccessTools.Method(at, nameof(ConditionalStatAffecter.Applies), new[] { typeof(StatRequest) }));
+            bool hasMutStatic = HasMutableStaticCollection(at);
+
+            byte reqPos = PosNone;
+            bool markExt = isModded || extApplies;
+            bool markUnsafe = markExt;
+            bool isSunlightOnly = false;
+
+            if (at == typeof(ConditionalStatAffecter_InSunlight))
+            {
+                if (extInSunlight)
+                {
+                    markExt = true;
+                    markUnsafe = true;
+                    reqPos = PosFullCell;
+                }
+                else
+                {
+                    reqPos = PosRoomGlowOutdoors;
+                    isSunlightOnly = !markExt;
+                }
+            }
+            else if (at == typeof(ConditionalStatAffecter_InSpace) ||
+                     at == typeof(ConditionalStatAffecter_NotInSpace) ||
+                     at == typeof(ConditionalStatAffecter_Clothed) ||
+                     at == typeof(ConditionalStatAffecter_Unclothed) ||
+                     at == typeof(ConditionalStatAffecter_Child))
+            {
+                reqPos = PosNone;
+            }
+            else
+            {
+                reqPos = PosFullCell;
+                markUnsafe = true;
+            }
+
+            if (markExt && reqPos < PosFullCell)
+            {
+                reqPos = PosFullCell;
+                isSunlightOnly = false;
+            }
+
+            ApplyAffecterStatList(affecter.statOffsets, len, reqPos, isSunlightOnly, hasMutStatic, markExt, markUnsafe, posKind, sunlightOnly, needsLock, externalPartOrWorker, notWorkerSafe);
+            ApplyAffecterStatList(affecter.statFactors, len, reqPos, isSunlightOnly, hasMutStatic, markExt, markUnsafe, posKind, sunlightOnly, needsLock, externalPartOrWorker, notWorkerSafe);
+        }
+    }
+
+    private static void ApplyAffecterStatList(
+        List<StatModifier> mods,
+        int len,
+        byte reqPos,
+        bool isSunlightOnly,
+        bool markLock,
+        bool markExt,
+        bool markUnsafe,
+        byte[] posKind,
+        bool[] sunlightOnly,
+        bool[] needsLock,
+        bool[] externalPartOrWorker,
+        bool[] notWorkerSafe)
+    {
+        if (mods == null) return;
+        for (int m = 0; m < mods.Count; m++)
+        {
+            StatDef sd = mods[m]?.stat;
+            if (sd == null) continue;
+            int idx = sd.index;
+            if (idx < 0 || idx >= len) continue;
+            if (isSunlightOnly)
+            {
+                if (posKind[idx] == PosNone)
+                {
+                    posKind[idx] = PosRoomGlowOutdoors;
+                    sunlightOnly[idx] = true;
+                }
+                else if (posKind[idx] == PosGlowOnly)
+                {
+                    posKind[idx] = PosRoomGlowOutdoors;
+                    sunlightOnly[idx] = false;
+                }
+            }
+            else if (reqPos != PosNone)
+            {
+                if (reqPos > posKind[idx]) posKind[idx] = reqPos;
+                sunlightOnly[idx] = false;
+            }
+            if (markLock) needsLock[idx] = true;
+            if (markExt) externalPartOrWorker[idx] = true;
+            if (markUnsafe) notWorkerSafe[idx] = true;
         }
     }
 
@@ -527,13 +716,22 @@ public static class FastStatCache
                     }
                     else if (pk == PosRoomGlowOutdoors)
                     {
-                        int roomId = map.regionGrid.GetValidRegionAt_NoRebuild(pos)?.Room?.ID ?? -1;
-                        ushort roomVer = roomId >= 0
-                            ? (ushort)(Volatile.Read(ref RoomVersions[roomId & VersionMask]) ^ _envEpoch)
-                            : _envEpoch;
-                        uint glowBits = BitConverter.SingleToUInt32Bits(map.glowGrid.GroundGlowAt(pos));
-                        uint roofBit = map.roofGrid.Roofed(pos) ? 1u : 0u;
-                        locHash = 0x200000000UL | (((ulong)(uint)(roomId & 0xFFFFF) << 33) ^ ((ulong)roomVer << 48) ^ ((ulong)roofBit << 32) ^ glowBits);
+                        bool[] sunOnly = _statPosSunlightOnly;
+                        if (sunOnly != null && (uint)statIndex < (uint)sunOnly.Length && sunOnly[statIndex])
+                        {
+                            bool inSun = ModsConfig.BiotechActive && !map.roofGrid.Roofed(pos) && map.skyManager != null && map.skyManager.CurSkyGlow > 0.1f;
+                            locHash = inSun ? 0x280000002UL : 0x280000001UL;
+                        }
+                        else
+                        {
+                            int roomId = map.regionGrid.GetValidRegionAt_NoRebuild(pos)?.Room?.ID ?? -1;
+                            ushort roomVer = roomId >= 0
+                                ? (ushort)(Volatile.Read(ref RoomVersions[roomId & VersionMask]) ^ _envEpoch)
+                                : _envEpoch;
+                            uint glowBits = BitConverter.SingleToUInt32Bits(map.glowGrid.GroundGlowAt(pos));
+                            uint roofBit = map.roofGrid.Roofed(pos) ? 1u : 0u;
+                            locHash = 0x200000000UL | (((ulong)(uint)(roomId & 0xFFFFF) << 33) ^ ((ulong)roomVer << 48) ^ ((ulong)roofBit << 32) ^ glowBits);
+                        }
                     }
                     else
                     {
@@ -789,21 +987,33 @@ public static class FastStatCache
         RefreshExternalPatchFlags();
     }
 
+    private static volatile bool _anyNonMainThreadCapacitySeen;
+
     public static void PawnCapacitiesGetLevelPrefix(PawnCapacitiesHandler __instance, out bool __state)
     {
         __state = false;
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null)
+        if (__instance == null) return;
+        bool inPar = ParallelPreTickEngine.InParallelPhase;
+        if (inPar ||
+            _anyNonMainThreadCapacitySeen ||
+            !FastPathFinderPatches.IsFastPathFinderEnabled() ||
+            !ParallelPreTickEngine.IsMainThreadFast)
         {
+            if (!inPar && !ParallelPreTickEngine.IsMainThreadFast)
+            {
+                _anyNonMainThreadCapacitySeen = true;
+            }
             Monitor.Enter(__instance, ref __state);
         }
     }
 
-    public static void PawnCapacitiesGetLevelFinalizer(PawnCapacitiesHandler __instance, bool __state)
+    public static Exception PawnCapacitiesGetLevelFinalizer(PawnCapacitiesHandler __instance, Exception __exception, bool __state)
     {
         if (__state)
         {
             Monitor.Exit(__instance);
         }
+        return __exception;
     }
 
     private static void TryPatchInvalidation(Harmony harmony, Type targetType, string methodName, string hookName)
@@ -1056,6 +1266,16 @@ public static class FastStatCache
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool FallbackGetValueThing(StatWorker instance, ref PendingStatMiss state)
+    {
+        if (instance != null)
+        {
+            Monitor.Enter(instance, ref state.LockTaken);
+        }
+        return true;
+    }
+
     public static bool GetValueThingPrefix(
         StatWorker __instance,
         Thing thing,
@@ -1065,27 +1285,27 @@ public static class FastStatCache
         out PendingStatMiss __state)
     {
         __state = default;
-        bool inParallel = ParallelPreTickEngine.InParallelPhase;
-        if (inParallel && _hasExternalStatWorkerPatch)
+        bool shouldDefer = ParallelPreTickEngine.ShouldDeferToMainThread;
+        if (shouldDefer && _hasExternalStatWorkerPatch)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching || thing == null)
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return FallbackGetValueThing(__instance, ref __state);
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return FallbackGetValueThing(__instance, ref __state);
         }
 
         StatDef stat = FieldAccess.StatWorkerStat(__instance);
         if (stat == null)
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return FallbackGetValueThing(__instance, ref __state);
         }
 
         Thing targetThing = thing;
@@ -1096,23 +1316,23 @@ public static class FastStatCache
 
         if (!_metadataInitialized)
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             EnsureMetadataInitialized();
         }
         int statIdx = stat.index;
         bool[] uncacheable = _statUncacheable;
         if (uncacheable == null || (uint)statIdx >= (uint)uncacheable.Length || uncacheable[statIdx])
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return FallbackGetValueThing(__instance, ref __state);
         }
         if (ModCompatibility.MultiFloorSingleMapActive &&
             _statPosKind != null &&
             (uint)statIdx < (uint)_statPosKind.Length &&
             _statPosKind[statIdx] != PosNone)
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return FallbackGetValueThing(__instance, ref __state);
         }
 
         ushort curEpoch = _globalEpoch;
@@ -1143,7 +1363,7 @@ public static class FastStatCache
         int ttl = stat.immutable ? 1000000 : (targetThing is Pawn ? 120 : 600);
         if (cacheStaleAfterTicks > ttl) ttl = cacheStaleAfterTicks;
 
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (shouldDefer)
         {
             bool[] ext = _statHasExternalPartOrWorker;
             bool[] notSafe = _statNotWorkerSafe;
@@ -1178,7 +1398,7 @@ public static class FastStatCache
             return false;
         }
 
-        // Main Thread cache miss: let vanilla GetValue(Thing) -> GetValue(StatRequest, bool) execute all external Harmony patches!
+        // Main Thread / Waylith worker cache miss: let vanilla GetValue(Thing) -> GetValue(StatRequest, bool) execute all external Harmony patches under per-instance lock!
         if (!stat.immutable && cacheStaleAfterTicks != -1)
         {
             cacheStaleAfterTicks = -1;
@@ -1200,21 +1420,25 @@ public static class FastStatCache
             Active = true,
             HasBypassFrame = true
         };
-        return true;
+        return FallbackGetValueThing(__instance, ref __state);
     }
 
-    public static void GetValueThingPostfix(float __result, PendingStatMiss __state)
+    public static void GetValueThingPostfix(float __result, ref PendingStatMiss __state)
     {
         if (!__state.Active) return;
         StoreComputedStat(in __state, __result);
     }
 
-    public static Exception GetValueThingFinalizer(Exception __exception, PendingStatMiss __state)
+    public static Exception GetValueThingFinalizer(StatWorker __instance, Exception __exception, ref PendingStatMiss __state)
     {
         if (__state.HasBypassFrame)
         {
             _tBypassImmediateReqWorker = __state.PrevBypassWorker;
             _tBypassImmediateReqThing = __state.PrevBypassThing;
+        }
+        if (__state.LockTaken)
+        {
+            Monitor.Exit(__instance);
         }
         return __exception;
     }
@@ -1227,12 +1451,12 @@ public static class FastStatCache
         out PendingStatMiss __state)
     {
         __state = default;
-        bool inParallel = ParallelPreTickEngine.InParallelPhase;
-        if (inParallel && _hasExternalStatWorkerPatch)
+        bool shouldDefer = ParallelPreTickEngine.ShouldDeferToMainThread;
+        if (shouldDefer && _hasExternalStatWorkerPatch)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
-        if (!inParallel &&
+        if (!shouldDefer &&
             _tBypassImmediateReqWorker != null &&
             ReferenceEquals(_tBypassImmediateReqWorker, __instance) &&
             req.HasThing &&
@@ -1245,32 +1469,32 @@ public static class FastStatCache
 
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching)
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 
         StatDef stat = FieldAccess.StatWorkerStat(__instance);
         if (stat == null)
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 
         if (!_metadataInitialized)
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             EnsureMetadataInitialized();
         }
         int statIdx = stat.index;
         bool[] uncacheable = _statUncacheable;
         if (uncacheable == null || (uint)statIdx >= (uint)uncacheable.Length || uncacheable[statIdx])
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
         if (ModCompatibility.MultiFloorSingleMapActive &&
@@ -1278,7 +1502,7 @@ public static class FastStatCache
             (uint)statIdx < (uint)_statPosKind.Length &&
             _statPosKind[statIdx] != PosNone)
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 
@@ -1313,7 +1537,7 @@ public static class FastStatCache
         }
         else
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 
@@ -1339,7 +1563,7 @@ public static class FastStatCache
             return false;
         }
 
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (shouldDefer)
         {
             bool[] ext = _statHasExternalPartOrWorker;
             bool[] notSafe = _statNotWorkerSafe;
@@ -1385,7 +1609,7 @@ public static class FastStatCache
         return true;
     }
 
-    public static void GetValueReqPostfix(float __result, PendingStatMiss __state)
+    public static void GetValueReqPostfix(float __result, ref PendingStatMiss __state)
     {
         if (!__state.Active) return;
         StoreComputedStat(in __state, __result);

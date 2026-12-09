@@ -244,7 +244,7 @@ public static class FastColonyThoughtCache
             return false;
         }
 
-        if (!ParallelPreTickEngine.InParallelPhase)
+        if (!ParallelPreTickEngine.InParallelPhase && !ParallelPreTickEngine.ShouldDeferToMainThread && UnityData.IsInMainThread)
         {
             pawn.Map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
         }
@@ -668,8 +668,21 @@ public static class FastColonyThoughtCache
         return false;
     }
 
+    private static MapColonyStats _fallbackEmptyStats;
+
+    internal static bool DiagCanHandleMapStatsSafely(Map map, int ticksGame)
+    {
+        ref MapColonyStats st = ref GetUpdatedMapStats(map, ticksGame);
+        return st.Map == map || map == null || map.Index < 0;
+    }
+
     private static ref MapColonyStats GetUpdatedMapStats(Map map, int ticksGame)
     {
+        if (map == null || map.Index < 0)
+        {
+            _fallbackEmptyStats = default;
+            return ref _fallbackEmptyStats;
+        }
         int idx = map.Index;
         if (idx >= _mapStats.Length)
         {
@@ -756,13 +769,14 @@ public static class FastColonyThoughtCache
 
     public static bool ChildrenWithMoodPrefix(Pawn pawn, ref int __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extChildrenWithMood || pawn == null || !pawn.Spawned || pawn.Map == null)
+        Map map = pawn?.Map;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extChildrenWithMood || pawn == null || !pawn.Spawned || map == null || map.Index < 0)
         {
             return true;
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
-        ref MapColonyStats st = ref GetUpdatedMapStats(pawn.Map, ticksGame);
+        ref MapColonyStats st = ref GetUpdatedMapStats(map, ticksGame);
         if (!st.HasAnyNonAdultColonist)
         {
             __result = 0;
@@ -773,18 +787,19 @@ public static class FastColonyThoughtCache
 
     public static bool JoyousPresencePrefix(ThoughtWorker_JoyousPresence __instance, Pawn p, ref ThoughtState __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extJoyousPresence || p == null)
+        Map map = p?.MapHeld;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extJoyousPresence || p == null || map == null || map.Index < 0)
         {
             return true;
         }
-        if (!ModsConfig.AnomalyActive || p.MapHeld == null || (!p.IsPlayerControlled && !p.IsPrisonerOfColony))
+        if (!ModsConfig.AnomalyActive || (!p.IsPlayerControlled && !p.IsPrisonerOfColony))
         {
             __result = false;
             return false;
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
-        ref MapColonyStats st = ref GetUpdatedMapStats(p.MapHeld, ticksGame);
+        ref MapColonyStats st = ref GetUpdatedMapStats(map, ticksGame);
         Pawn joy = st.FirstJoyousColonist;
         if (joy == p) joy = st.SecondJoyousColonist;
 
@@ -803,7 +818,8 @@ public static class FastColonyThoughtCache
 
     public static bool BedroomJealousPrefix(Pawn p, ref ThoughtState __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extBedroomJealous || p?.Map == null)
+        Map map = p?.Map;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extBedroomJealous || map == null || map.Index < 0)
         {
             return true;
         }
@@ -814,8 +830,8 @@ public static class FastColonyThoughtCache
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
-        ref MapColonyStats st = ref GetUpdatedMapStats(p.Map, ticksGame);
-        EnsureBedroomStats(ref st, p.Map, ticksGame);
+        ref MapColonyStats st = ref GetUpdatedMapStats(map, ticksGame);
+        EnsureBedroomStats(ref st, map, ticksGame);
         if (st.BestBedroomOwner == null)
         {
             __result = false;
@@ -847,13 +863,14 @@ public static class FastColonyThoughtCache
     public static bool VeneratedDensityPrefix(Pawn pawn, ref float __result, out long __state)
     {
         __state = 0L;
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extVeneratedDensity || pawn?.Map == null || pawn.Ideo == null || !pawn.Spawned)
+        Map map = pawn?.Map;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extVeneratedDensity || map == null || map.Index < 0 || pawn.Ideo == null || !pawn.Spawned)
         {
             return true;
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
-        long key = ((long)pawn.Map.Index << 32) | (uint)pawn.Ideo.id;
+        long key = ((long)map.Index << 32) | (uint)pawn.Ideo.id;
         if (VeneratedCache.TryGetValue(key, out var entry) && FieldAccess.IsTickValid(ticksGame, entry.expireTick, 60))
         {
             __result = entry.density;

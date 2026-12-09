@@ -29,9 +29,16 @@ public static class FastThingCompPatches
     private static MethodInfo _miThingWithCompsTick;
     private static MethodInfo _miThingWithCompsTickInterval;
     private static MethodInfo _miGatherableCompTick;
+    private static MethodInfo _miThingDoTick;
+    private static MethodInfo _miBuildingDoorTick;
+    private static MethodInfo _miBuildingDoorFreePassage;
+    private static MethodInfo _miFireTick;
+    private static MethodInfo _miFireTickInterval;
     private static volatile bool _hasExtThingWithCompsTick;
     private static volatile bool _hasExtThingWithCompsTickInterval;
     private static volatile bool _hasExtGatherableCompTick;
+    private static volatile bool _hasExtBuildingDoorTick;
+    private static volatile bool _hasExtFireTick;
 
     internal static bool HasExternalThingWithCompsTick => _hasExtThingWithCompsTick;
     internal static bool HasExternalThingWithCompsTickInterval => _hasExtThingWithCompsTickInterval;
@@ -41,6 +48,15 @@ public static class FastThingCompPatches
         _hasExtThingWithCompsTick = ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsTick);
         _hasExtThingWithCompsTickInterval = ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsTickInterval);
         _hasExtGatherableCompTick = ModCompatibility.HasExternalHarmonyPatch(_miGatherableCompTick);
+        bool extDoTick = ModCompatibility.HasExternalHarmonyPatch(_miThingDoTick);
+        _hasExtBuildingDoorTick =
+            extDoTick ||
+            ModCompatibility.HasExternalHarmonyPatch(_miBuildingDoorTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miBuildingDoorFreePassage);
+        _hasExtFireTick =
+            extDoTick ||
+            ModCompatibility.HasExternalHarmonyPatch(_miFireTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miFireTickInterval);
     }
 
     public static void Install(Harmony harmony)
@@ -48,6 +64,11 @@ public static class FastThingCompPatches
         _miThingWithCompsTick = AccessTools.Method(typeof(ThingWithComps), "Tick");
         _miThingWithCompsTickInterval = AccessTools.Method(typeof(ThingWithComps), "TickInterval", new[] { typeof(int) });
         _miGatherableCompTick = AccessTools.Method(typeof(RimWorld.CompHasGatherableBodyResource), nameof(ThingComp.CompTick));
+        _miThingDoTick = AccessTools.Method(typeof(Thing), "DoTick");
+        _miBuildingDoorTick = AccessTools.Method(typeof(RimWorld.Building_Door), "Tick");
+        _miBuildingDoorFreePassage = AccessTools.PropertyGetter(typeof(RimWorld.Building_Door), nameof(RimWorld.Building_Door.FreePassage));
+        _miFireTick = AccessTools.Method(typeof(RimWorld.Fire), "Tick");
+        _miFireTickInterval = AccessTools.Method(typeof(RimWorld.Fire), "TickInterval", new[] { typeof(int) });
 
         harmony.Patch(
             _miThingWithCompsTick,
@@ -244,10 +265,12 @@ public static class FastThingCompPatches
 
     internal static bool TryFastSkipNonPawnNormalTick(Thing t)
     {
-        if (t is IThingHolder || t.def.tickerType != TickerType.Normal) return false;
+        if (ModCompatibility.MultiFloorSingleMapActive || _hasExtThingWithCompsTick || _hasExtThingWithCompsTickInterval) return false;
+        if (t == null || t is IThingHolder || t.def.tickerType != TickerType.Normal) return false;
 
         if (t.GetType() == typeof(RimWorld.Building_Door))
         {
+            if (_hasExtBuildingDoorTick) return false;
             RimWorld.Building_Door door = (RimWorld.Building_Door)t;
             if (!FieldAccess.DoorOpenInt(door) &&
                 FieldAccess.DoorTicksSinceOpen(door) == 0 &&
@@ -266,6 +289,7 @@ public static class FastThingCompPatches
 
         if (t.GetType() == typeof(RimWorld.Fire))
         {
+            if (_hasExtFireTick) return false;
             RimWorld.Fire fire = (RimWorld.Fire)t;
             int nextFireDelta = FieldAccess.ThingTickDelta(fire) + 1;
             if (nextFireDelta < 15 && !GenTicks.IsTickInterval(CallUpdateRateTickOffset(fire), 15))
@@ -280,7 +304,6 @@ public static class FastThingCompPatches
 
         if (t is ThingWithComps twc)
         {
-            if (_hasExtThingWithCompsTick || _hasExtThingWithCompsTickInterval) return false;
             List<ThingComp> comps = twc.AllComps;
             DefCompSchedule sched = GetOrBuildSchedule(twc, comps);
             if (sched != null && sched.UsesBaseThingWithCompsTick && sched.TickIndices.Length == 0)

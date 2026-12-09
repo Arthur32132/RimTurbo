@@ -268,6 +268,7 @@ public static class FastPawnTickPatches
     private static volatile bool _extLearningInterval;
     private static volatile bool _extAgeInterval;
     private static volatile bool _extRecordsInterval;
+    private static volatile bool _extRecordTimeUnderRoof;
     private static volatile bool _extGuiltInterval;
     private static volatile bool _extNeedFoodInterval;
     private static volatile bool _extNeedRestInterval;
@@ -361,6 +362,10 @@ public static class FastPawnTickPatches
         _extLearningInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_LearningTracker), nameof(Pawn_LearningTracker.LearningTickInterval)));
         _extAgeInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_AgeTracker), nameof(Pawn_AgeTracker.AgeTickInterval)));
         _extRecordsInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_RecordsTracker), nameof(Pawn_RecordsTracker.RecordsTickInterval)));
+        _extRecordTimeUnderRoof =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(RecordWorker_TimeUnderRoof), nameof(RecordWorker.ShouldMeasureTimeNow))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(RecordWorker), nameof(RecordWorker.ShouldMeasureTimeNow)));
+        Volatile.Write(ref _cachedTimeRecordEntries, null);
         _extGuiltInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_GuiltTracker), nameof(Pawn_GuiltTracker.GuiltTrackerTickInterval)));
 
         _extNeedFoodInterval =
@@ -602,19 +607,19 @@ public static class FastPawnTickPatches
 
     public static bool ComfortableTemperatureRangePrefix(Pawn p, ref FloatRange __result)
     {
-        bool inParallel = ParallelPreTickEngine.InParallelPhase;
+        bool shouldDefer = ParallelPreTickEngine.ShouldDeferToMainThread;
         if (!RimTurboMod.Settings.enableOptimizations ||
             !RimTurboMod.Settings.enableStatCaching ||
             _extComfyTempRange ||
             FastStatCache.HasExternalStatWorkerPatch ||
             p == null)
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
-            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 
@@ -1007,7 +1012,7 @@ public static class FastPawnTickPatches
     // --- Fused Single-Pass Pawn.Tick() & Pawn.TickInterval(int) ---
     public static bool PawnTickPrefix(Pawn __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _extPawnTickTranspiler || FastThingCompPatches.HasExternalThingWithCompsTick || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPawnTickTranspiler || FastThingCompPatches.HasExternalThingWithCompsTick || __instance == null) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         ExecuteFusedPawnTick(__instance, ticksGame);
@@ -1016,7 +1021,7 @@ public static class FastPawnTickPatches
 
     public static bool PawnTickIntervalPrefix(Pawn __instance, int delta)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _extPawnTickIntervalTranspiler || FastThingCompPatches.HasExternalThingWithCompsTickInterval || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPawnTickIntervalTranspiler || FastThingCompPatches.HasExternalThingWithCompsTickInterval || __instance == null) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         ExecuteFusedPawnTickInterval(__instance, delta, ticksGame);
@@ -1176,7 +1181,7 @@ public static class FastPawnTickPatches
         int ticksGame,
         MapSpatialCache.MapData mapData)
     {
-        if (curToil.preTickIntervalActions != null) return 0;
+        if (ModCompatibility.MultiFloorSingleMapActive || curToil.preTickIntervalActions != null) return 0;
         Type dt = driver.GetType();
         if ((dt == typeof(JobDriver_Wait) || dt == typeof(JobDriver_WaitMaintainPosture)) && !_extWaitIntervalFastPath)
         {
@@ -1922,8 +1927,16 @@ public static class FastPawnTickPatches
         return true;
     }
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TickInterval")]
+    private static extern void CallVanillaPawnTickInterval(Pawn instance, int delta);
+
     internal static void ExecuteFusedPawnTickInterval(Pawn pawn, int delta, int ticksGame)
     {
+        if (ModCompatibility.MultiFloorSingleMapActive)
+        {
+            CallVanillaPawnTickInterval(pawn, delta);
+            return;
+        }
         bool spawned = pawn.Spawned;
         if (DebugSettings.noAnimals && spawned && pawn.IsAnimal)
         {
@@ -3046,7 +3059,7 @@ public static class FastPawnTickPatches
             else if (wt == typeof(RecordWorker_TimeInBedForMedicalReasons)) kind = 10;
             else if (wt == typeof(RecordWorker_TimeInMentalState)) kind = 11;
             else if (wt == typeof(RecordWorker_TimeOnFire)) kind = 12;
-            else if (wt == typeof(RecordWorker_TimeUnderRoof)) kind = 13;
+            else if (wt == typeof(RecordWorker_TimeUnderRoof) && !_extRecordTimeUnderRoof) kind = 13;
             else allSafe = false;
             tmp.Add(new TimeRecordEntry { Def = rd, Kind = kind });
         }
@@ -3057,6 +3070,11 @@ public static class FastPawnTickPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void RecordsTickIntervalWorkerSafe(Pawn_RecordsTracker tracker, Pawn pawn, Map map, Job curJob)
     {
+        if (ModCompatibility.MultiFloorSingleMapActive || _extRecordTimeUnderRoof)
+        {
+            RecordsTickIntervalInline(tracker, pawn, null);
+            return;
+        }
         TimeRecordEntry[] entries = _cachedTimeRecordEntries;
         DefMap<RecordDef, float> recMap = FieldAccess.RecordsDefMap(tracker);
         bool isPlayer = pawn.Faction == Faction.OfPlayer;
@@ -3098,7 +3116,9 @@ public static class FastPawnTickPatches
             BuildTimeRecordEntries();
             entries = _cachedTimeRecordEntries;
         }
-        if (_allTimeRecordsWorkerSafe &&
+        if (!ModCompatibility.MultiFloorSingleMapActive &&
+            !_extRecordTimeUnderRoof &&
+            _allTimeRecordsWorkerSafe &&
             mapData != null &&
             !mapData.HasAnyExtraFactionQuestParts &&
             pawn.Spawned &&
@@ -3124,6 +3144,11 @@ public static class FastPawnTickPatches
     private static void MindStateTickIntervalInline(Pawn_MindState ms, Pawn pawn, int delta, int ticksGame, MapSpatialCache.MapData mapData)
     {
         if (ms == null) return;
+        if (ModCompatibility.MultiFloorSingleMapActive)
+        {
+            ms.MindStateTickInterval(delta);
+            return;
+        }
         if (ms.wantsToTradeWithColony)
         {
             TradeUtility.CheckInteractWithTradersTeachOpportunity(pawn);
@@ -3239,7 +3264,7 @@ public static class FastPawnTickPatches
 
     public static bool CheckCurrentToilEndOrFailPrefix(JobDriver __instance, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _extCheckCurrentToilEndOrFail || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extCheckCurrentToilEndOrFail || __instance == null) return true;
         Pawn pawn = __instance.pawn;
         if (pawn != null && ParallelPreTickEngine.WasEndCheckPassedThisTick(pawn))
         {
@@ -5110,10 +5135,12 @@ public static class FastPawnTickPatches
         typeof(ThoughtWorker_NeedIndoors),
         typeof(ThoughtWorker_Dark),
         typeof(ThoughtWorker_InSunlight),
+        typeof(ThoughtWorker_Aurora),
         typeof(ThoughtWorker_IsIndoorsForUndergrounder),
         typeof(ThoughtWorker_IsUndergroundForUndergrounder),
         typeof(ThoughtWorker_IsOutdoorsForUndergrounder),
         typeof(ThoughtWorker_RotStink),
+        typeof(ThoughtWorker_RotStinkLingering),
         typeof(ThoughtWorker_DeadlifeDust),
         typeof(ThoughtWorker_NoxiousHaze),
         typeof(ThoughtWorker_ToxicFallout),
@@ -5225,7 +5252,7 @@ public static class FastPawnTickPatches
         if (pawn == null) return;
         try
         {
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread || ParallelPreTickEngine.InParallelPhase || !UnityData.IsInMainThread)
             {
                 if (!_thoughtMetaInitialized)
                 {
@@ -5237,7 +5264,7 @@ public static class FastPawnTickPatches
                 EnsureThoughtMetadataInitialized();
             }
             ThoughtDef[] candidateDefs;
-            if (ParallelPreTickEngine.InParallelPhase)
+            if (ParallelPreTickEngine.ShouldDeferToMainThread || ParallelPreTickEngine.InParallelPhase || !UnityData.IsInMainThread)
             {
                 // Never run ThoughtUtility.CanGetThought on worker threads (it can call ExpectationsUtility/WealthWatcher,
                 // QuestUtility, and HediffSet.ThoughtNullifyingHediff -> stateful Rand.PushState/PopState!).
@@ -5337,12 +5364,19 @@ public static class FastPawnTickPatches
             return -1;
         }
         int expIdx;
-        if (ParallelPreTickEngine.InParallelPhase)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
         {
             if (!MapSpatialCache.TryGetPreparedExpectationIndex(map, out expIdx))
             {
                 // Never fall through to ExpectationsUtility.CurrentExpectationFor(map) / WealthWatcher on a worker thread!
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
+        }
+        else if (!UnityData.IsInMainThread)
+        {
+            if (!MapSpatialCache.TryGetPreparedExpectationIndex(map, out expIdx))
+            {
+                expIdx = 0;
             }
         }
         else if (Current.ProgramState == ProgramState.Playing && map.wealthWatcher != null)

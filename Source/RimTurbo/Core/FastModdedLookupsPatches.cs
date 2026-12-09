@@ -943,7 +943,7 @@ public static class FastModdedLookupsPatches
 
     public static void GenesListForReadingWorkerGuardPrefix(Pawn_GeneTracker __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase &&
+        if (ParallelPreTickEngine.ShouldDeferToMainThread &&
             __instance != null &&
             FieldAccess.GeneTrackerCachedGenes(__instance) == null)
         {
@@ -953,7 +953,7 @@ public static class FastModdedLookupsPatches
 
     public static void BiologicalAgeTickFactorWorkerGuardPrefix(Pawn_GeneTracker __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null && ModLister.BiotechInstalled)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && ModLister.BiotechInstalled)
         {
             bool? affectsAge = FieldAccess.GeneTrackerCachedGenesAffectAge(__instance);
             if (!affectsAge.HasValue || (affectsAge.Value && FieldAccess.GeneTrackerCachedGenes(__instance) == null))
@@ -965,7 +965,7 @@ public static class FastModdedLookupsPatches
 
     public static void CustomXenotypeWorkerGuardPrefix(Pawn_GeneTracker __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null)
         {
             if (!FieldAccess.GeneTrackerCachedHasCustomXenotype(__instance).HasValue ||
                 FieldAccess.GeneTrackerCachedGenes(__instance) == null)
@@ -977,7 +977,7 @@ public static class FastModdedLookupsPatches
 
     public static void TattoosVisibleWorkerGuardPrefix(Pawn_GeneTracker __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase &&
+        if (ParallelPreTickEngine.ShouldDeferToMainThread &&
             __instance != null &&
             !FieldAccess.GeneTrackerCachedTattoosVisible(__instance).HasValue)
         {
@@ -987,7 +987,7 @@ public static class FastModdedLookupsPatches
 
     public static void WaterCellCostWorkerGuardPrefix(Pawn_GeneTracker __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase &&
+        if (ParallelPreTickEngine.ShouldDeferToMainThread &&
             __instance != null &&
             !FieldAccess.GeneTrackerHasCachedWaterCost(__instance))
         {
@@ -997,7 +997,7 @@ public static class FastModdedLookupsPatches
 
     public static void SkillAptitudeWorkerGuardPrefix(SkillRecord __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase &&
+        if (ParallelPreTickEngine.ShouldDeferToMainThread &&
             __instance != null &&
             !FieldAccess.SkillRecordAptitudeCached(__instance).HasValue)
         {
@@ -1007,7 +1007,7 @@ public static class FastModdedLookupsPatches
 
     public static void SkillTotallyDisabledWorkerGuardPrefix(SkillRecord __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase &&
+        if (ParallelPreTickEngine.ShouldDeferToMainThread &&
             __instance != null &&
             (FieldAccess.SkillRecordCachedTotallyDisabled(__instance) == BoolUnknown.Unknown ||
              FieldAccess.SkillRecordCachedPermanentlyDisabled(__instance) == BoolUnknown.Unknown))
@@ -1018,7 +1018,7 @@ public static class FastModdedLookupsPatches
 
     public static void SkillPermanentlyDisabledWorkerGuardPrefix(SkillRecord __instance)
     {
-        if (ParallelPreTickEngine.InParallelPhase &&
+        if (ParallelPreTickEngine.ShouldDeferToMainThread &&
             __instance != null &&
             FieldAccess.SkillRecordCachedPermanentlyDisabled(__instance) == BoolUnknown.Unknown)
         {
@@ -1028,7 +1028,7 @@ public static class FastModdedLookupsPatches
 
     public static void GetDisabledWorkTypesWorkerGuardPrefix(Pawn __instance, bool permanentOnly)
     {
-        if (ParallelPreTickEngine.InParallelPhase && __instance != null)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null)
         {
             if (permanentOnly
                 ? FieldAccess.PawnCachedDisabledWorkTypesPermanent(__instance) == null
