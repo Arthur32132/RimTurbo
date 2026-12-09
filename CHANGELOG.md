@@ -2,6 +2,16 @@
 
 All notable changes to **RimTurbo 1.7** are documented in this file.
 
+## [1.2.0] - 2026-12-09
+
+### Added
+- **FPS & Render Pipeline Optimizer (`FastFrameRenderPatches`) — `+23.2%` Windowed 1080p Zoomed-Out FPS, `+24.8%` 1% Low FPS & `−68–94%` Frame GC Allocations**:
+  - **Zero-Boxing Zoomed-Out Silhouettes (`SilhouetteUtility` + `SpatialChunkIndex`)**: Integrated pawn silhouette & dot highlight drawing directly into the `16×16` spatial chunk pipeline using a zero-boxing `FastSilhouetteKey` and `MaterialPropertyBlock` cache invalidated on `NotifyGraphicDirty`. Eliminated the `17×` `maxZoomOut` per-frame allocation spike (`82.8 → 5.28 KB/frame` paused / `−93.6%`, `0` GC collections; `113.5 → 36.4 KB/frame` in windowed 1080p / `−67.9%`; `49.3 → 26.6 KB/frame` in 235-pawn raids / `−46.1%`, P99 `−16.0%`).
+  - **Active Map Section Layer Cache (`Section.DrawSection`, `Section.DrawDynamicSections`, `SectionLayer_SunShadows`)**: Cached non-empty active/dynamic layers per map section (invalidated on `Regenerate*` / `TryUpdate`, re-checking overridden `Visible` getters every frame), cutting `MapDrawer.DrawMapMesh` by `−12.5%` and `Section.DrawDynamicSections` by `−20.2%`.
+  - **Zoom-Filtered `ThingOverlaysOnGUI` & Fast `Pawn.DrawGUIOverlay`**: Filtered zoomed-out `HasGUIOverlay` items (`List<Thing>._version`-synced) and skipped empty `Pawn.AllComps` `DrawGUIOverlay` loops with `ThingCompListVersion` mutation protection (`−15.1%` in raids).
+  - **Live Mod Settings Toggle & Hardening (`55/55` Automated Tests)**: Added `enableFrameOptimizations` (EN/RU 100% key parity), full `dd.Logical Floors` (`MultiFloorSingleMapActive`) & external Harmony fallbacks (including `DrawSilhouettes`, `CanHighlightAny`, `AdjustScale`, `ShouldDrawPawnDotSilhouette`, `MapDrawLayer.Visible`, and `SectionLayer_EdgeShadows.ShouldDrawDynamic`), Odyssey gravship transit cache cleanup, `-Mode fps` benchmark harness, and Tests `53–55` (`55/55` PASS, `0` errors).
+- **Updated Steam Workshop Cover (`About/Preview.png`) & Streamlined Descriptions**: Clean high-contrast minimalist `RimTurbo — Performance Mod` 16:9 banner (`1024×576`, `247 KB`).
+
 ## [1.1.0] - 2026-12-09
 
 ### Added

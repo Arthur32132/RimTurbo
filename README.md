@@ -7,14 +7,14 @@
 **Многоядерный и алгоритмический оптимизатор симуляции для RimWorld 1.7 (`Waylith` / `.NET 8–10`), спроектированный под колонии на 100+ пешек без урезания игровой логики**
 
 [![Steam Workshop](https://img.shields.io/badge/Steam_Workshop-Subscribe_(3852321284)-1b2838?style=flat-square&logo=steam)](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284)
-[![Version](https://img.shields.io/badge/Version-v1.1.0-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.1.0)
+[![Version](https://img.shields.io/badge/Version-v1.2.0-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.2.0)
 [![RimWorld](https://img.shields.io/badge/RimWorld-1.7-d98b2b?style=flat-square)](https://rimworldgame.com/)
 [![Runtime](https://img.shields.io/badge/Runtime-Waylith_%2F_.NET_8--10-512bd4?style=flat-square)](docs/ARCHITECTURE.md)
 [![DLC](https://img.shields.io/badge/DLC-Core_%2B_All_5_DLCs-2ea043?style=flat-square)](docs/BENCHMARKS.md)
-[![Tests](https://img.shields.io/badge/Edge--Case_Tests-52%2F52_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
+[![Tests](https://img.shields.io/badge/Edge--Case_Tests-55%2F55_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.1.0`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**English README**](README.en.md) · [**Архитектура**](docs/ARCHITECTURE.md) · [**Бенчмарки `1.6` vs `1.7` vs `RimTurbo`**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
+[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.2.0`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**English README**](README.en.md) · [**Архитектура**](docs/ARCHITECTURE.md) · [**Бенчмарки `1.6` vs `1.7` vs `RimTurbo`**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
 
 </div>
 
@@ -37,7 +37,8 @@
 - **Пул воркеров без аллокаций и false-sharing:** все элементы кольцевого буфера и задач пешек выровнены по **64-байтным кэш-линиям** (`[StructLayout(Size = 64)]`). Внутри пачки тиков одного кадра (`< 2.5 мс`) потоки остаются «горячими», а по завершении кадра паркуются за `65 мкс`, не нагружая CPU на паузе.
 - **Детерминированная двухфазная схема:** параллельно рассчитываются шаги движения, таймеры работ/сна/перезарядки/прицеливания и прогреваются кэши характеристик, красоты, идеологического стиля и ситуативных мыслей, после чего мутации игрового мира атомарно коммитятся на главном потоке. Любой небезопасный вызов автоматически передаётся главному потоку без гонок данных.
 
-### 2. Двухуровневое lock-free кэширование, чанки `16×16` и алгоритмические ускорения (`v1.1.0`)
+### 2. Двухуровневое lock-free кэширование, чанки `16×16`, рендер FPS и алгоритмические ускорения (`v1.2.0`)
+- **`FastFrameRenderPatches` (ускорение FPS и рендера):** zero-boxing силуэты пешек на отдалении внутри чанков `16×16` (**`+23.2%` FPS и `+24.8%` 1% Low FPS** в оконном 1080p на максимальном отдалении, **`−68–94%` аллокаций GC на кадр**), кэш активных слоёв `Section.DrawSection` / `SunShadows` и зум-фильтрация `ThingOverlaysOnGUI` / `Pawn.DrawGUIOverlay`.
 - **`SpatialChunkIndex` (пространственные чанки `16×16`):** ускоряет отсечение невидимых объектов за камерой в `DynamicDrawManager` в **`60×`** на плотных картах (`15 000+` объектов) и ускоряет кольцевой поиск `GenClosest.ClosestThing_Global` / `Reachable` до **`21×`** с полным соблюдением `IHaulSource` и приоритетов.
 - **`FastModdedLookupsPatches` + `WorkerThreadSafetyAuditor`:** `O(1)` таблицы поиска по `Def.index` для `HediffSet`, `Pawn_GeneTracker`, `Pawn_SkillTracker` и `Pawn_NeedsTracker` (**в `3.5–4.8×` быстрее** на сборках из 100–300 модов с 40–50+ генами/имплантами на пешку, с проверкой `List._version`) и рекурсивный IL-аудитор графа вызовов + потоко-локальная изоляция фоновых задач Waylith (включая полный 3D-безопасный режим для `dd.Logical Floors` / `MultiFloors`).
 - **`FastStatCache` (L1 + SeqLock L2):** потоко-локальный L1 (`8 192` слота, помещается в L2-кэш ядра) и общий L2 (`262 144` слота с чётно-нечётным SeqLock) с пообъектными счётчиками версий `ThingVersions`, учётом солнечного света `ConditionalStatAffecter_InSunlight` и мгновенной инвалидацией при смене экипировки, здоровья, электропитания, вдохновений, идеологических ролей или откате сейва.

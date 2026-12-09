@@ -4,7 +4,7 @@
   <shortName>RimTurbo</shortName>
   <author>Arthur32132</author>
   <packageId>rimturbo.perf17</packageId>
-  <modVersion>1.1.0</modVersion>
+  <modVersion>1.2.0</modVersion>
   <url>https://github.com/Arthur32132/RimTurbo</url>
   <supportedVersions>
     <li>1.7</li>
@@ -43,7 +43,7 @@ WHAT IT DOES:
 • 16x16 Spatial Chunks, Pathfinding, World &amp; Raid Combat: 60x faster 16x16 spatial chunk camera draw culling, 21x faster dense GenClosest searches, delta-cleared A* path grids, spatial haulable/stockpile indices, fused Plant/Environment/World ticks, and +15–20% faster Raid combat (-22% GC alloc).
 • Optional 100+ Pawn QoL Tools: Collapsible Colonist Bar grouping (with auto-expanding Alerts chip &amp; right-click squad drafting), 1-click Work Tab "Auto-Assign" (1–4), live TPS/ms/FPS readout, uncapped Speed 4, and the "Expedition: 100 Colonists" scenario.
 
-BENCHMARKS (Core + All 5 DLCs, 52/52 Automated Tests):
+BENCHMARKS (Core + All 5 DLCs, 55/55 Automated Tests):
 • 100 Colonists + 65 Animals (Ultrafast): 318 TPS -&gt; 816+ TPS (2.57x vs 1.7; +90% vs 1.6)
 • 100 Colonists (Speed 3 / 360 cap): 299 TPS / 32 FPS -&gt; 360 TPS / 117 FPS
 • 100 vs 70 Active Raid Combat: 204 TPS -&gt; 442 TPS (~2.17x raid TPS, -22% GC alloc)

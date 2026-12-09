@@ -1,116 +1,73 @@
 [h1]RimTurbo 1.7 - Performance Mod[/h1]
-[b]Multi-core simulation & late-game TPS optimizer for RimWorld 1.7 — built for 50–100+ pawn colonies without tick-throttling or AI delays.[/b]
+[b]Multi-core TPS & FPS optimizer for RimWorld 1.7 late-game colonies — no tick-throttling, no skipped jobs, no AI shortcuts.[/b]
 
 [hr][/hr]
-Late-game RimWorld colonies usually die to TPS death long before raids kill them. Once you pass 40–100 pawns, Speed 3 drops into sluggish slow-motion and big raids turn into a slideshow — even on fast modern CPUs where most cores sit idle.
+Big colonies usually die to TPS long before raids kill them: past 40–100 pawns Speed 3 turns into slow motion and large raids become a slideshow — while most of your CPU cores sit idle.
 
-[b]RimTurbo 1.7[/b] speeds up the heavy parts of RimWorld 1.7's simulation loop while keeping [b]100% vanilla gameplay behavior[/b]. Unlike time-dilation or variable-tick mods, it [b]never slows down pawn tick rates, skips off-screen jobs, or dumbs down AI[/b].
+[b]RimTurbo[/b] speeds up the heaviest parts of RimWorld's simulation and rendering. It does [b]not[/b] reduce how often pawns or animals tick, pause off-screen work, or simplify AI — everything still runs every tick, and parity with vanilla is checked by 55 automated tests.
 
 [list]
-[*][b]Important: Load RimTurbo near the very bottom of your mod list.[/b]
-[*][b]Safe to add or remove mid-save[/b] — writes zero custom data to [i].rws[/i] save files.
-[*][b]Modular in-game settings[/b] — every optimization and UI feature can be toggled live without restarting.
-[*][b]100% Open Source (MIT):[/b] Full C# source code, architecture docs & releases on [url=https://github.com/Arthur32132/RimTurbo]GitHub[/url].
+[*][b]Load RimTurbo near the bottom of your mod list.[/b]
+[*][b]Safe to add or remove mid-save[/b] — it writes nothing into your .rws save files. (A backup is always a good idea.)
+[*][b]Every module can be toggled in Mod Settings[/b] without restarting the game.
+[*][b]Open source (MIT)[/b] — code, docs and raw benchmark data on [url=https://github.com/Arthur32132/RimTurbo]GitHub[/url].
 [/list]
 
 [hr][/hr]
-[h2]What Does It Do?[/h2]
+[h2]What it does[/h2]
 
 [quote]
-[h3]Multi-Core Pre-Tick & Fused Pawn Engine (P-Core Worker Pool)[/h3]
-In vanilla RimWorld, the simulation runs on a single main thread while the rest of your CPU cores barely work.
-
-RimTurbo detects hybrid CPU layouts, pins worker threads to fast physical [b]P-cores[/b] (disabling Windows EcoQoS throttling), and runs thread-safe pre-tick & pure-local pawn interval work in parallel — movement steps, job/sleep/aim timers, and cache warming — before committing state changes deterministically on the main thread. A startup recursive IL call-graph auditor + thread-scoped Waylith worker isolation automatically defers any unsafe modded call to the main thread, avoiding RimThreaded-style race conditions.
+[h3]Uses more of your CPU[/h3]
+Vanilla runs the simulation on one core. RimTurbo moves safe parts of the pawn tick — movement, job/sleep/aim timers, needs/health intervals and cache warm-up — onto worker threads pinned to your fast cores, then applies the results on the main thread in a fixed order. Any modded code it can't prove thread-safe is automatically kept on the main thread.
 [/quote]
 
 [quote]
-[h3]Instant-Invalidation Stat, Thought & O(1) Modded Lookup Caches[/h3]
-Without caching, RimWorld recalculates the exact same [i]StatDefs[/i], room beauty, ideology precepts/style, colony-wide thoughts, and linear [i]Hediff / Gene / Skill / Need[/i] lists over and over every tick.
-
-RimTurbo caches stats/thoughts across threads, replaces linear [i]HediffSet / GeneTracker / Skill / Need[/i] scans with [b]O(1) Def-indexed tables (3.5–4.8x faster on 100–300 mod packs)[/b], and invalidates entries [b]the exact tick[/b] gear, hediffs/injuries, power, inspirations, or roles change — zero warmup delay when a pawn takes a leg shot or steps into sunlight.
+[h3]Stops recalculating the same things[/h3]
+Stats, room beauty, ideology style and colony-wide thoughts are cached and refreshed [b]the same tick[/b] something relevant changes (gear, injuries, power, roles, light). Hediff / Gene / Skill / Need lookups become instant — especially noticeable in 100–300 mod packs.
 [/quote]
 
 [quote]
-[h3]16x16 Spatial Chunks, Pathfinding, World & Raid Combat (+15–20% Raid TPS)[/h3]
-Vanilla A* pathfinding wipes full 250,000-cell grids between searches, scans every map object for off-screen draw culling and [i]GenClosest[/i], and allocates memory checking targets and friendly-fire cones during big raids.
-
-RimTurbo partitions maps into [b]16x16 spatial chunks (60x faster camera draw culling, 21x faster dense GenClosest)[/b], delta-clears only touched A* path cells, accelerates [i]Plant.TickLong / SteadyEnvironmentEffects / WindManager / WorldPawnGC[/i], and pre-filters raid targets ([b]-22% GC allocs/tick[/b]).
+[h3]Faster maps, pathfinding and raids[/h3]
+Spatial indexing for drawing and "find nearest" searches, cheaper pathfinding resets, faster plant/weather/world ticks, and smarter target search in big fights with less garbage-collector stutter.
 [/quote]
 
 [quote]
-[h3]Optional 100+ Pawn QoL Tools (Toggleable in Mod Settings)[/h3]
-Managing 100 pawns in vanilla also eats UI FPS and [i]JobGiver_Work[/i] TPS:
+[h3]Optional tools for 100+ pawns (toggleable)[/h3]
 [list]
-[*][b]Colonist Bar Grouping:[/b] Collapses 100+ tiny portraits into clean tabs ([i]Roles, Combat, Status, Squads[/i]) with an auto-expanding [b]Alerts[/b] group for downed, bleeding, burning, or break-risk pawns + right-click squad drafting.
-[*][b]Work Tab "Auto-Assign" (1–4):[/b] One-click optimal 1–4 priorities (includes a right-click [i]Strict Specialization / Max TPS[/i] preset that cuts idle WorkGiver checks, plus unarmed/explosive hunter safety guards).
-[*][b]Live TPS / ms / FPS Counter, Uncapped Speed 4 & "Expedition: 100 Colonists" Scenario.[/b]
+[*][b]Colonist bar grouping:[/b] tabs by Roles / Combat / Status / Squads, plus an auto-opening [b]Alerts[/b] group for downed, bleeding, burning or break-risk pawns; right-click to draft a squad.
+[*][b]Work tab "Auto-Assign" (1–4):[/b] one-click priorities, with a "Strict specialization" preset and safety checks for unarmed/explosive hunters.
+[*][b]TPS / ms / FPS counter, uncapped Speed 4, "Expedition: 100 Colonists" scenario.[/b]
 [/list]
 [/quote]
 
 [hr][/hr]
-[h2]Benchmarks (Core + All 5 Official DLCs)[/h2]
+[h2]Benchmarks (Core + all 5 DLCs)[/h2]
 [table]
-[tr]
-[th]Scenario[/th]
-[th]Vanilla 1.6[/th]
-[th]Vanilla 1.7[/th]
-[th]RimTurbo 1.7[/th]
-[th]Gain[/th]
-[/tr]
-[tr]
-[td][b]100 Pawns + 65 Animals[/b][/td]
-[td]429 TPS[/td]
-[td]318 TPS[/td]
-[td][b]816 TPS[/b][/td]
-[td][b]2.57x vs 1.7 (+90% vs 1.6)[/b][/td]
-[/tr]
-[tr]
-[td][b]100 Pawns (Speed 3)[/b][/td]
-[td]355 / 43 FPS[/td]
-[td]299 / 32 FPS[/td]
-[td][b]360 / 117 FPS[/b][/td]
-[td][b]360 TPS cap, 3.6x FPS[/b][/td]
-[/tr]
-[tr]
-[td][b]100 vs 70 Raid Combat[/b][/td]
-[td]260 TPS[/td]
-[td]204 TPS[/td]
-[td][b]442 TPS[/b][/td]
-[td][b]2.17x raid TPS (-22% GC)[/b][/td]
-[/tr]
-[tr]
-[td][b]2 Maps + Odyssey (194p)[/b][/td]
-[td]365 TPS[/td]
-[td]567 TPS[/td]
-[td][b]715 TPS[/b][/td]
-[td][b]+96% vs 1.6 (+26% vs 1.7)[/b][/td]
-[/tr]
+[tr][th]Scenario[/th][th]Vanilla 1.6[/th][th]Vanilla 1.7[/th][th]RimTurbo 1.7[/th][th]Gain vs 1.7[/th][/tr]
+[tr][td][b]100 pawns, Speed 3[/b] (360 TPS cap)[/td][td]355 TPS / 43 FPS[/td][td]299 TPS / 32 FPS[/td][td][b]360 TPS / ~115 FPS[/b][/td][td][b]hits the cap, ~3.6x FPS[/b][/td][/tr]
+[tr][td][b]100 pawns + 65 animals[/b], uncapped Speed 4[/td][td]429 TPS[/td][td]318 TPS[/td][td][b]~740 TPS[/b][/td][td][b]~2.3x[/b][/td][/tr]
+[tr][td][b]100 vs 70 raid[/b], uncapped Speed 4[/td][td]260 TPS[/td][td]204 TPS[/td][td][b]~410 TPS[/b][/td][td][b]~2.0x[/b][/td][/tr]
+[tr][td][b]2 maps + Odyssey, 194 pawns[/b] (v1.0.0)[/td][td]365 TPS[/td][td]567 TPS[/td][td][b]~715 TPS[/b][/td][td][b]+26%[/b][/td][/tr]
 [/table]
-[i]Note: Tested on deterministic saves with all 5 DLCs (1080p, VSync Off, 52/52 automated parity tests, 0 log errors). Your actual gains depend on your CPU, colony size, and mod list — if a fresh 5-pawn save is already maxed at 60/360 TPS, you won't notice much until your colony and raids grow.[/i]
+[i]Averages of several runs on deterministic test saves (1080p, VSync off). On normal Speed 3 the game is capped at 360 TPS, so the main thing you'll feel is reaching that cap and higher FPS. Gains depend on your CPU, colony size and mod list: on weaker PCs players report a difference from ~10–15 pawns; on a fast PC a small early colony is already at the cap.[/i]
 
 [hr][/hr]
-[h2]Load Order & Compatibility[/h2]
+[h2]Load order & compatibility[/h2]
 [list]
-[*][b]Load Order:[/b] [i]Harmony[/i] -> [i]Core[/i] -> [i]Official DLCs (all optional)[/i] -> [i]Other Mods[/i] -> [b]RimTurbo 1.7[/b] (at the bottom).
-[*][b]Compatible with:[/b] All 5 official DLCs ([i]Royalty, Ideology, Biotech, Anomaly, Odyssey[/i]), [i]Combat Extended[/i], [i]Vanilla Expanded Framework[/i], [i]Hospitality[/i], [i]Dubs Performance Analyzer[/i], [i][CM] Color Coded Mood Bar[/i], [i]Graphics Settings[/i], [i]Smarter Construction[/i], [i]RimHUD[/i], and general content mods.
-[*][b]Multi-Floor / Z-Level Safe Mode (v1.1.0 Waylith Door & Roof-Edge Fix):[/b] Automatically detects [i]dd.Logical Floors[/i] ([i]MultiFloors[/i]), isolates Waylith background door/barrier jobs, and yields 2D cell/path/tick/reservation caches to active Z-level contexts so lower-floor doors and upper-floor roof edges work seamlessly while keeping non-positional [i]StatDef[/i] caching, [i]O(1)[/i] Hediff/Gene/Skill/Need lookups, and UI active.
-[*][b]Overlapping Performance / UI Mods:[/b] RimTurbo already includes its own thread-safe StatDef cache; if stacking with [i]Missile Girl / RocketMan[/i], disable one of the stat caches in Mod Settings to avoid double-patching. If using [i][LTO] Colony Groups[/i] or a custom [i]Work Tab[/i] overhaul, toggle off RimTurbo's Colonist Bar Grouping or Work Tab button in Mod Settings.
-[*][b]Incompatible with:[/b] [i]RimThreaded[/i], [i]Multiplayer[/i].
+[*][b]Load order:[/b] Harmony → Core → DLCs → other mods → [b]RimTurbo[/b].
+[*][b]Tested:[/b] all 5 DLCs (Royalty, Ideology, Biotech, Anomaly, Odyssey), [i]dd.Logical Floors / MultiFloors[/i] (auto-detected; position-based caches switch off on multi-floor maps).
+[*][b]Should work (not specifically tested):[/b] content mods and Harmony-based mods such as Combat Extended, Vanilla Expanded Framework, Hospitality, RimHUD, Dubs Performance Analyzer. When RimTurbo detects another mod patching the same code, it falls back to vanilla behavior for that part. Reports are very welcome.
+[*][b]Overlapping mods:[/b] with [i]RocketMan[/i], turn off one of the two stat caches; with [i][LTO] Colony Groups[/i] or a Work Tab overhaul, turn off RimTurbo's matching UI module.
+[*][b]Incompatible:[/b] RimThreaded, Multiplayer.
 [/list]
 
 [hr][/hr]
 [h2]FAQ[/h2]
 [list]
-[*][b]Q: Can I add or remove RimTurbo on an existing save?[/b]
-[b]A:[/b] Yes, 100% safe at any time. Keeping a backup save is always good practice with any modlist.
-[*][b]Q: Does this throttle animals/pawns to 5 Hz or break off-screen jobs?[/b]
-[b]A:[/b] No. Every pawn ticks every tick at vanilla rates with identical outcomes.
-[*][b]Q: Found a mod conflict or bug?[/b]
-[b]A:[/b] Check [i]Options -> Mod Settings -> RimTurbo 1.7[/i] to isolate which toggle is involved, and attach your [i]Player.log[/i] (or [i]Log Publisher from HugsLib[/i] link) in the comments or on [url=https://github.com/Arthur32132/RimTurbo/issues]GitHub Issues[/url] — bug reports without logs cannot be diagnosed.
+[*][b]Can I add/remove it on an existing save?[/b] Yes, at any time.
+[*][b]Does it throttle pawns/animals or skip off-screen jobs?[/b] No. Everything ticks at vanilla rates.
+[*][b]Found a bug or conflict?[/b] Try disabling modules in [i]Mod Settings → RimTurbo 1.7[/i] to find the culprit, and post your [i]Player.log[/i] in the comments or on [url=https://github.com/Arthur32132/RimTurbo/issues]GitHub Issues[/url]. Without a log I can't diagnose it.
 [/list]
 
-[i]Languages: English, Russian (Русский).[/i]
-
-[hr][/hr]
-[b]Source Code & Bug Tracker:[/b] [url=https://github.com/Arthur32132/RimTurbo]GitHub (Arthur32132/RimTurbo)[/url] | [url=https://github.com/Arthur32132/RimTurbo/releases]Direct Downloads (Releases)[/url]
-[i]If RimTurbo sped up your late-game colony, leaving a thumbs up helps other RimWorld players find the mod![/i]
+[i]Languages: English, Russian.[/i]
+[b]Source & bug tracker:[/b] [url=https://github.com/Arthur32132/RimTurbo]GitHub[/url] | [url=https://github.com/Arthur32132/RimTurbo/releases]Releases[/url]

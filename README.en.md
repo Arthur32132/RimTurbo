@@ -7,14 +7,14 @@
 **High-performance multi-core and algorithmic optimization engine for RimWorld 1.7 (`Waylith` / `.NET 8–10`), engineered for 100+ colonist colonies with zero simulation loss**
 
 [![Steam Workshop](https://img.shields.io/badge/Steam_Workshop-Subscribe_(3852321284)-1b2838?style=flat-square&logo=steam)](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284)
-[![Version](https://img.shields.io/badge/Version-v1.1.0-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.1.0)
+[![Version](https://img.shields.io/badge/Version-v1.2.0-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.2.0)
 [![RimWorld](https://img.shields.io/badge/RimWorld-1.7-d98b2b?style=flat-square)](https://rimworldgame.com/)
 [![Runtime](https://img.shields.io/badge/Runtime-Waylith_%2F_.NET_8--10-512bd4?style=flat-square)](docs/ARCHITECTURE.md)
 [![DLC](https://img.shields.io/badge/DLC-Core_%2B_All_5_DLCs-2ea043?style=flat-square)](docs/BENCHMARKS.md)
-[![Tests](https://img.shields.io/badge/Edge--Case_Tests-52%2F52_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
+[![Tests](https://img.shields.io/badge/Edge--Case_Tests-55%2F55_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.1.0`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**Русская документация (README.md)**](README.md) · [**Architecture**](docs/ARCHITECTURE.md) · [**Benchmarks**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
+[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.2.0`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**Русская документация (README.md)**](README.md) · [**Architecture**](docs/ARCHITECTURE.md) · [**Benchmarks**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
 
 </div>
 
@@ -37,7 +37,8 @@ Rather than throttling pawn AI or skipping gameplay ticks, **RimTurbo 1.7** acce
    - Zero-allocation 64-byte cache-line-padded work ring eliminating MESI false sharing, staying hot across multi-tick frame bursts (`< 2.5 ms`) and parking within `65 µs` when idle or paused.
    - Executes thread-safe pawn movement/delay/sleep/warmup/cooldown steps and stat/beauty/style/thought cache warming in parallel, with deterministic main-thread state commits and automatic main-thread deferral on any mutating edge path.
 
-2. **Two-Tier Lock-Free Caching, `16×16` Spatial Chunks & Algorithmic Fast-Paths (`v1.1.0`)**
+2. **Two-Tier Lock-Free Caching, `16×16` Spatial Chunks, FPS Render Engine & Algorithmic Fast-Paths (`v1.2.0`)**
+   - **`FastFrameRenderPatches` (FPS & Frame-Time Optimizer):** Zero-boxing zoomed-out pawn silhouettes inside the `16×16` spatial chunk pipeline (**`+23.2%` mean FPS and `+24.8%` 1% Low FPS** in windowed 1080p at max zoom-out, **`−68–94%` frame GC allocations**), active per-section `MapDrawer` / `SunShadows` layer caching, and zoom-filtered `ThingOverlaysOnGUI` / `Pawn.DrawGUIOverlay`.
    - **`SpatialChunkIndex` (`16×16` Spatial Chunks):** Accelerates off-screen viewport culling in `DynamicDrawManager` by **`60×`** on dense 15,000+ thing maps and accelerates expanding-ring `GenClosest.ClosestThing_Global` / `Reachable` searches by up to **`21×`** with exact `IHaulSource` container and priority parity.
    - **`FastModdedLookupsPatches` & `WorkerThreadSafetyAuditor`:** `O(1)` `Def.index` lookup tables for `HediffSet`, `Pawn_GeneTracker`, `Pawn_SkillTracker`, and `Pawn_NeedsTracker` (**`3.5–4.8×` faster** on 100–300 mod packs with 40–50+ genes/hediffs per pawn, validated via `List<T>._version`) plus startup recursive IL call-graph safety verification and thread-scoped Waylith background worker isolation (including complete `dd.Logical Floors` / `MultiFloors` 3D Z-level safe mode).
    - **`FastStatCache`:** Thread-local L1 (`8,192` slots) + shared SeqLock L2 (`262,144` slots) keyed by per-`Thing` version counters, `ConditionalStatAffecter_InSunlight` room/roof/glow tokens, and global/environment epochs, instantly invalidated on gear, hediff, power, inspiration, role, or save-rollback changes.
