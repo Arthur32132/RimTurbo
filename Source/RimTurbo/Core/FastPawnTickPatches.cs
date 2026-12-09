@@ -288,8 +288,10 @@ public static class FastPawnTickPatches
     private static volatile bool _extPawnTickIntervalAnyPatch;
     private static volatile bool _anyExtIntervalWorkerBlockingPatch;
 
+    internal static bool HasExternalCheckCurrentToilEndOrFail => _extCheckCurrentToilEndOrFail;
+
     internal static bool HasExternalParallelBlockingTickPatch =>
-        _extPawnTickAnyPatch || FastThingCompPatches.HasExternalThingWithCompsTick || _extPatherTick || _extStanceTrackerTick || _extStunHandlerTick || _extStaggerHandlerTick || _extJobTrackerTick;
+        _extPawnTickAnyPatch || FastThingCompPatches.HasExternalThingWithCompsTick || _extPatherTick || _extStanceTrackerTick || _extStunHandlerTick || _extStaggerHandlerTick || _extJobTrackerTick || _extCheckCurrentToilEndOrFail;
 
     public static void RefreshExternalPatchFlags()
     {

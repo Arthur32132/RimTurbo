@@ -65,6 +65,7 @@ public static class ParallelPreTickEngine
         public bool IsOffscreenEffecter;
         public bool UpdateMovePctOnly;
         public byte WorkerSpecialsMask; // bit 0 = pure-counter hediffs, bit 1 = gatherable body-resource comp
+        public bool HasJumpPreTickAction;
     }
 
     private readonly struct ToilPreActionAccessor
@@ -336,6 +337,41 @@ public static class ParallelPreTickEngine
         {
             harmony.Patch(miThingIngested, postfix: new HarmonyMethod(typeof(ParallelPreTickEngine), nameof(OnThingIngestedPostfix)));
         }
+
+        // Cold non-Thing state transitions that can invalidate FailOnDowned/FailOnForbidden/FailOnThingMissingDesignation/FailOnMentalState/Stance_Warmup mid-tick
+        HarmonyMethod worldMutPostfix = new HarmonyMethod(typeof(ParallelPreTickEngine), nameof(OnWorldStateMutatedPostfix));
+        MethodInfo miMakeDowned = AccessTools.Method(typeof(Pawn_HealthTracker), "MakeDowned");
+        if (miMakeDowned != null) harmony.Patch(miMakeDowned, postfix: worldMutPostfix);
+        MethodInfo miMakeUndowned = AccessTools.Method(typeof(Pawn_HealthTracker), "MakeUndowned");
+        if (miMakeUndowned != null) harmony.Patch(miMakeUndowned, postfix: worldMutPostfix);
+        MethodInfo miSetDead = AccessTools.Method(typeof(Pawn_HealthTracker), nameof(Pawn_HealthTracker.SetDead));
+        if (miSetDead != null) harmony.Patch(miSetDead, postfix: worldMutPostfix);
+
+        MethodInfo miSetForbidden = AccessTools.PropertySetter(typeof(CompForbiddable), nameof(CompForbiddable.Forbidden));
+        if (miSetForbidden != null)
+        {
+            harmony.Patch(miSetForbidden,
+                prefix: new HarmonyMethod(typeof(ParallelPreTickEngine), nameof(CaptureForbiddenPrefix)),
+                postfix: new HarmonyMethod(typeof(ParallelPreTickEngine), nameof(OnForbiddenPostfix)));
+        }
+
+        MethodInfo miAddDes = AccessTools.Method(typeof(DesignationManager), nameof(DesignationManager.AddDesignation), new[] { typeof(Designation) });
+        if (miAddDes != null) harmony.Patch(miAddDes, postfix: worldMutPostfix);
+        MethodInfo miRemDes = AccessTools.Method(typeof(DesignationManager), nameof(DesignationManager.RemoveDesignation), new[] { typeof(Designation) });
+        if (miRemDes != null) harmony.Patch(miRemDes, postfix: worldMutPostfix);
+
+        MethodInfo miStartMental = AccessTools.Method(typeof(MentalStateHandler), nameof(MentalStateHandler.TryStartMentalState));
+        if (miStartMental != null)
+        {
+            harmony.Patch(miStartMental, postfix: new HarmonyMethod(typeof(ParallelPreTickEngine), nameof(OnBoolResultWorldStateMutatedPostfix)));
+        }
+        MethodInfo miClearMental = AccessTools.Method(typeof(MentalStateHandler), "ClearMentalStateDirect");
+        if (miClearMental != null)
+        {
+            harmony.Patch(miClearMental,
+                prefix: new HarmonyMethod(typeof(ParallelPreTickEngine), nameof(CaptureMentalStatePrefix)),
+                postfix: new HarmonyMethod(typeof(ParallelPreTickEngine), nameof(OnMentalStateClearedPostfix)));
+        }
     }
 
     public static void OnThingDestroyPostfix(Thing __instance)
@@ -347,6 +383,39 @@ public static class ParallelPreTickEngine
     public static void OnThingIngestedPostfix()
     {
         NotifySameTickWorldMutation();
+    }
+
+    public static void OnWorldStateMutatedPostfix()
+    {
+        NotifySameTickWorldMutation();
+    }
+
+    public static void OnBoolResultWorldStateMutatedPostfix(bool __result)
+    {
+        if (__result) NotifySameTickWorldMutation();
+    }
+
+    public static void CaptureForbiddenPrefix(CompForbiddable __instance, out bool __state)
+    {
+        __state = __instance != null && __instance.Forbidden;
+    }
+
+    public static void OnForbiddenPostfix(CompForbiddable __instance, bool __state)
+    {
+        if (__instance != null && __instance.Forbidden != __state)
+        {
+            NotifySameTickWorldMutation();
+        }
+    }
+
+    public static void CaptureMentalStatePrefix(MentalStateHandler __instance, out bool __state)
+    {
+        __state = __instance != null && __instance.InMentalState;
+    }
+
+    public static void OnMentalStateClearedPostfix(bool __state)
+    {
+        if (__state) NotifySameTickWorldMutation();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -709,17 +778,23 @@ public static class ParallelPreTickEngine
                 }
                 else
                 {
+                    bool warmupCancelled = false;
+                    if (_sameTickWorldMutationTick == ticksGame &&
+                        (item.Kind == ParallelOpKind.FullPawnStepWarmup || item.Kind == ParallelOpKind.WarmupWithLightCommit))
+                    {
+                        warmupCancelled = SafeReverifyWarmupTarget(item.Pawn);
+                    }
                     if (item.NeedsWarmupSustainerMaintain && item.Pawn?.stances?.curStance is Stance_Warmup swMaint)
                     {
                         MaintainWarmupVisuals(swMaint);
                     }
                     if (item.ReadyForLightCommit)
                     {
-                        SafeCommitPreTickActionsOnly(item.Pawn, item.Driver, item.CurToil, ticksGame);
+                        SafeCommitPreTickActionsOnly(item.Pawn, item.Driver, item.CurToil, ticksGame, warmupCancelled);
                     }
                     else if (_sameTickWorldMutationTick == ticksGame)
                     {
-                        SafeReverifyFullStepEndOrFail(item.Pawn, item.Driver, item.CurToil);
+                        SafeReverifyFullStepEndOrFail(item.Pawn, item.Driver, item.CurToil, item.HasJumpPreTickAction, warmupCancelled);
                     }
                     if (item.NeedsIntervalCommit)
                     {
@@ -1066,22 +1141,87 @@ public static class ParallelPreTickEngine
         return (uint)idx < (uint)toils.Count && toils[idx] == expectedToil;
     }
 
-    private static void SafeReverifyFullStepEndOrFail(Pawn pawn, JobDriver driver, Toil curToil)
+    private static bool SafeReverifyWarmupTarget(Pawn pawn)
+    {
+        if (pawn == null || pawn.Destroyed || pawn.Dead) return false;
+        Pawn_StanceTracker stances = pawn.stances;
+        if (stances == null || stances.stunner.Stunned || stances.curStance is not Stance_Warmup sw) return false;
+        LocalTargetInfo ft = sw.focusTarg;
+        if (!ft.HasThing) return false;
+        Thing fThing = ft.Thing;
+        if (fThing == null || fThing.Destroyed || !fThing.Spawned ||
+            (!FieldAccess.WarmupTargetStartedDowned(sw) && fThing is Pawn fp && fp.Downed))
+        {
+            try
+            {
+                stances.SetStance(new Stance_Mobile());
+                return true;
+            }
+            catch (Exception value)
+            {
+                LogTickException(pawn, value);
+            }
+        }
+        return false;
+    }
+
+    private static void SafeReverifyFullStepEndOrFail(Pawn pawn, JobDriver driver, Toil curToil, bool hasJumpPreTick, bool warmupCancelled)
     {
         if (pawn == null || pawn.Destroyed || pawn.Dead || driver == null || curToil == null) return;
         Pawn_JobTracker jobs = pawn.jobs;
         if (jobs == null || jobs.curDriver != driver || !IsDriverAtToil(driver, curToil) || FieldAccess.DriverWantBeginNextToil(driver)) return;
-        if ((driver.globalFailConditions == null || driver.globalFailConditions.Count == 0) &&
-            (curToil.endConditions == null || curToil.endConditions.Count == 0))
+        bool hasEndConds = (driver.globalFailConditions != null && driver.globalFailConditions.Count > 0) ||
+                           (curToil.endConditions != null && curToil.endConditions.Count > 0);
+        bool finishedBusyNow = warmupCancelled && curToil.defaultCompleteMode == ToilCompleteMode.FinishedBusy && pawn.stances != null && !pawn.stances.FullBodyBusy;
+        if (!hasEndConds && !hasJumpPreTick && !finishedBusyNow)
         {
             return;
         }
         try
         {
-            if (CallCheckCurrentToilEndOrFail(driver))
+            if (hasEndConds && CallCheckCurrentToilEndOrFail(driver))
             {
                 FieldAccess.JobsGivenThisTick(jobs) = 0;
                 FieldAccess.JobsGivenThisTickTextual(jobs) = "";
+                return;
+            }
+            if (finishedBusyNow)
+            {
+                driver.ReadyForNextToil();
+                FieldAccess.JobsGivenThisTick(jobs) = 0;
+                FieldAccess.JobsGivenThisTickTextual(jobs) = "";
+                return;
+            }
+            if (hasJumpPreTick)
+            {
+                List<Action> preActions = curToil.preTickActions;
+                if (preActions != null)
+                {
+                    Job startingJob = jobs.curJob;
+                    int startingJobId = startingJob?.loadID ?? -1;
+                    for (int i = 0; i < preActions.Count; i++)
+                    {
+                        Action act = preActions[i];
+                        object target = act?.Target;
+                        if (target == null) continue;
+                        ToilPreActionAccessor acc = ResolveToilPreActionAccessor(target.GetType());
+                        if (acc.Kind == 3)
+                        {
+                            Func<bool> jumpCond = acc.GetJumpCond(target);
+                            if (jumpCond != null && jumpCond())
+                            {
+                                act();
+                                Job nowJob = jobs.curJob;
+                                if (nowJob != startingJob || (nowJob != null && nowJob.loadID != startingJobId) || !IsDriverAtToil(driver, curToil) || FieldAccess.DriverWantBeginNextToil(driver))
+                                {
+                                    FieldAccess.JobsGivenThisTick(jobs) = 0;
+                                    FieldAccess.JobsGivenThisTickTextual(jobs) = "";
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         catch (Exception value)
@@ -1090,7 +1230,7 @@ public static class ParallelPreTickEngine
         }
     }
 
-    private static void SafeCommitPreTickActionsOnly(Pawn pawn, JobDriver driver, Toil curToil, int ticksGame)
+    private static void SafeCommitPreTickActionsOnly(Pawn pawn, JobDriver driver, Toil curToil, int ticksGame, bool warmupCancelled)
     {
         if (pawn == null || pawn.Destroyed || pawn.Dead) return;
         try
@@ -1104,30 +1244,39 @@ public static class ParallelPreTickEngine
                     {
                         driver.ticksLeftThisToil--;
                         driver.debugTicksSpentThisToil++;
-                        bool endedByReCheck = _sameTickWorldMutationTick == ticksGame && CallCheckCurrentToilEndOrFail(driver);
+                        bool hasEndConds = (driver.globalFailConditions != null && driver.globalFailConditions.Count > 0) ||
+                                           (curToil.endConditions != null && curToil.endConditions.Count > 0);
+                        bool endedByReCheck = _sameTickWorldMutationTick == ticksGame && hasEndConds && CallCheckCurrentToilEndOrFail(driver);
                         if (!endedByReCheck)
                         {
-                            Job startingJob = jobs.curJob;
-                            int startingJobId = startingJob?.loadID ?? -1;
-                            List<Action> preActions = curToil.preTickActions;
-                            bool changed = false;
-                            if (preActions != null)
+                            if (warmupCancelled && curToil.defaultCompleteMode == ToilCompleteMode.FinishedBusy && pawn.stances != null && !pawn.stances.FullBodyBusy)
                             {
-                                for (int i = 0; i < preActions.Count; i++)
+                                driver.ReadyForNextToil();
+                            }
+                            else
+                            {
+                                Job startingJob = jobs.curJob;
+                                int startingJobId = startingJob?.loadID ?? -1;
+                                List<Action> preActions = curToil.preTickActions;
+                                bool changed = false;
+                                if (preActions != null)
                                 {
-                                    preActions[i]();
-                                    Job nowJob = jobs.curJob;
-                                    if (nowJob != startingJob || (nowJob != null && nowJob.loadID != startingJobId) || !IsDriverAtToil(driver, curToil) || FieldAccess.DriverWantBeginNextToil(driver))
+                                    for (int i = 0; i < preActions.Count; i++)
                                     {
-                                        changed = true;
-                                        break;
+                                        preActions[i]();
+                                        Job nowJob = jobs.curJob;
+                                        if (nowJob != startingJob || (nowJob != null && nowJob.loadID != startingJobId) || !IsDriverAtToil(driver, curToil) || FieldAccess.DriverWantBeginNextToil(driver))
+                                        {
+                                            changed = true;
+                                            break;
+                                        }
                                     }
                                 }
-                            }
-                            if (!changed)
-                            {
-                                curToil.tickAction?.Invoke();
-                                jobs.curJob?.mote?.Maintain();
+                                if (!changed)
+                                {
+                                    curToil.tickAction?.Invoke();
+                                    jobs.curJob?.mote?.Maintain();
+                                }
                             }
                         }
                     }
@@ -1494,11 +1643,13 @@ public static class ParallelPreTickEngine
         int ticksGame,
         out Effecter workerEff,
         out Verse.Sound.Sustainer workerSus,
-        out bool isOffscreen)
+        out bool isOffscreen,
+        out bool hasJumpPreTick)
     {
         workerEff = null;
         workerSus = null;
         isOffscreen = false;
+        hasJumpPreTick = false;
         List<Action> preActions = curToil.preTickActions;
         if (preActions == null || preActions.Count == 0) return true;
 
@@ -1619,6 +1770,7 @@ public static class ParallelPreTickEngine
             {
                 Func<bool> jumpCond = acc.GetJumpCond(target);
                 if (jumpCond == null || !IsWorkerSafePredicate(jumpCond) || jumpCond()) return false;
+                hasJumpPreTick = true;
             }
             else
             {
@@ -1735,6 +1887,7 @@ public static class ParallelPreTickEngine
                 Effecter workerEff = null;
                 Verse.Sound.Sustainer workerSus = null;
                 bool isOffscreenEff = false;
+                bool hasJumpPreTick = false;
                 bool walkModeOk = curToil.defaultCompleteMode == ToilCompleteMode.PatherArrival ||
                                   curToil.defaultCompleteMode == ToilCompleteMode.Never ||
                                   (curToil.defaultCompleteMode == ToilCompleteMode.Delay && driver.ticksLeftThisToil > 1);
@@ -1744,7 +1897,7 @@ public static class ParallelPreTickEngine
                 {
                     bool hasNoOpPreTick = noJobMote &&
                                           IsNoOpTickAction(driver, curToil) &&
-                                          TryVerifyWorkerSafePreTickActions(driver, curToil, pawn, mapData, ticksGame, out workerEff, out workerSus, out isOffscreenEff);
+                                          TryVerifyWorkerSafePreTickActions(driver, curToil, pawn, mapData, ticksGame, out workerEff, out workerSus, out isOffscreenEff, out hasJumpPreTick);
 
                     if (hasNoOpPreTick)
                     {
@@ -1898,7 +2051,8 @@ public static class ParallelPreTickEngine
                         NeedsWarmupSustainerMaintain = hasWarmupSustainer,
                         IsOffscreenEffecter = isOffscreenEff,
                         UpdateMovePctOnly = updateMovePctOnly,
-                        WorkerSpecialsMask = workerSpecialsMask
+                        WorkerSpecialsMask = workerSpecialsMask,
+                        HasJumpPreTickAction = hasJumpPreTick
                     };
                     return true;
                 }
@@ -1909,7 +2063,7 @@ public static class ParallelPreTickEngine
         WarmFlags flags = WarmFlags.None;
         StatDef jobStat = null;
 
-        if (!multiFloor && validToil && endCondsWorkerSafe &&
+        if (!multiFloor && !FastPawnTickPatches.HasExternalCheckCurrentToilEndOrFail && validToil && endCondsWorkerSafe &&
             ((driver.globalFailConditions != null && driver.globalFailConditions.Count > 0) ||
              (curToil.endConditions != null && curToil.endConditions.Count > 0)))
         {
@@ -1919,7 +2073,7 @@ public static class ParallelPreTickEngine
             ToilCompleteMode completeMode = curToil.defaultCompleteMode;
             bool nonTransitionToil = completeMode == ToilCompleteMode.Never ||
                                      (completeMode == ToilCompleteMode.Delay && driver.ticksLeftThisToil > 1) ||
-                                     (completeMode == ToilCompleteMode.PatherArrival && isMoving && pather.nextCellCostLeft > 4f);
+                                     (completeMode == ToilCompleteMode.PatherArrival && isMoving && pather.nextCellCostLeft > ComputeCostToPay(pawn, pather) + 0.05f);
             if (nonTransitionToil)
             {
                 flags |= WarmFlags.VerifyEndOrFail;
@@ -2010,6 +2164,15 @@ public static class ParallelPreTickEngine
             return false;
         }
         return (work.Warm & WarmFlags.VerifyEndOrFail) != 0;
+    }
+
+    internal static byte DiagClassifyParallelOpKind(Pawn pawn, int ticksGame)
+    {
+        if (!TryBuildParallelPawnItem(pawn, ticksGame, anySelected: false, enableStats: true, enableNeeds: true, out ParallelPawnWork work, out _))
+        {
+            return 0;
+        }
+        return (byte)work.Kind;
     }
 
     private static void MaintainWarmupVisuals(Stance_Warmup sw)

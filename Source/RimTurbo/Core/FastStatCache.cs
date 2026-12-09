@@ -1132,6 +1132,7 @@ public static class FastStatCache
     {
         if (__instance != null && __instance.PowerOn != __state)
         {
+            ParallelPreTickEngine.NotifySameTickWorldMutation();
             InvalidateThingAndLinkedFacilities(__instance.parent);
         }
     }

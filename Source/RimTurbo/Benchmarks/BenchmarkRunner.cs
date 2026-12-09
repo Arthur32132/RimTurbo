@@ -12865,16 +12865,24 @@ public static class BenchmarkRunner
             bool subA57 = false;
             bool subB57 = false;
             bool subC57 = false;
+            bool subD57 = false;
+            bool subE57 = false;
+            bool subF57 = false;
+            bool subG57 = false;
+            bool subH57 = false;
             string details57 = "";
             {
                 bool prevOpt57 = RimTurboMod.Settings.enableOptimizations;
                 bool prevPar57 = RimTurboMod.Settings.enableParallelTicking;
-                Pawn grazA = null, grazB = null, grazC = null;
-                Plant grass1 = null, grass2 = null, grass3 = null;
+                Pawn grazA = null, grazB = null, grazC = null, colB57 = null, targetPawn57 = null;
+                Plant grass1 = null, grass2 = null, grass3 = null, grass4 = null, desGrass57 = null, jumpGrass57 = null;
+                Thing steel57 = null;
+                Harmony extHarm57 = null;
                 try
                 {
                     RimTurboMod.Settings.enableOptimizations = true;
                     RimTurboMod.Settings.enableParallelTicking = true;
+                    Find.Selector?.ClearSelection();
 
                     PawnKindDef herbKind = DefDatabase<PawnKindDef>.GetNamedSilentFail("Gazelle")
                         ?? DefDatabase<PawnKindDef>.AllDefsListForReading.FirstOrDefault(k =>
@@ -12882,7 +12890,7 @@ public static class BenchmarkRunner
                     ThingDef grassDef = DefDatabase<ThingDef>.GetNamedSilentFail("Plant_Grass") ?? ThingDefOf.Plant_Grass;
 
                     IntVec3 spot57 = IntVec3.Invalid;
-                    IntVec3 cellA57 = IntVec3.Invalid, cellB57 = IntVec3.Invalid, cellC57 = IntVec3.Invalid;
+                    IntVec3 cellA57 = IntVec3.Invalid, cellB57 = IntVec3.Invalid, cellC57 = IntVec3.Invalid, cellD57 = IntVec3.Invalid, cellE57 = IntVec3.Invalid;
                     for (int dx = -20; dx <= 20 && !spot57.IsValid; dx++)
                     {
                         for (int dz = -20; dz <= 20 && !spot57.IsValid; dz++)
@@ -12893,14 +12901,20 @@ public static class BenchmarkRunner
                             IntVec3 a = c + IntVec3.North;
                             IntVec3 b = c + IntVec3.South;
                             IntVec3 d = c + IntVec3.East;
+                            IntVec3 e = c + IntVec3.West;
+                            IntVec3 f = c + new IntVec3(2, 0, 0);
                             if (a.InBounds(map) && !a.Fogged(map) && a.Standable(map) && a.GetEdifice(map) == null &&
                                 b.InBounds(map) && !b.Fogged(map) && b.Standable(map) && b.GetEdifice(map) == null &&
-                                d.InBounds(map) && !d.Fogged(map) && d.Standable(map) && d.GetEdifice(map) == null)
+                                d.InBounds(map) && !d.Fogged(map) && d.Standable(map) && d.GetEdifice(map) == null &&
+                                e.InBounds(map) && !e.Fogged(map) && e.Standable(map) && e.GetEdifice(map) == null &&
+                                f.InBounds(map) && !f.Fogged(map) && f.Standable(map) && f.GetEdifice(map) == null)
                             {
                                 spot57 = c;
                                 cellA57 = a;
                                 cellB57 = b;
                                 cellC57 = d;
+                                cellD57 = e;
+                                cellE57 = f;
                             }
                         }
                     }
@@ -12933,6 +12947,32 @@ public static class BenchmarkRunner
                         return false;
                     }
 
+                    bool StartWaitWithCustomToil(Pawn p, IntVec3 standCell, LocalTargetInfo targetA, Action<JobDriver, Toil> configure, out Job waitJob)
+                    {
+                        waitJob = null;
+                        if (p == null || !p.Spawned || p.Dead) return false;
+                        p.pather?.StopDead();
+                        p.Position = standCell;
+                        p.jobs?.StopAll(ifLayingKeepLaying: false);
+                        Job j = JobMaker.MakeJob(JobDefOf.Wait, targetA);
+                        j.expiryInterval = 0;
+                        p.jobs.StartJob(j, JobCondition.InterruptForced);
+                        JobDriver drv = p.jobs.curDriver;
+                        if (drv == null || p.CurJob != j) return false;
+                        List<Toil> toils = FieldAccess.DriverToils(drv);
+                        int ti = FieldAccess.DriverCurToilIndex(drv);
+                        if ((uint)ti >= (uint)toils.Count || toils[ti] == null) return false;
+                        Toil t = toils[ti];
+                        t.actor = p;
+                        t.preTickActions?.Clear();
+                        t.tickAction = null;
+                        t.defaultCompleteMode = ToilCompleteMode.Delay;
+                        drv.ticksLeftThisToil = 50;
+                        configure?.Invoke(drv, t);
+                        waitJob = j;
+                        return true;
+                    }
+
                     bool JobEnded(Pawn animal, Job origJob, int origLoadId)
                     {
                         Job cur = animal?.CurJob;
@@ -12941,14 +12981,18 @@ public static class BenchmarkRunner
 
                     if (herbKind != null && grassDef != null && spot57.IsValid)
                     {
-                        // Spawn in strict A -> B -> C order so TickList normalList executes A before B and C.
+                        // Spawn in strict A -> B -> C -> colB57 -> targetPawn57 order so TickList normalList executes A before all others.
                         grazA = PawnGenerator.GeneratePawn(new PawnGenerationRequest(herbKind, faction: null, PawnGenerationContext.NonPlayer, map.Tile, forceGenerateNewPawn: true));
                         grazB = PawnGenerator.GeneratePawn(new PawnGenerationRequest(herbKind, faction: null, PawnGenerationContext.NonPlayer, map.Tile, forceGenerateNewPawn: true));
                         grazC = PawnGenerator.GeneratePawn(new PawnGenerationRequest(herbKind, faction: null, PawnGenerationContext.NonPlayer, map.Tile, forceGenerateNewPawn: true));
+                        colB57 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer, PawnGenerationContext.NonPlayer, map.Tile, forceGenerateNewPawn: true));
+                        targetPawn57 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(herbKind, faction: null, PawnGenerationContext.NonPlayer, map.Tile, forceGenerateNewPawn: true));
                         GenSpawn.Spawn(grazA, cellA57, map);
                         GenSpawn.Spawn(grazB, cellB57, map);
                         GenSpawn.Spawn(grazC, cellC57, map);
-                        Find.TickManager.DoSingleTick(); // Flush toRegister -> normalList in strict A, B, C order
+                        GenSpawn.Spawn(colB57, cellD57, map);
+                        GenSpawn.Spawn(targetPawn57, cellE57, map);
+                        Find.TickManager.DoSingleTick(); // Flush toRegister -> normalList in strict A, B, C, colB57, targetPawn57 order
 
                         // Subtest A: Exact Desert crash repro — both grazing same Plant_Grass at ticksLeftThisToil = 1
                         map.snowGrid?.SetDepth(spot57, 0f);
@@ -12961,7 +13005,8 @@ public static class BenchmarkRunner
                         grazB.pather.debugDisabled = false;
                         bool startedA1 = StartChewingOn(grazA, cellA57, grass1, out Job jobA1);
                         bool startedB1 = StartChewingOn(grazB, cellB57, grass1, out Job jobB1);
-                        string diagA57 = "", diagB57 = "", diagC57 = "";
+                        string diagA57 = "", diagB57 = "", diagC57 = "", diagD57 = "", diagE57 = "", diagF57 = "", diagG57 = "", diagH57 = "";
+                        bool noVerifyAtHighCostArrival = false;
                         if (startedA1 && startedB1)
                         {
                             int jobA1Id = jobA1.loadID;
@@ -12980,11 +13025,24 @@ public static class BenchmarkRunner
                             bool noVerifyAtInstant = !ParallelPreTickEngine.DiagHasVerifyEndOrFailFlag(grazB, now57);
                             chewToilB1.defaultCompleteMode = ToilCompleteMode.FinishedBusy;
                             bool noVerifyAtFinishedBusy = !ParallelPreTickEngine.DiagHasVerifyEndOrFailFlag(grazB, now57);
+                            // High-cost PatherArrival: costTotal=2700 => ComputeCostToPay=6f > 4f; costLeft=5f arrives THIS tick!
+                            bool prevMov57 = FieldAccess.PatherMoving(grazB.pather);
+                            float prevTot57 = grazB.pather.nextCellCostTotal;
+                            float prevLeft57 = grazB.pather.nextCellCostLeft;
+                            chewToilB1.defaultCompleteMode = ToilCompleteMode.PatherArrival;
+                            FieldAccess.PatherMoving(grazB.pather) = true;
+                            grazB.pather.nextCellCostTotal = 2700f;
+                            grazB.pather.nextCellCostLeft = 5f;
+                            noVerifyAtHighCostArrival = !ParallelPreTickEngine.DiagHasVerifyEndOrFailFlag(grazB, now57);
+                            FieldAccess.PatherMoving(grazB.pather) = prevMov57;
+                            grazB.pather.nextCellCostTotal = prevTot57;
+                            grazB.pather.nextCellCostLeft = prevLeft57;
+
                             chewToilB1.defaultCompleteMode = ToilCompleteMode.Delay;
                             drvB1.ticksLeftThisToil = 50;
                             bool hasVerifyAtDelay50 = ParallelPreTickEngine.DiagHasVerifyEndOrFailFlag(grazB, now57);
                             drvB1.ticksLeftThisToil = 1;
-                            modeExclusion57 = noVerifyAtDelay1 && noVerifyAtInstant && noVerifyAtFinishedBusy && hasVerifyAtDelay50;
+                            modeExclusion57 = noVerifyAtDelay1 && noVerifyAtInstant && noVerifyAtFinishedBusy && noVerifyAtHighCostArrival && hasVerifyAtDelay50;
 
                             float foodA1Before = grazA.needs?.food?.CurLevel ?? 0f;
                             float foodB1Before = grazB.needs?.food?.CurLevel ?? 0f;
@@ -13002,8 +13060,9 @@ public static class BenchmarkRunner
                             diagA57 = $"g1D={grass1.Destroyed},fA={foodA1Before:F3}->{foodA1After:F3},fB={foodB1Before:F3}->{foodB1After:F3},aEnd={a1Ended},bEnd={b1Ended}(def={grazB.CurJob?.def?.defName})";
                         }
 
-                        // Subtest B: Mid-chew ticksLeftThisToil = 50 on BOTH PreTickActionsLightCommit (grazB) AND VerifyAndWarmOnly (grazC)
+                        // Subtest B: Mid-chew ticksLeftThisToil = 50 on BOTH verified PreTickActionsLightCommit (grazB) AND VerifyAndWarmOnly (grazC)
                         // while grazA (ticksLeftThisToil = 1) destroys grass2 earlier in the exact same tick!
+                        if (grazB.IsHashIntervalTick(250)) Find.TickManager.DoSingleTick();
                         grass2 = (Plant)ThingMaker.MakeThing(grassDef);
                         grass2.Growth = Math.Max(grassDef.plant.harvestMinGrowth + 0.15f, 0.85f);
                         GenSpawn.Spawn(grass2, spot57, map, WipeMode.Vanish);
@@ -13015,30 +13074,34 @@ public static class BenchmarkRunner
                         bool startedB2 = StartChewingOn(grazB, cellB57, grass2, out Job jobB2);
                         bool startedC2 = StartChewingOn(grazC, cellC57, grass2, out Job jobC2);
                         bool cHadVerifyFlag = false;
+                        byte bKind2 = 0;
                         if (startedA2 && startedB2 && startedC2)
                         {
                             int jobB2Id = jobB2.loadID;
                             int jobC2Id = jobC2.loadID;
                             grazC.pather.debugDisabled = true; // VerifyAndWarmOnly + WarmFlags.VerifyEndOrFail path
                             grazA.jobs.curDriver.ticksLeftThisToil = 1;
-                            grazB.jobs.curDriver.ticksLeftThisToil = 50; // PreTickActionsLightCommit path
+                            grazB.jobs.curDriver.ticksLeftThisToil = 50; // PreTickActionsLightCommit (4) path
                             grazC.jobs.curDriver.ticksLeftThisToil = 50;
-                            cHadVerifyFlag = ParallelPreTickEngine.DiagHasVerifyEndOrFailFlag(grazC, Find.TickManager.TicksGame);
+                            int t2 = Find.TickManager.TicksGame;
+                            bKind2 = ParallelPreTickEngine.DiagClassifyParallelOpKind(grazB, t2);
+                            cHadVerifyFlag = ParallelPreTickEngine.DiagHasVerifyEndOrFailFlag(grazC, t2);
                             float foodA2Before = grazA.needs?.food?.CurLevel ?? 0f;
                             Find.TickManager.DoSingleTick();
                             float foodA2After = grazA.needs?.food?.CurLevel ?? 0f;
                             bool b2Ended = JobEnded(grazB, jobB2, jobB2Id);
                             bool c2Ended = JobEnded(grazC, jobC2, jobC2Id);
-                            subB57 = cHadVerifyFlag &&
+                            subB57 = bKind2 == 4 &&
+                                     cHadVerifyFlag &&
                                      grass2.Destroyed &&
                                      foodA2After > foodA2Before &&
                                      b2Ended &&
                                      c2Ended &&
                                      _errorCount == errBefore57;
-                            diagB57 = $"g2D={grass2.Destroyed},fA={foodA2Before:F3}->{foodA2After:F3},bEnd={b2Ended}(def={grazB.CurJob?.def?.defName}),cEnd={c2Ended}(def={grazC.CurJob?.def?.defName})";
+                            diagB57 = $"bKind={bKind2},cFlag={cHadVerifyFlag},g2D={grass2.Destroyed},bEnd={b2Ended},cEnd={c2Ended}";
                         }
 
-                        // Subtest C: FullPawnStepDelay path (no preTickActions, ticksLeftThisToil = 50 on grazB)
+                        // Subtest C: Verified FullPawnStepDelay (1) path (no preTickActions, ticksLeftThisToil = 50 on grazB)
                         // while grazA destroys grass3 earlier in the exact same tick!
                         if (grazB.IsHashIntervalTick(250)) Find.TickManager.DoSingleTick();
                         grass3 = (Plant)ThingMaker.MakeThing(grassDef);
@@ -13049,27 +13112,289 @@ public static class BenchmarkRunner
                         grazB.pather.debugDisabled = false;
                         bool startedA3 = StartChewingOn(grazA, cellA57, grass3, out Job jobA3);
                         bool startedB3 = StartChewingOn(grazB, cellB57, grass3, out Job jobB3);
+                        byte bKind3 = 0;
                         if (startedA3 && startedB3)
                         {
                             int jobB3Id = jobB3.loadID;
                             JobDriver drvB3 = grazB.jobs.curDriver;
                             List<Toil> toilsB3 = FieldAccess.DriverToils(drvB3);
                             Toil chewToilB3 = toilsB3[FieldAccess.DriverCurToilIndex(drvB3)];
-                            chewToilB3.preTickActions?.Clear(); // Allows FullPawnStepDelay worker execution
+                            chewToilB3.preTickActions?.Clear(); // Allows FullPawnStepDelay (1) worker execution
                             grazA.jobs.curDriver.ticksLeftThisToil = 1;
                             drvB3.ticksLeftThisToil = 50;
+                            bKind3 = ParallelPreTickEngine.DiagClassifyParallelOpKind(grazB, Find.TickManager.TicksGame);
                             float foodA3Before = grazA.needs?.food?.CurLevel ?? 0f;
                             Find.TickManager.DoSingleTick();
                             float foodA3After = grazA.needs?.food?.CurLevel ?? 0f;
                             bool b3Ended = JobEnded(grazB, jobB3, jobB3Id);
-                            subC57 = grass3.Destroyed &&
+                            subC57 = bKind3 == 1 &&
+                                     grass3.Destroyed &&
                                      foodA3After > foodA3Before &&
                                      b3Ended &&
                                      _errorCount == errBefore57;
-                            diagC57 = $"g3D={grass3.Destroyed},fA={foodA3Before:F3}->{foodA3After:F3},bEnd={b3Ended}(def={grazB.CurJob?.def?.defName})";
+                            diagC57 = $"bKind={bKind3},g3D={grass3.Destroyed},bEnd={b3Ended}";
                         }
 
-                        details57 = $"Ingestible={grass1Ingestible}, ModeExcl={modeExclusion57}, SubA={subA57}[{diagA57}], SubB={subB57}(cFlag={cHadVerifyFlag})[{diagB57}], SubC={subC57}[{diagC57}]";
+                        // Subtest D: Partial Grazing — grazA nibbles grass4 so Destroyed==false AND IngestibleNow flips false!
+                        if (grazB.IsHashIntervalTick(250)) Find.TickManager.DoSingleTick();
+                        grass4 = (Plant)ThingMaker.MakeThing(grassDef);
+                        float minIngestGrowth = Math.Max(grassDef.plant.harvestMinGrowth, 0.1f);
+                        grass4.Growth = minIngestGrowth + 0.04f;
+                        GenSpawn.Spawn(grass4, spot57, map, WipeMode.Vanish);
+                        float grass4Nutr = grass4.GetStatValue(StatDefOf.Nutrition);
+
+                        grazA.pather.debugDisabled = false;
+                        grazB.pather.debugDisabled = false;
+                        grazC.pather.debugDisabled = false;
+                        bool startedA4 = StartChewingOn(grazA, cellA57, grass4, out Job jobA4);
+                        bool startedB4 = StartChewingOn(grazB, cellB57, grass4, out Job jobB4);
+                        bool startedC4 = StartChewingOn(grazC, cellC57, grass4, out Job jobC4);
+                        if (startedA4 && startedB4 && startedC4 && grass4.IngestibleNow && grazA.needs?.food != null)
+                        {
+                            int jobB4Id = jobB4.loadID;
+                            int jobC4Id = jobC4.loadID;
+                            // Set grazA nutrition wanted to 0.06 * grass4Nutr so growth drops by 0.06 (below minIngestGrowth) without destroying grass4!
+                            float wanted4 = 0.06f * grass4Nutr;
+                            grazA.needs.food.CurLevel = Math.Max(0.01f, grazA.needs.food.MaxLevel - wanted4);
+                            grazC.pather.debugDisabled = true;
+                            grazA.jobs.curDriver.ticksLeftThisToil = 1;
+                            grazB.jobs.curDriver.ticksLeftThisToil = 50;
+                            grazC.jobs.curDriver.ticksLeftThisToil = 50;
+                            int t4 = Find.TickManager.TicksGame;
+                            byte bKind4 = ParallelPreTickEngine.DiagClassifyParallelOpKind(grazB, t4);
+                            bool cFlag4 = ParallelPreTickEngine.DiagHasVerifyEndOrFailFlag(grazC, t4);
+                            Find.TickManager.DoSingleTick();
+                            bool b4Ended = JobEnded(grazB, jobB4, jobB4Id);
+                            bool c4Ended = JobEnded(grazC, jobC4, jobC4Id);
+                            subD57 = bKind4 == 4 &&
+                                     cFlag4 &&
+                                     !grass4.Destroyed &&
+                                     !grass4.IngestibleNow &&
+                                     b4Ended &&
+                                     c4Ended &&
+                                     _errorCount == errBefore57;
+                            diagD57 = $"bKind={bKind4},cFlag={cFlag4},g4D={grass4.Destroyed},ingNow={grass4.IngestibleNow},gr={grass4.Growth:F3},bEnd={b4Ended},cEnd={c4Ended}";
+                        }
+
+                        // Subtest E: Non-Thing mid-tick mutations — MakeDowned, CompForbiddable.Forbidden, DesignationManager.RemoveDesignation
+                        bool eDownOk = false, eForbidOk = false, eDesOk = false;
+                        {
+                            // E1: MakeDowned mid-tick (grazA adds Anesthetic to targetPawn57; grazB=FullPawnStepDelay, grazC=VerifyAndWarmOnly both FailOnDowned)
+                            if (grazB.IsHashIntervalTick(250)) Find.TickManager.DoSingleTick();
+                            grazA.pather.debugDisabled = true;
+                            grazB.pather.debugDisabled = false;
+                            grazC.pather.debugDisabled = true;
+                            targetPawn57.jobs?.StopAll(ifLayingKeepLaying: false);
+                            bool sAe1 = StartWaitWithCustomToil(grazA, cellA57, targetPawn57, (_, t) =>
+                            {
+                                t.tickAction = () => targetPawn57.health?.AddHediff(HediffDefOf.Anesthetic);
+                            }, out _);
+                            bool sBe1 = StartWaitWithCustomToil(grazB, cellB57, targetPawn57, (_, t) =>
+                            {
+                                t.FailOnDowned(TargetIndex.A);
+                            }, out Job jobBe1);
+                            bool sCe1 = StartWaitWithCustomToil(grazC, cellC57, targetPawn57, (_, t) =>
+                            {
+                                t.FailOnDowned(TargetIndex.A);
+                            }, out Job jobCe1);
+                            byte bKindE1 = 0;
+                            bool cFlagE1 = false;
+                            if (sAe1 && sBe1 && sCe1)
+                            {
+                                int te1 = Find.TickManager.TicksGame;
+                                bKindE1 = ParallelPreTickEngine.DiagClassifyParallelOpKind(grazB, te1);
+                                cFlagE1 = ParallelPreTickEngine.DiagHasVerifyEndOrFailFlag(grazC, te1);
+                                int jbId = jobBe1.loadID, jcId = jobCe1.loadID;
+                                Find.TickManager.DoSingleTick();
+                                eDownOk = bKindE1 == 1 && cFlagE1 && targetPawn57.Downed && !targetPawn57.Destroyed && targetPawn57.Spawned &&
+                                          JobEnded(grazB, jobBe1, jbId) && JobEnded(grazC, jobCe1, jcId);
+                            }
+
+                            // E2: CompForbiddable.Forbidden = true mid-tick (colB57=VerifyAndWarmOnly with FailOnForbidden)
+                            steel57 = ThingMaker.MakeThing(ThingDefOf.Steel);
+                            steel57.stackCount = 10;
+                            GenSpawn.Spawn(steel57, spot57, map, WipeMode.Vanish);
+                            steel57.SetForbidden(false, warnOnFail: false);
+                            grazA.pather.debugDisabled = true;
+                            colB57.pather.debugDisabled = true;
+                            bool sAe2 = StartWaitWithCustomToil(grazA, cellA57, steel57, (_, t) =>
+                            {
+                                t.tickAction = () => steel57.SetForbidden(true, warnOnFail: false);
+                            }, out _);
+                            bool sColE2 = StartWaitWithCustomToil(colB57, cellD57, steel57, (_, t) =>
+                            {
+                                colB57.CurJob.ignoreForbidden = false;
+                                t.FailOnForbidden(TargetIndex.A);
+                            }, out Job jobColE2);
+                            bool colFlagE2 = false;
+                            if (sAe2 && sColE2)
+                            {
+                                colFlagE2 = ParallelPreTickEngine.DiagHasVerifyEndOrFailFlag(colB57, Find.TickManager.TicksGame);
+                                int jColId = jobColE2.loadID;
+                                Find.TickManager.DoSingleTick();
+                                eForbidOk = colFlagE2 && steel57.IsForbidden(colB57) && JobEnded(colB57, jobColE2, jColId);
+                            }
+
+                            // E3: DesignationManager.RemoveDesignation mid-tick (grazB=FullPawnStepDelay with FailOnThingMissingDesignation)
+                            if (grazB.IsHashIntervalTick(250)) Find.TickManager.DoSingleTick();
+                            desGrass57 = (Plant)ThingMaker.MakeThing(grassDef);
+                            desGrass57.Growth = 0.85f;
+                            GenSpawn.Spawn(desGrass57, spot57, map, WipeMode.Vanish);
+                            map.designationManager.AddDesignation(new Designation(desGrass57, DesignationDefOf.CutPlant));
+                            grazA.pather.debugDisabled = true;
+                            grazB.pather.debugDisabled = false;
+                            bool sAe3 = StartWaitWithCustomToil(grazA, cellA57, desGrass57, (_, t) =>
+                            {
+                                t.tickAction = () =>
+                                {
+                                    Designation d = map.designationManager.DesignationOn(desGrass57, DesignationDefOf.CutPlant);
+                                    if (d != null) map.designationManager.RemoveDesignation(d);
+                                };
+                            }, out _);
+                            bool sBe3 = StartWaitWithCustomToil(grazB, cellB57, desGrass57, (_, t) =>
+                            {
+                                grazB.CurJob.ignoreDesignations = false;
+                                t.FailOnThingMissingDesignation(TargetIndex.A, DesignationDefOf.CutPlant);
+                            }, out Job jobBe3);
+                            byte bKindE3 = 0;
+                            if (sAe3 && sBe3)
+                            {
+                                bKindE3 = ParallelPreTickEngine.DiagClassifyParallelOpKind(grazB, Find.TickManager.TicksGame);
+                                int jb3Id = jobBe3.loadID;
+                                Find.TickManager.DoSingleTick();
+                                eDesOk = bKindE3 == 1 && map.designationManager.DesignationOn(desGrass57, DesignationDefOf.CutPlant) == null &&
+                                         JobEnded(grazB, jobBe3, jb3Id);
+                            }
+
+                            subE57 = eDownOk && eForbidOk && eDesOk && _errorCount == errBefore57;
+                            diagE57 = $"down={eDownOk}(k={bKindE1},f={cFlagE1}),forbid={eForbidOk}(f={colFlagE2}),des={eDesOk}(k={bKindE3})";
+                        }
+
+                        // Subtest F: ToilJumpConditions.JumpIfDespawnedOrNull on verified FullPawnStepDelay (ZERO endConditions!)
+                        {
+                            if (grazB.IsHashIntervalTick(250)) Find.TickManager.DoSingleTick();
+                            jumpGrass57 = (Plant)ThingMaker.MakeThing(grassDef);
+                            jumpGrass57.Growth = 0.85f;
+                            GenSpawn.Spawn(jumpGrass57, spot57, map, WipeMode.Vanish);
+                            grazA.pather.debugDisabled = true;
+                            grazB.pather.debugDisabled = false;
+                            bool sAf = StartWaitWithCustomToil(grazA, cellA57, jumpGrass57, (_, t) =>
+                            {
+                                t.tickAction = () => { if (!jumpGrass57.Destroyed) jumpGrass57.Destroy(); };
+                            }, out _);
+                            Toil jumpTargetToilF = null;
+                            bool sBf = StartWaitWithCustomToil(grazB, cellB57, jumpGrass57, (drv, t0) =>
+                            {
+                                drv.globalFailConditions.Clear();
+                                t0.endConditions.Clear();
+                                jumpTargetToilF = ToilMaker.MakeToil("Test57JumpTarget");
+                                jumpTargetToilF.actor = grazB;
+                                jumpTargetToilF.defaultCompleteMode = ToilCompleteMode.Delay;
+                                jumpTargetToilF.defaultDuration = 50;
+                                FieldAccess.DriverToils(drv).Add(jumpTargetToilF);
+                                t0.JumpIfDespawnedOrNull(TargetIndex.A, jumpTargetToilF);
+                            }, out Job jobBf);
+                            byte bKindF = 0;
+                            int curIdxAfterF = -1;
+                            if (sAf && sBf)
+                            {
+                                bKindF = ParallelPreTickEngine.DiagClassifyParallelOpKind(grazB, Find.TickManager.TicksGame);
+                                Find.TickManager.DoSingleTick();
+                                curIdxAfterF = grazB.CurJob == jobBf && grazB.jobs.curDriver != null
+                                    ? FieldAccess.DriverCurToilIndex(grazB.jobs.curDriver)
+                                    : -1;
+                                subF57 = bKindF == 1 && jumpGrass57.Destroyed && curIdxAfterF == 1 && _errorCount == errBefore57;
+                            }
+                            diagF57 = $"bKind={bKindF},gD={jumpGrass57?.Destroyed},idx={curIdxAfterF}";
+                        }
+
+                        // Subtest G: Stance_Warmup target downed mid-tick on verified FullPawnStepWarmup (with FinishedBusy toil!)
+                        {
+                            // Clear Anesthetic on targetPawn57 so it stands back up cleanly, and clear Test 10's residual smoke so CanHitTargetCache activates
+                            Hediff anes = targetPawn57.health?.hediffSet?.GetFirstHediffOfDef(HediffDefOf.Anesthetic);
+                            if (anes != null) targetPawn57.health.RemoveHediff(anes);
+                            map.gasGrid?.Debug_ClearAll();
+                            Find.TickManager.DoSingleTick(); // Refresh MapSpatialCache.HasActiveGas = false naturally
+                            if ((Find.TickManager.TicksGame + 1 + colB57.thingIDNumber.HashOffset()) % 250 == 0) Find.TickManager.DoSingleTick();
+
+                            ThingDef rifleDef = DefDatabase<ThingDef>.GetNamedSilentFail("Gun_BoltActionRifle");
+                            ThingWithComps rifle = rifleDef != null ? (ThingWithComps)ThingMaker.MakeThing(rifleDef) : null;
+                            if (rifle != null)
+                            {
+                                colB57.apparel?.DestroyAll();
+                                colB57.equipment?.DestroyAllEquipment();
+                                colB57.equipment?.AddEquipment(rifle);
+                            }
+                            if (colB57.drafter != null) colB57.drafter.Drafted = true;
+                            FieldAccess.ThingTickDelta(colB57) = 0;
+                            Verb rifleVerb = colB57.equipment?.PrimaryEq?.PrimaryVerb;
+                            grazA.pather.debugDisabled = true;
+                            colB57.pather.debugDisabled = false;
+                            colB57.Position = cellD57;
+                            targetPawn57.Position = cellE57;
+                            bool canHitG = rifleVerb != null && rifleVerb.CanHitTargetFrom(colB57.Position, targetPawn57);
+                            bool cachedCanHitG = canHitG && FastWorkAndSearchPatches.TryReadCachedCanHitThreadSafe(rifleVerb, colB57.Position, targetPawn57, Find.TickManager.TicksGame + 1, out bool cachedResG) && cachedResG;
+                            bool sAg = StartWaitWithCustomToil(grazA, cellA57, targetPawn57, (_, t) =>
+                            {
+                                t.tickAction = () => targetPawn57.health?.AddHediff(HediffDefOf.Anesthetic);
+                            }, out _);
+                            Job jobColG = null;
+                            Stance_Warmup swG = null;
+                            bool sColG = cachedCanHitG && StartWaitWithCustomToil(colB57, cellD57, targetPawn57, (drv, t) =>
+                            {
+                                drv.globalFailConditions.Clear();
+                                t.endConditions.Clear();
+                                t.defaultCompleteMode = ToilCompleteMode.FinishedBusy;
+                                swG = new Stance_Warmup(20, targetPawn57, rifleVerb);
+                                colB57.stances.SetStance(swG);
+                            }, out jobColG);
+                            byte colKindG = 0;
+                            bool stanceMobileG = false;
+                            bool finishedBusyG = false;
+                            int swTicksAfterG = -1;
+                            if (sAg && sColG && !targetPawn57.Downed)
+                            {
+                                int jColGId = jobColG.loadID;
+                                colKindG = ParallelPreTickEngine.DiagClassifyParallelOpKind(colB57, Find.TickManager.TicksGame + 1);
+                                Find.TickManager.DoSingleTick();
+                                swTicksAfterG = swG?.ticksLeft ?? -1;
+                                stanceMobileG = colB57.stances?.curStance is Stance_Mobile;
+                                finishedBusyG = JobEnded(colB57, jobColG, jColGId);
+                                subG57 = colKindG == 9 && swTicksAfterG == 19 && targetPawn57.Downed && stanceMobileG && finishedBusyG && _errorCount == errBefore57;
+                            }
+                            if (colB57.drafter != null) colB57.drafter.Drafted = false;
+                            diagG57 = $"k={colKindG},ch={cachedCanHitG},swT={swTicksAfterG},down={targetPawn57.Downed},mob={stanceMobileG},finBusy={finishedBusyG}";
+                        }
+
+                        // Subtest H: External Harmony patch on JobDriver.CheckCurrentToilEndOrFail MUST NOT be bypassed by FullPawnStep/VerifyEndOrFail!
+                        {
+                            if ((Find.TickManager.TicksGame + 1 + grazB.thingIDNumber.HashOffset()) % 250 == 0) Find.TickManager.DoSingleTick();
+                            MethodInfo miEndOrFail = AccessTools.Method(typeof(JobDriver), "CheckCurrentToilEndOrFail");
+                            _extEndOrFailTarget57 = grazB;
+                            extHarm57 = new Harmony("rimturbo.test57.ext.endfail");
+                            extHarm57.Patch(miEndOrFail, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtEndOrFailPostfix57)));
+                            ModCompatibility.RefreshAllExternalPatchFlags();
+
+                            grazB.pather.debugDisabled = false;
+                            bool sBh = StartWaitWithCustomToil(grazB, cellB57, targetPawn57, (_, t) =>
+                            {
+                                t.FailOnDestroyedOrNull(TargetIndex.A);
+                            }, out _);
+                            byte bKindH = 99;
+                            bool bVerifyFlagH = true;
+                            if (sBh)
+                            {
+                                int th = Find.TickManager.TicksGame + 1;
+                                bKindH = ParallelPreTickEngine.DiagClassifyParallelOpKind(grazB, th);
+                                bVerifyFlagH = ParallelPreTickEngine.DiagHasVerifyEndOrFailFlag(grazB, th);
+                                _extEndOrFailHits57 = 0; // Count ONLY hits during the actual tick (not StartJob!)
+                                Find.TickManager.DoSingleTick();
+                                subH57 = bKindH != 1 && !bVerifyFlagH && _extEndOrFailHits57 >= 1 && _errorCount == errBefore57;
+                            }
+                            diagH57 = $"k={bKindH},vFlag={bVerifyFlagH},hits={_extEndOrFailHits57}";
+                        }
+
+                        details57 = $"Ing={grass1Ingestible}, ModeExcl={modeExclusion57}(hiArr={noVerifyAtHighCostArrival}), SubA={subA57}[{diagA57}], SubB={subB57}[{diagB57}], SubC={subC57}[{diagC57}], SubD={subD57}[{diagD57}], SubE={subE57}[{diagE57}], SubF={subF57}[{diagF57}], SubG={subG57}[{diagG57}], SubH={subH57}[{diagH57}]";
                     }
                     else
                     {
@@ -13078,21 +13403,34 @@ public static class BenchmarkRunner
                 }
                 finally
                 {
+                    if (extHarm57 != null)
+                    {
+                        extHarm57.UnpatchAll("rimturbo.test57.ext.endfail");
+                        _extEndOrFailTarget57 = null;
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
                     if (grazA != null && grazA.pather != null) grazA.pather.debugDisabled = false;
                     if (grazB != null && grazB.pather != null) grazB.pather.debugDisabled = false;
                     if (grazC != null && grazC.pather != null) grazC.pather.debugDisabled = false;
+                    if (colB57 != null && colB57.pather != null) colB57.pather.debugDisabled = false;
                     if (grazA != null && !grazA.Destroyed) grazA.Destroy();
                     if (grazB != null && !grazB.Destroyed) grazB.Destroy();
                     if (grazC != null && !grazC.Destroyed) grazC.Destroy();
+                    if (colB57 != null && !colB57.Destroyed) colB57.Destroy();
+                    if (targetPawn57 != null && !targetPawn57.Destroyed) targetPawn57.Destroy();
                     if (grass1 != null && !grass1.Destroyed) grass1.Destroy();
                     if (grass2 != null && !grass2.Destroyed) grass2.Destroy();
                     if (grass3 != null && !grass3.Destroyed) grass3.Destroy();
+                    if (grass4 != null && !grass4.Destroyed) grass4.Destroy();
+                    if (desGrass57 != null && !desGrass57.Destroyed) desGrass57.Destroy();
+                    if (jumpGrass57 != null && !jumpGrass57.Destroyed) jumpGrass57.Destroy();
+                    if (steel57 != null && !steel57.Destroyed) steel57.Destroy();
                     RimTurboMod.Settings.enableOptimizations = prevOpt57;
                     RimTurboMod.Settings.enableParallelTicking = prevPar57;
                 }
             }
             RecordTest("57_DualGrazingSameTickEndOrFailParity",
-                _errorCount == errBefore57 && modeExclusion57 && subA57 && subB57 && subC57,
+                _errorCount == errBefore57 && modeExclusion57 && subA57 && subB57 && subC57 && subD57 && subE57 && subF57 && subG57 && subH57,
                 $"{details57}, ErrorsDelta={_errorCount - errBefore57}");
 
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
@@ -14123,6 +14461,15 @@ public static class BenchmarkRunner
     private static void ExtInnerPreceptRitualTick42() => _extInnerPreceptRitualTickHits42++;
     private static void ExtInnerWorldPawnGCCrit42() => _extInnerWorldPawnGCCritHits42++;
     private static void ExtInnerWorldPathRecalc42() => _extInnerWorldPathRecalcHits42++;
+    private static Pawn _extEndOrFailTarget57;
+    private static int _extEndOrFailHits57;
+    private static void ExtEndOrFailPostfix57(JobDriver __instance)
+    {
+        if (__instance != null && ReferenceEquals(__instance.pawn, _extEndOrFailTarget57))
+        {
+            _extEndOrFailHits57++;
+        }
+    }
 
     private static void ReadLanguageDataElementNames(string path, HashSet<string> target)
     {
