@@ -66,6 +66,10 @@ public static class BenchmarkRunner
     private static int _fpsSettleRemaining;
     private static long _fpsLastFrameTimestamp;
     private static long _fpsZoomAllocStart;
+    private static int _fpsZoomTickStart;
+    private static int _fpsMeasuredTicks;
+    private static long _fpsZoomGen0Start, _fpsZoomGen1Start, _fpsZoomGen2Start;
+    private static long _fpsMeasuredGen0, _fpsMeasuredGen1, _fpsMeasuredGen2;
     private static readonly List<double> FpsAllFrameMs = new(2048);
     private static readonly List<double>[] FpsZoomFrameMs = { new(512), new(512), new(512) };
     private static readonly long[] FpsZoomAllocBytes = new long[3];
@@ -1092,6 +1096,10 @@ public static class BenchmarkRunner
         _fpsZoomTargetFrames = ComputeZoomFrameQuota(0);
         _fpsSettleRemaining = FpsSettleFrames;
         _fpsLastFrameTimestamp = 0L;
+        _fpsMeasuredTicks = 0;
+        _fpsMeasuredGen0 = 0L;
+        _fpsMeasuredGen1 = 0L;
+        _fpsMeasuredGen2 = 0L;
         ApplyFpsCameraZoom(0);
 
         _gen0Start = GC.CollectionCount(0);
@@ -1126,6 +1134,10 @@ public static class BenchmarkRunner
             {
                 _fpsLastFrameTimestamp = now;
                 _fpsZoomAllocStart = GC.GetTotalAllocatedBytes(precise: false);
+                _fpsZoomTickStart = Find.TickManager?.TicksGame ?? 0;
+                _fpsZoomGen0Start = GC.CollectionCount(0);
+                _fpsZoomGen1Start = GC.CollectionCount(1);
+                _fpsZoomGen2Start = GC.CollectionCount(2);
                 if (RimTurboMod.ProfileActive)
                 {
                     DeepTickProfiler.SetRecordingPaused(false);
@@ -1146,6 +1158,10 @@ public static class BenchmarkRunner
         if (_fpsZoomMeasuredFrames >= _fpsZoomTargetFrames)
         {
             FpsZoomAllocBytes[_fpsZoomIndex] = Math.Max(0L, GC.GetTotalAllocatedBytes(precise: false) - _fpsZoomAllocStart);
+            _fpsMeasuredTicks += Math.Max(0, (Find.TickManager?.TicksGame ?? _fpsZoomTickStart) - _fpsZoomTickStart);
+            _fpsMeasuredGen0 += Math.Max(0L, GC.CollectionCount(0) - _fpsZoomGen0Start);
+            _fpsMeasuredGen1 += Math.Max(0L, GC.CollectionCount(1) - _fpsZoomGen1Start);
+            _fpsMeasuredGen2 += Math.Max(0L, GC.CollectionCount(2) - _fpsZoomGen2Start);
             _fpsZoomIndex++;
             if (_fpsZoomIndex >= FpsZoomNames.Length)
             {
@@ -1199,7 +1215,6 @@ public static class BenchmarkRunner
 
     private static void FinishFpsMeasurementAndShutdown()
     {
-        long endTimestamp = _measureEndTimestamp != 0L ? _measureEndTimestamp : Stopwatch.GetTimestamp();
         if (RimTurboMod.ProfileActive)
         {
             DeepTickProfiler.EndRecording();
@@ -1208,13 +1223,13 @@ public static class BenchmarkRunner
         _ultraSpeedBoostField?.SetValue(null, false);
 
         int measuredFrames = FpsAllFrameMs.Count;
-        int measuredTicks = Math.Max(0, Find.TickManager.TicksGame - _measureStartTick);
-        double wallSeconds = (endTimestamp - _measureStartTimestamp) / (double)Stopwatch.Frequency;
+        int measuredTicks = _fpsMeasuredTicks;
         double measuredFrameSumMs = FpsAllFrameMs.Sum();
+        double wallSeconds = measuredFrameSumMs / 1000.0;
 
-        long gen0 = GC.CollectionCount(0) - _gen0Start;
-        long gen1 = GC.CollectionCount(1) - _gen1Start;
-        long gen2 = GC.CollectionCount(2) - _gen2Start;
+        long gen0 = _fpsMeasuredGen0;
+        long gen1 = _fpsMeasuredGen1;
+        long gen2 = _fpsMeasuredGen2;
         long totalZoomAllocBytes = FpsZoomAllocBytes[0] + FpsZoomAllocBytes[1] + FpsZoomAllocBytes[2];
         double allocKbPerFrame = (totalZoomAllocBytes / 1024.0) / Math.Max(1, measuredFrames);
 
