@@ -3266,7 +3266,7 @@ public static class FastPawnTickPatches
     {
         if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extCheckCurrentToilEndOrFail || __instance == null) return true;
         Pawn pawn = __instance.pawn;
-        if (pawn != null && ParallelPreTickEngine.WasEndCheckPassedThisTick(pawn))
+        if (pawn != null && ParallelPreTickEngine.WasEndCheckPassedThisTick(pawn, __instance))
         {
             __result = false;
             return false;

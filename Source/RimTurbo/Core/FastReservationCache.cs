@@ -183,9 +183,13 @@ public static class FastReservationCache
 
     public static void OnResAddedPostfix(ReservationManager __instance, bool __result)
     {
-        if (__result && __instance != null && ResTable.TryGetValue(__instance, out ResIndex idx))
+        if (__result)
         {
-            idx.Dirty = true;
+            ParallelPreTickEngine.NotifySameTickWorldMutation();
+            if (__instance != null && ResTable.TryGetValue(__instance, out ResIndex idx))
+            {
+                idx.Dirty = true;
+            }
         }
     }
 
@@ -193,6 +197,7 @@ public static class FastReservationCache
     {
         if (__instance != null && GetResList(__instance).Count != __state)
         {
+            ParallelPreTickEngine.NotifySameTickWorldMutation();
             FastWorkAndSearchPatches.BumpWorkEpoch();
             if (ResTable.TryGetValue(__instance, out ResIndex idx))
             {
@@ -212,6 +217,7 @@ public static class FastReservationCache
 
     public static void OnPhysAddedPostfix(PhysicalInteractionReservationManager __instance)
     {
+        ParallelPreTickEngine.NotifySameTickWorldMutation();
         if (__instance != null && PhysTable.TryGetValue(__instance, out ResIndex idx))
         {
             idx.Dirty = true;
@@ -222,6 +228,7 @@ public static class FastReservationCache
     {
         if (__instance != null && GetPhysList(__instance).Count != __state)
         {
+            ParallelPreTickEngine.NotifySameTickWorldMutation();
             FastWorkAndSearchPatches.BumpWorkEpoch();
             if (PhysTable.TryGetValue(__instance, out ResIndex idx))
             {

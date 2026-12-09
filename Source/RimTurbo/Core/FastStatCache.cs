@@ -1138,7 +1138,14 @@ public static class FastStatCache
 
     public static void OnThingOwnerItemChanged(ThingOwner __instance, Thing item)
     {
-        if (item != null) BumpThingVersion(item);
+        if (item != null)
+        {
+            if (item is not Mote && item is not Projectile)
+            {
+                ParallelPreTickEngine.NotifySameTickWorldMutation();
+            }
+            BumpThingVersion(item);
+        }
         if (__instance != null)
         {
             IThingHolder owner = __instance.Owner;
@@ -1152,6 +1159,7 @@ public static class FastStatCache
 
     public static void OnThingSplitOff(Thing __instance, Thing __result)
     {
+        ParallelPreTickEngine.NotifySameTickWorldMutation();
         if (__instance != null)
         {
             BumpThingVersion(__instance);
@@ -1296,7 +1304,9 @@ public static class FastStatCache
 
     public static void OnPlainThingDeSpawn(Thing __instance)
     {
-        if (__instance == null || __instance is ThingWithComps || __instance is Mote || __instance is Filth || __instance is Projectile) return;
+        if (__instance == null || __instance is Mote || __instance is Projectile) return;
+        ParallelPreTickEngine.NotifySameTickWorldMutation();
+        if (__instance is ThingWithComps || __instance is Filth) return;
         InvalidateThingAndContentsRecursive(__instance, dirtySituationalThoughts: false);
     }
 
