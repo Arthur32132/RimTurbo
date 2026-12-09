@@ -168,27 +168,39 @@ if ($BarGroup) {
 
 $timeoutMs = if ($DurationSeconds -gt 0) { [int]([math]::Ceiling($DurationSeconds + 180) * 1000) } else { 120000 }
 $timeoutSec = [int]($timeoutMs / 1000)
+$jsonFile = "$outBase.json"
+Remove-Item -Path $jsonFile -Force -ErrorAction SilentlyContinue
+
 Write-Host "Launching RimWorld 1.7 [$Mode | $Save | $renderTag]..."
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-$proc = Start-Process -FilePath $exePath -ArgumentList ($argList -join " ") -WorkingDirectory $rimworldRoot -PassThru
-try { $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
-if (-not $proc.WaitForExit($timeoutMs)) {
-    Write-Warning "RimWorld process $($proc.Id) exceeded ${timeoutSec}s timeout; terminating and retrying once..."
-    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
-    $sw.Restart()
+$timedOutFinal = $false
+try {
     $proc = Start-Process -FilePath $exePath -ArgumentList ($argList -join " ") -WorkingDirectory $rimworldRoot -PassThru
     try { $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
-    $proc.WaitForExit($timeoutMs) | Out-Null
+    if (-not $proc.WaitForExit($timeoutMs)) {
+        Write-Warning "RimWorld process $($proc.Id) exceeded ${timeoutSec}s timeout; terminating and retrying once..."
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+        $sw.Restart()
+        $proc = Start-Process -FilePath $exePath -ArgumentList ($argList -join " ") -WorkingDirectory $rimworldRoot -PassThru
+        try { $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
+        if (-not $proc.WaitForExit($timeoutMs)) {
+            Write-Warning "RimWorld retry process $($proc.Id) exceeded ${timeoutSec}s timeout; terminating..."
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            $timedOutFinal = $true
+        }
+    }
 }
-$sw.Stop()
-if ($createdHarmonyJunction -and (Test-Path $tempHarmonyJunction)) {
-    cmd /c rmdir "$tempHarmonyJunction" | Out-Null
+finally {
+    $sw.Stop()
+    if ($createdHarmonyJunction -and (Test-Path $tempHarmonyJunction)) {
+        cmd /c rmdir "$tempHarmonyJunction" | Out-Null
+    }
 }
 Start-Sleep -Milliseconds 1200
-Write-Host "RimWorld exited with code $($proc.ExitCode) in $([math]::Round($sw.Elapsed.TotalSeconds, 1))s."
+$exitCodeStr = if ($timedOutFinal) { "TIMEOUT" } else { "$($proc.ExitCode)" }
+Write-Host "RimWorld exited with code $exitCodeStr in $([math]::Round($sw.Elapsed.TotalSeconds, 1))s."
 
-$jsonFile = "$outBase.json"
 if (Test-Path $jsonFile) {
     Get-Content $jsonFile
 }

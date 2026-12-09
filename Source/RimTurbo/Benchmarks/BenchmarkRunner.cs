@@ -57,10 +57,19 @@ public static class BenchmarkRunner
     private static long _durationTargetStopwatchTicks;
     private static bool IsDurationMode => _durationSeconds > 0.0;
     private static Vector3 _labCameraCenter;
+    private static bool _warmupCompletePendingStart;
+    private static bool _allowInternalPause;
     private static int _forcedUnpauseCount;
     private static int _autoClosedPauseDialogs;
+    private static int _autoDismissedAutoLetters;
     private static int _blockedSlowdownSignals;
+    private static int _tickListStartCapacity;
     private static float _measuredTickRateMultiplier;
+    private static readonly FieldInfo _fiDialogGiveNameCurName = AccessTools.Field(typeof(Dialog_GiveName), "curName");
+    private static readonly FieldInfo _fiDialogGiveNameUseSecond = AccessTools.Field(typeof(Dialog_GiveName), "useSecondName");
+    private static readonly FieldInfo _fiDialogGiveNameCurSecondName = AccessTools.Field(typeof(Dialog_GiveName), "curSecondName");
+    private static readonly MethodInfo _miDialogGiveNameNamed = AccessTools.Method(typeof(Dialog_GiveName), "Named", new[] { typeof(string) });
+    private static readonly MethodInfo _miDialogGiveNameNamedSecond = AccessTools.Method(typeof(Dialog_GiveName), "NamedSecond", new[] { typeof(string) });
     private static bool _isFpsMode;
     private static int _targetMeasureFrames = 1200;
     private static int _fpsWarmupFrames = 60;
@@ -401,6 +410,12 @@ public static class BenchmarkRunner
             prefix: _isFpsMode ? new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnRootPlayUpdatePrefix)) { priority = Priority.First } : null,
             postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnRootPlayUpdate)));
 
+        if (!_isFpsMode && !IsGeneratorOrEdgeCaseMode())
+        {
+            harmony.Patch(AccessTools.Method(typeof(Game), nameof(Game.UpdatePlay)),
+                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnGameUpdatePlayPrefix)) { priority = Priority.First });
+        }
+
         if (_mode == "edgecases")
         {
             Type dispatchType = AccessTools.TypeByName("RimWorldWaylith.Imgui.ImguiDispatch");
@@ -420,21 +435,41 @@ public static class BenchmarkRunner
 
         if (IsDurationMode)
         {
-            MethodInfo sigNorm = AccessTools.Method(typeof(TimeSlower), nameof(TimeSlower.SignalForceNormalSpeed));
-            if (sigNorm != null)
-            {
-                harmony.Patch(sigNorm, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnBlockForceNormalSpeedPrefix)) { priority = Priority.First });
-            }
-            MethodInfo sigShort = AccessTools.Method(typeof(TimeSlower), nameof(TimeSlower.SignalForceNormalSpeedShort));
-            if (sigShort != null)
-            {
-                harmony.Patch(sigShort, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnBlockForceNormalSpeedPrefix)) { priority = Priority.First });
-            }
-            MethodInfo autosaveTick = AccessTools.Method(typeof(Autosaver), nameof(Autosaver.AutosaverTick));
-            if (autosaveTick != null)
-            {
-                harmony.Patch(autosaveTick, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnBlockAutosaverTickPrefix)) { priority = Priority.First });
-            }
+            InstallDurationAntiPausePatches(harmony);
+        }
+    }
+
+    private static void InstallDurationAntiPausePatches(Harmony harmony)
+    {
+        MethodInfo sigNorm = AccessTools.Method(typeof(TimeSlower), nameof(TimeSlower.SignalForceNormalSpeed));
+        if (sigNorm != null)
+        {
+            harmony.Patch(sigNorm, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnBlockForceNormalSpeedPrefix)) { priority = Priority.First });
+        }
+        MethodInfo sigShort = AccessTools.Method(typeof(TimeSlower), nameof(TimeSlower.SignalForceNormalSpeedShort));
+        if (sigShort != null)
+        {
+            harmony.Patch(sigShort, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnBlockForceNormalSpeedPrefix)) { priority = Priority.First });
+        }
+        MethodInfo autosaveTick = AccessTools.Method(typeof(Autosaver), nameof(Autosaver.AutosaverTick));
+        if (autosaveTick != null)
+        {
+            harmony.Patch(autosaveTick, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnBlockAutosaverTickPrefix)) { priority = Priority.First });
+        }
+        MethodInfo openAutoLetters = AccessTools.Method(typeof(LetterStack), nameof(LetterStack.OpenAutomaticLetters));
+        if (openAutoLetters != null)
+        {
+            harmony.Patch(openAutoLetters, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnBlockOpenAutomaticLettersPrefix)) { priority = Priority.First });
+        }
+        MethodInfo tmPause = AccessTools.Method(typeof(TickManager), nameof(TickManager.Pause));
+        if (tmPause != null)
+        {
+            harmony.Patch(tmPause, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnBlockPausePrefix)) { priority = Priority.First });
+        }
+        MethodInfo tmTogglePause = AccessTools.Method(typeof(TickManager), nameof(TickManager.TogglePaused));
+        if (tmTogglePause != null)
+        {
+            harmony.Patch(tmTogglePause, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnBlockTogglePausedPrefix)) { priority = Priority.First });
         }
     }
 
@@ -454,6 +489,75 @@ public static class BenchmarkRunner
     public static bool OnBlockAutosaverTickPrefix()
     {
         return !IsDurationMode;
+    }
+
+    public static bool OnBlockOpenAutomaticLettersPrefix(LetterStack __instance)
+    {
+        if (!IsDurationMode || (_stage != Stage.Warmup && _stage != Stage.Measuring))
+        {
+            return true;
+        }
+        if (__instance != null)
+        {
+            List<Letter> letters = __instance.LettersListForReading;
+            if (letters != null)
+            {
+                for (int i = letters.Count - 1; i >= 0; i--)
+                {
+                    if (i >= letters.Count) continue;
+                    Letter let = letters[i];
+                    if (let != null && let.ShouldAutomaticallyOpenLetter)
+                    {
+                        if (_stage == Stage.Measuring)
+                        {
+                            _autoDismissedAutoLetters++;
+                        }
+                        __instance.RemoveLetter(let);
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    public static bool OnBlockPausePrefix()
+    {
+        if (IsDurationMode && !_allowInternalPause && (_stage == Stage.Warmup || _stage == Stage.Measuring))
+        {
+            if (_stage == Stage.Measuring)
+            {
+                _forcedUnpauseCount++;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    public static bool OnBlockTogglePausedPrefix(TickManager __instance)
+    {
+        if (IsDurationMode && !_allowInternalPause && (_stage == Stage.Warmup || _stage == Stage.Measuring))
+        {
+            if (__instance != null && __instance.CurTimeSpeed != TimeSpeed.Paused && _stage == Stage.Measuring)
+            {
+                _forcedUnpauseCount++;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private static void InternalPauseTickManager()
+    {
+        bool prev = _allowInternalPause;
+        _allowInternalPause = true;
+        try
+        {
+            Find.TickManager?.Pause();
+        }
+        finally
+        {
+            _allowInternalPause = prev;
+        }
     }
 
     private static int _startupErrorCount;
@@ -712,68 +816,7 @@ public static class BenchmarkRunner
                 return;
             }
 
-            if (!string.IsNullOrEmpty(_barGroupArg) && RimTurboMod.Settings != null)
-            {
-                if (_barGroupArg.Equals("off", StringComparison.OrdinalIgnoreCase) || _barGroupArg.Equals("false", StringComparison.OrdinalIgnoreCase))
-                {
-                    RimTurboMod.Settings.enableColonistBarGrouping = false;
-                }
-                else
-                {
-                    RimTurboMod.Settings.enableColonistBarGrouping = true;
-                    if (Enum.TryParse<ColonistGroupMode>(_barGroupArg, ignoreCase: true, out var parsedMode))
-                    {
-                        ColonistBarGrouping.SetMode(parsedMode);
-                    }
-                    else if (_barGroupArg.Equals("CollapseAll", StringComparison.OrdinalIgnoreCase))
-                    {
-                        ColonistBarGrouping.SetMode(ColonistGroupMode.ByRole);
-                        _ = Find.ColonistBar?.Entries;
-                        if ((Find.ColonistBar?.Entries.Count ?? 0) > 0) ColonistBarGrouping.ToggleExpandOrCollapseAll();
-                        if ((Find.ColonistBar?.Entries.Count ?? 0) > 0) ColonistBarGrouping.ToggleExpandOrCollapseAll();
-                    }
-                }
-                Find.ColonistBar?.MarkColonistsDirty();
-            }
-
-            if (!string.IsNullOrEmpty(_autoAssignArg))
-            {
-                WorkAssignPreset preset = WorkAssignPreset.Balanced;
-                if (_autoAssignArg.Equals("StrictTps", StringComparison.OrdinalIgnoreCase)) preset = WorkAssignPreset.StrictTps;
-                else if (_autoAssignArg.Equals("PassionGrowth", StringComparison.OrdinalIgnoreCase)) preset = WorkAssignPreset.PassionGrowth;
-
-                Current.Game.playSettings.useWorkPriorities = true;
-                _autoAssignAppliedResult = WorkAutoAssigner.AssignOptimalPriorities(Find.CurrentMap.mapPawns.FreeColonistsSpawned, preset);
-                Log.Message($"[RimTurbo Bench] Applied WorkAutoAssigner ({preset}): Colonists={_autoAssignAppliedResult.ColonistCount}, P1={_autoAssignAppliedResult.WorkTypesWithPriorityOne}/{_autoAssignAppliedResult.CapableWorkTypeCount}, AvgActive={_autoAssignAppliedResult.AverageActiveWorksPerPawn:F2}");
-            }
-
-            // Start Warmup
-            _stage = Stage.Warmup;
-            _warmupStartTick = Find.TickManager.TicksGame;
-            ConfigureBenchmarkSpeed();
-            if (_isFpsMode)
-            {
-                _fpsColonyCenter = ComputeColonyCenter(Find.CurrentMap);
-                ApplyFpsCameraZoom(0);
-                _fpsWarmupElapsedFrames = 0;
-                Log.Message($"[RimTurbo Bench] Map loaded for FPS benchmark (Speed={_targetTimeSpeed}, TargetFrames={_targetMeasureFrames}, Center=({_fpsColonyCenter.x:F1},{_fpsColonyCenter.z:F1})). Running {_fpsWarmupFrames} warmup frames...");
-            }
-            else
-            {
-                if (IsDurationMode)
-                {
-                    _labCameraCenter = ComputeColonyCenter(Find.CurrentMap);
-                    ApplyLabFixedCamera();
-                }
-                if (_warmupTicks <= 0)
-                {
-                    StartMeasurement();
-                }
-                else
-                {
-                    Log.Message($"[RimTurbo Bench] Map loaded (tick {_warmupStartTick}). Running exact {_warmupTicks} warmup ticks...");
-                }
-            }
+            InitializeBenchmarkWarmup();
             return;
         }
 
@@ -800,6 +843,11 @@ public static class BenchmarkRunner
             return;
         }
 
+        if (_warmupCompletePendingStart)
+        {
+            return;
+        }
+
         ConfigureBenchmarkSpeed();
 
         if (_isFpsMode)
@@ -819,7 +867,15 @@ public static class BenchmarkRunner
         {
             if (Find.TickManager.TicksGame - _warmupStartTick >= _warmupTicks)
             {
-                StartMeasurement();
+                if (IsDurationMode)
+                {
+                    _warmupCompletePendingStart = true;
+                    InternalPauseTickManager();
+                }
+                else
+                {
+                    StartMeasurement();
+                }
             }
         }
         else if (_stage == Stage.Measuring)
@@ -836,6 +892,81 @@ public static class BenchmarkRunner
             else if (TickDurationsMs.Count >= _targetMeasureTicks || Find.TickManager.TicksGame - _measureStartTick >= _targetMeasureTicks)
             {
                 FinishMeasurementAndShutdown();
+            }
+        }
+    }
+
+    private static bool IsGeneratorOrEdgeCaseMode()
+    {
+        return _mode == "generate" || _mode == "generate-multimap" || _mode == "generate-scenario" ||
+               _mode == "generate-crashlanded" || _mode == "edgecases";
+    }
+
+    private static void InitializeBenchmarkWarmup()
+    {
+        DismissBlockingWindows();
+
+        if (!string.IsNullOrEmpty(_barGroupArg) && RimTurboMod.Settings != null)
+        {
+            if (_barGroupArg.Equals("off", StringComparison.OrdinalIgnoreCase) || _barGroupArg.Equals("false", StringComparison.OrdinalIgnoreCase))
+            {
+                RimTurboMod.Settings.enableColonistBarGrouping = false;
+            }
+            else
+            {
+                RimTurboMod.Settings.enableColonistBarGrouping = true;
+                if (Enum.TryParse<ColonistGroupMode>(_barGroupArg, ignoreCase: true, out var parsedMode))
+                {
+                    ColonistBarGrouping.SetMode(parsedMode);
+                }
+                else if (_barGroupArg.Equals("CollapseAll", StringComparison.OrdinalIgnoreCase))
+                {
+                    ColonistBarGrouping.SetMode(ColonistGroupMode.ByRole);
+                    _ = Find.ColonistBar?.Entries;
+                    if ((Find.ColonistBar?.Entries.Count ?? 0) > 0) ColonistBarGrouping.ToggleExpandOrCollapseAll();
+                    if ((Find.ColonistBar?.Entries.Count ?? 0) > 0) ColonistBarGrouping.ToggleExpandOrCollapseAll();
+                }
+            }
+            Find.ColonistBar?.MarkColonistsDirty();
+        }
+
+        if (!string.IsNullOrEmpty(_autoAssignArg))
+        {
+            WorkAssignPreset preset = WorkAssignPreset.Balanced;
+            if (_autoAssignArg.Equals("StrictTps", StringComparison.OrdinalIgnoreCase)) preset = WorkAssignPreset.StrictTps;
+            else if (_autoAssignArg.Equals("PassionGrowth", StringComparison.OrdinalIgnoreCase)) preset = WorkAssignPreset.PassionGrowth;
+
+            Current.Game.playSettings.useWorkPriorities = true;
+            _autoAssignAppliedResult = WorkAutoAssigner.AssignOptimalPriorities(Find.CurrentMap.mapPawns.FreeColonistsSpawned, preset);
+            Log.Message($"[RimTurbo Bench] Applied WorkAutoAssigner ({preset}): Colonists={_autoAssignAppliedResult.ColonistCount}, P1={_autoAssignAppliedResult.WorkTypesWithPriorityOne}/{_autoAssignAppliedResult.CapableWorkTypeCount}, AvgActive={_autoAssignAppliedResult.AverageActiveWorksPerPawn:F2}");
+        }
+
+        // Start Warmup BEFORE Frame-1 TickManagerUpdate() so startTick is strictly deterministic (savedTick + warmupTicks)
+        _warmupCompletePendingStart = false;
+        _stage = Stage.Warmup;
+        _warmupStartTick = Find.TickManager.TicksGame;
+        ConfigureBenchmarkSpeed();
+        if (_isFpsMode)
+        {
+            _fpsColonyCenter = ComputeColonyCenter(Find.CurrentMap);
+            ApplyFpsCameraZoom(0);
+            _fpsWarmupElapsedFrames = 0;
+            Log.Message($"[RimTurbo Bench] Map loaded for FPS benchmark (Speed={_targetTimeSpeed}, TargetFrames={_targetMeasureFrames}, Center=({_fpsColonyCenter.x:F1},{_fpsColonyCenter.z:F1})). Running {_fpsWarmupFrames} warmup frames...");
+        }
+        else
+        {
+            if (IsDurationMode)
+            {
+                _labCameraCenter = ComputeColonyCenter(Find.CurrentMap);
+                ApplyLabFixedCamera();
+            }
+            if (_warmupTicks <= 0)
+            {
+                StartMeasurement();
+            }
+            else
+            {
+                Log.Message($"[RimTurbo Bench] Map loaded (tick {_warmupStartTick}). Running exact {_warmupTicks} warmup ticks...");
             }
         }
     }
@@ -1228,20 +1359,48 @@ public static class BenchmarkRunner
             if (w == _liveCfgPage || w == _liveSettingsWin) continue;
             if (w != null && (w.forcePause || w is Dialog_MessageBox || w is Dialog_NodeTree))
             {
-                if (IsDurationMode && w is Dialog_GiveName)
+                if (IsDurationMode && w is Dialog_GiveName giveName)
                 {
-                    if (Faction.OfPlayer != null && !Faction.OfPlayer.HasName)
+                    bool handledKnown = false;
+                    if (w is Dialog_NamePlayerFaction || w is Dialog_NamePlayerFactionAndSettlement)
                     {
-                        NamePlayerFactionDialogUtility.Named("LabColony");
-                    }
-                    if (Find.WorldObjects?.Settlements != null)
-                    {
-                        foreach (Settlement s in Find.WorldObjects.Settlements)
+                        handledKnown = true;
+                        if (Faction.OfPlayer != null && !Faction.OfPlayer.HasName)
                         {
-                            if (s != null && s.Faction == Faction.OfPlayer && !s.namedByPlayer)
+                            NamePlayerFactionDialogUtility.Named("LabColony");
+                        }
+                    }
+                    if (w is Dialog_NamePlayerSettlement || w is Dialog_NamePlayerFactionAndSettlement)
+                    {
+                        handledKnown = true;
+                        if (Find.WorldObjects?.Settlements != null)
+                        {
+                            foreach (Settlement s in Find.WorldObjects.Settlements)
                             {
-                                NamePlayerSettlementDialogUtility.Named(s, "LabBase");
+                                if (s != null && s.Faction == Faction.OfPlayer && !s.namedByPlayer)
+                                {
+                                    NamePlayerSettlementDialogUtility.Named(s, "LabBase");
+                                }
                             }
+                        }
+                    }
+                    if (!handledKnown)
+                    {
+                        try
+                        {
+                            string n1 = (_fiDialogGiveNameCurName?.GetValue(giveName) as string)?.Trim();
+                            if (string.IsNullOrEmpty(n1)) n1 = "LabName";
+                            _miDialogGiveNameNamed?.Invoke(giveName, new object[] { n1 });
+                            if (_fiDialogGiveNameUseSecond?.GetValue(giveName) is bool useSecond && useSecond)
+                            {
+                                string n2 = (_fiDialogGiveNameCurSecondName?.GetValue(giveName) as string)?.Trim();
+                                if (string.IsNullOrEmpty(n2)) n2 = "LabName2";
+                                _miDialogGiveNameNamedSecond?.Invoke(giveName, new object[] { n2 });
+                            }
+                        }
+                        catch
+                        {
+                            // Fallback: still close dialog below so simulation never blocks
                         }
                     }
                 }
@@ -1266,10 +1425,15 @@ public static class BenchmarkRunner
         }
 
         TickDurationsMs.Clear();
-        if (IsDurationMode && TickDurationsMs.Capacity < 1_048_576)
+        if (IsDurationMode)
         {
-            TickDurationsMs.Capacity = 1_048_576;
+            int desiredCap = Math.Clamp((int)Math.Ceiling(_durationSeconds * 80_000.0), 1_048_576, 8_388_608);
+            if (TickDurationsMs.Capacity < desiredCap)
+            {
+                TickDurationsMs.Capacity = desiredCap;
+            }
         }
+        _tickListStartCapacity = TickDurationsMs.Capacity;
 
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         GC.WaitForPendingFinalizers();
@@ -1280,6 +1444,7 @@ public static class BenchmarkRunner
         FirstErrors.AddRange(StartupErrors);
         _forcedUnpauseCount = 0;
         _autoClosedPauseDialogs = 0;
+        _autoDismissedAutoLetters = 0;
         _blockedSlowdownSignals = 0;
         _snapshotStart = CaptureSnapshot(Find.CurrentMap);
         _measuredTickRateMultiplier = Find.TickManager?.TickRateMultiplier ?? 0f;
@@ -1403,6 +1568,35 @@ public static class BenchmarkRunner
         }
 
         Log.Message($"[RimTurbo Bench] Measuring {_targetMeasureFrames} frames across {FpsZoomNames.Length} zoom states on '{_saveName}' (Speed={_targetTimeSpeed}, Optimizations={RimTurboMod.OptimizationsActive}, Profile={RimTurboMod.ProfileActive})...");
+    }
+
+    public static void OnGameUpdatePlayPrefix()
+    {
+        if (LongEventHandler.AnyEventNowOrWaiting || Current.Game == null || Find.CurrentMap == null || Find.TickManager == null) return;
+
+        if (_stage == Stage.LoadingOrGenerating)
+        {
+            Application.runInBackground = true;
+            InitializeBenchmarkWarmup();
+            return;
+        }
+
+        if (IsDurationMode)
+        {
+            if (_stage == Stage.Warmup && _warmupCompletePendingStart)
+            {
+                _warmupCompletePendingStart = false;
+                DismissBlockingWindows();
+                ConfigureBenchmarkSpeed();
+                StartMeasurement();
+                return;
+            }
+            if (_stage == Stage.Warmup || _stage == Stage.Measuring)
+            {
+                DismissBlockingWindows();
+                ConfigureBenchmarkSpeed();
+            }
+        }
     }
 
     public static void OnRootPlayUpdatePrefix()
@@ -1607,9 +1801,21 @@ public static class BenchmarkRunner
         if (_isFpsMode) return;
         if (_stage == Stage.Warmup)
         {
-            if (Find.TickManager != null && Find.TickManager.TicksGame - _warmupStartTick >= _warmupTicks)
+            if (IsDurationMode && Find.WindowStack != null && Find.WindowStack.Count > 0 && Find.WindowStack.WindowsForcePause)
             {
-                StartMeasurement();
+                DismissBlockingWindows();
+            }
+            if (!_warmupCompletePendingStart && Find.TickManager != null && Find.TickManager.TicksGame - _warmupStartTick >= _warmupTicks)
+            {
+                if (IsDurationMode)
+                {
+                    _warmupCompletePendingStart = true;
+                    InternalPauseTickManager();
+                }
+                else
+                {
+                    StartMeasurement();
+                }
             }
             return;
         }
@@ -1626,7 +1832,11 @@ public static class BenchmarkRunner
                 {
                     _measureEndTimestamp = now;
                     _stage = Stage.Finishing;
-                    Find.TickManager?.Pause();
+                    InternalPauseTickManager();
+                }
+                else if (Find.WindowStack != null && Find.WindowStack.Count > 0 && Find.WindowStack.WindowsForcePause)
+                {
+                    DismissBlockingWindows();
                 }
             }
             else if (TickDurationsMs.Count >= _targetMeasureTicks)
@@ -1634,7 +1844,7 @@ public static class BenchmarkRunner
                 _measureEndTimestamp = now;
                 _stage = Stage.Finishing;
                 // Pause immediately so TickManagerUpdate() breaks right after the exact _targetMeasureTicks-th tick!
-                Find.TickManager?.Pause();
+                InternalPauseTickManager();
             }
         }
     }
@@ -1667,15 +1877,17 @@ public static class BenchmarkRunner
 
         double realTps = measuredTicks / Math.Max(0.0001, wallSeconds);
         double realFps = measuredFrames / Math.Max(0.0001, wallSeconds);
+        bool tickListResized = _tickListStartCapacity > 0 && TickDurationsMs.Capacity != _tickListStartCapacity;
 
-        List<double> sorted = TickDurationsMs.OrderBy(x => x).ToList();
-        double sumTickMs = sorted.Sum();
-        double meanTickMs = sorted.Count > 0 ? sumTickMs / sorted.Count : 0.0;
+        TickDurationsMs.Sort();
+        double sumTickMs = 0.0;
+        for (int i = 0; i < TickDurationsMs.Count; i++) sumTickMs += TickDurationsMs[i];
+        double meanTickMs = TickDurationsMs.Count > 0 ? sumTickMs / TickDurationsMs.Count : 0.0;
         double pureSimTps = meanTickMs > 0.00001 ? 1000.0 / meanTickMs : 0.0;
-        double p50Ms = Percentile(sorted, 0.50);
-        double p95Ms = Percentile(sorted, 0.95);
-        double p99Ms = Percentile(sorted, 0.99);
-        double maxMs = sorted.Count > 0 ? sorted[^1] : 0.0;
+        double p50Ms = Percentile(TickDurationsMs, 0.50);
+        double p95Ms = Percentile(TickDurationsMs, 0.95);
+        double p99Ms = Percentile(TickDurationsMs, 0.99);
+        double maxMs = TickDurationsMs.Count > 0 ? TickDurationsMs[^1] : 0.0;
         double allocKbPerTick = (allocBytes / 1024.0) / Math.Max(1, measuredTicks);
 
         string outBase = _outputPath ?? Path.Combine(GenFilePaths.SaveDataFolderPath, $"bench_{_mode}_{_saveName}");
@@ -1742,7 +1954,9 @@ public static class BenchmarkRunner
             ["endColonists"] = _snapshotEnd.ColonistsAlive,
             ["forcedUnpauseCount"] = _forcedUnpauseCount,
             ["autoClosedPauseDialogs"] = _autoClosedPauseDialogs,
+            ["autoDismissedAutoLetters"] = _autoDismissedAutoLetters,
             ["blockedSlowdownSignals"] = _blockedSlowdownSignals,
+            ["tickListResized"] = tickListResized,
             ["errorCount"] = _errorCount,
             ["firstErrors"] = FirstErrors,
             ["simulationParity"] = new Dictionary<string, object>
@@ -12510,6 +12724,124 @@ public static class BenchmarkRunner
             RecordTest("55_FrameThingOverlaysAndPawnGuiParityInvalidationBypassAndMicroBench",
                 _errorCount == errBefore55 && ovFilterOk && ovSpawnResyncOk && pawnOvToggleBypassOk && pawnOvMultiFloorBypassOk && pawnOvExtPatchBypassOk,
                 $"{details55}, ErrorsDelta={_errorCount - errBefore55}");
+
+            // Test 56: Lab Duration Mode Anti-Pause, Dialog_GiveName & LetterWithTimeout Auto-Open Anti-Deadlock
+            int errBefore56 = _errorCount;
+            bool pauseBlocked56 = false;
+            bool slowdownBlocked56 = false;
+            bool autosaveBlocked56 = false;
+            bool giveNameDismissed56 = false;
+            bool autoLetterAntiDeadlock56 = false;
+            string details56 = "";
+            {
+                Harmony antiPauseH56 = null;
+                Stage prevStage56 = _stage;
+                double prevDur56 = _durationSeconds;
+                long prevDurSw56 = _durationTargetStopwatchTicks;
+                long prevStartSw56 = _measureStartTimestamp;
+                long prevTickSw56 = _currentTickStartTimestamp;
+                int prevUnpause56 = _forcedUnpauseCount;
+                int prevDialogs56 = _autoClosedPauseDialogs;
+                int prevAutoLet56 = _autoDismissedAutoLetters;
+                int prevSlow56 = _blockedSlowdownSignals;
+                TimeSpeed prevSpeed56 = Find.TickManager.CurTimeSpeed;
+                string prevFacName56 = Faction.OfPlayer?.Name;
+                Settlement playerSet56 = Find.WorldObjects?.Settlements?.FirstOrDefault(s => s != null && s.Faction == Faction.OfPlayer);
+                string prevSetName56 = playerSet56?.Name;
+                bool prevSetNamed56 = playerSet56?.namedByPlayer ?? false;
+                ChoiceLetter testAutoLet56 = null;
+                try
+                {
+                    antiPauseH56 = new Harmony("rimturbo.test.antipause56");
+                    InstallDurationAntiPausePatches(antiPauseH56);
+
+                    _durationSeconds = 60.0;
+                    _durationTargetStopwatchTicks = Stopwatch.Frequency * 60;
+                    _measureStartTimestamp = Stopwatch.GetTimestamp();
+                    _currentTickStartTimestamp = 0L;
+                    _forcedUnpauseCount = 0;
+                    _autoClosedPauseDialogs = 0;
+                    _autoDismissedAutoLetters = 0;
+                    _blockedSlowdownSignals = 0;
+                    _stage = Stage.Measuring;
+
+                    // 1) Block TickManager.Pause / TogglePaused / TimeSlower / AutosaverTick
+                    Find.TickManager.CurTimeSpeed = TimeSpeed.Ultrafast;
+                    _forceNormalSpeedUntilField?.SetValue(Find.TickManager.slower, 0);
+                    Find.TickManager.Pause();
+                    Find.TickManager.TogglePaused();
+                    pauseBlocked56 = Find.TickManager.CurTimeSpeed == TimeSpeed.Ultrafast && _forcedUnpauseCount >= 2;
+
+                    Find.TickManager.slower.SignalForceNormalSpeed();
+                    Find.TickManager.slower.SignalForceNormalSpeedShort();
+                    slowdownBlocked56 = !Find.TickManager.slower.ForcedNormalSpeed && _blockedSlowdownSignals >= 2;
+
+                    FieldInfo fiTicksSinceSave = AccessTools.Field(typeof(Autosaver), "ticksSinceSave");
+                    int saveTicksBefore = (int)(fiTicksSinceSave?.GetValue(Find.Autosaver) ?? -1);
+                    Find.Autosaver.AutosaverTick();
+                    int saveTicksAfter = (int)(fiTicksSinceSave?.GetValue(Find.Autosaver) ?? -2);
+                    autosaveBlocked56 = saveTicksBefore >= 0 && saveTicksAfter == saveTicksBefore;
+
+                    // 2) Live Dialog_NamePlayerFactionAndSettlement dismissal & anti-reopen naming
+                    if (Faction.OfPlayer != null && playerSet56 != null)
+                    {
+                        Faction.OfPlayer.Name = null;
+                        playerSet56.namedByPlayer = false;
+                        Find.WindowStack.Add(new Dialog_NamePlayerFactionAndSettlement(playerSet56));
+                        bool pausedWhileOpen = Find.WindowStack.WindowsForcePause;
+                        DismissBlockingWindows();
+                        giveNameDismissed56 = pausedWhileOpen &&
+                                              !Find.WindowStack.WindowsForcePause &&
+                                              Faction.OfPlayer.HasName &&
+                                              playerSet56.namedByPlayer &&
+                                              _autoClosedPauseDialogs >= 1;
+                    }
+
+                    // 3) Live LetterWithTimeout LastTickBeforeTimeout anti-deadlock check
+                    testAutoLet56 = LetterMaker.MakeLetter("LabTestTimeout", "Anti-deadlock regression probe.", LetterDefOf.NeutralEvent);
+                    testAutoLet56.StartTimeout(1); // disappearAtTick == TicksGame + 1 -> ShouldAutomaticallyOpenLetter == true!
+                    bool shouldAutoBefore = testAutoLet56.ShouldAutomaticallyOpenLetter;
+                    Find.LetterStack.ReceiveLetter(testAutoLet56, playSound: false);
+                    int tickBefore56 = Find.TickManager.TicksGame;
+                    Find.LetterStack.OpenAutomaticLetters();
+                    bool noModalOpened = !Find.WindowStack.WindowsForcePause;
+                    bool letterRemoved = !Find.LetterStack.LettersListForReading.Contains(testAutoLet56);
+                    Find.TickManager.DoSingleTick();
+                    bool tickAdvanced = Find.TickManager.TicksGame == tickBefore56 + 1 && !Find.WindowStack.WindowsForcePause;
+                    autoLetterAntiDeadlock56 = shouldAutoBefore && noModalOpened && letterRemoved && tickAdvanced && _autoDismissedAutoLetters >= 1;
+
+                    details56 = $"PauseBlk={pauseBlocked56}(n={_forcedUnpauseCount}), SlowBlk={slowdownBlocked56}(n={_blockedSlowdownSignals}), AutosaveBlk={autosaveBlocked56}, GiveName={giveNameDismissed56}(n={_autoClosedPauseDialogs}), AutoLetterNoDeadlock={autoLetterAntiDeadlock56}(n={_autoDismissedAutoLetters})";
+                }
+                finally
+                {
+                    if (testAutoLet56 != null && Find.LetterStack.LettersListForReading.Contains(testAutoLet56))
+                    {
+                        Find.LetterStack.RemoveLetter(testAutoLet56);
+                    }
+                    antiPauseH56?.UnpatchAll("rimturbo.test.antipause56");
+                    _stage = prevStage56;
+                    _durationSeconds = prevDur56;
+                    _durationTargetStopwatchTicks = prevDurSw56;
+                    _measureStartTimestamp = prevStartSw56;
+                    _currentTickStartTimestamp = prevTickSw56;
+                    _forcedUnpauseCount = prevUnpause56;
+                    _autoClosedPauseDialogs = prevDialogs56;
+                    _autoDismissedAutoLetters = prevAutoLet56;
+                    _blockedSlowdownSignals = prevSlow56;
+                    TickDurationsMs.Clear();
+                    if (Faction.OfPlayer != null) Faction.OfPlayer.Name = prevFacName56;
+                    if (playerSet56 != null)
+                    {
+                        playerSet56.Name = prevSetName56;
+                        playerSet56.namedByPlayer = prevSetNamed56;
+                    }
+                    DismissBlockingWindows();
+                    Find.TickManager.CurTimeSpeed = prevSpeed56;
+                }
+            }
+            RecordTest("56_LabDurationAntiPauseAndAutoLetterHardening",
+                _errorCount == errBefore56 && pauseBlocked56 && slowdownBlocked56 && autosaveBlocked56 && giveNameDismissed56 && autoLetterAntiDeadlock56,
+                $"{details56}, ErrorsDelta={_errorCount - errBefore56}");
 
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
