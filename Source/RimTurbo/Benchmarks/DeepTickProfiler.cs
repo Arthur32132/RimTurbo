@@ -73,6 +73,12 @@ public static class DeepTickProfiler
         RimTurbo.Core.TurboSpinPool.RecordProfileTimings = false;
     }
 
+    public static void SetRecordingPaused(bool paused)
+    {
+        _recording = !paused;
+        RimTurbo.Core.TurboSpinPool.RecordProfileTimings = !paused;
+    }
+
     public static void Install(Harmony harmony)
     {
         Log.Message("[RimTurbo Profiler] Installing deep tick & frame subsystem probes...");
@@ -140,6 +146,34 @@ public static class DeepTickProfiler
         AddProbe(harmony, typeof(ColonistBar), "ColonistBarOnGUI");
         AddProbe(harmony, typeof(ThingOverlays), "ThingOverlaysOnGUI");
         AddProbe(harmony, typeof(ResourceReadout), "ResourceReadoutOnGUI");
+
+        // Frame & Render subsystem probes (RimWorld 1.7 verified signatures)
+        AddProbe(harmony, typeof(Root_Play), "Update");
+        AddProbe(harmony, typeof(CameraDriver), "Update");
+        AddProbe(harmony, typeof(PawnRenderer), "RenderPawnAt");
+        AddProbe(harmony, typeof(PawnRenderer), "ParallelPreRenderPawnAt");
+        AddProbe(harmony, typeof(PawnRenderTree), "EnsureInitialized");
+        AddProbe(harmony, typeof(PawnRenderTree), "Draw");
+        AddProbe(harmony, typeof(DynamicDrawManager), "PreDrawVisibleThings");
+        AddProbe(harmony, typeof(DynamicDrawManager), "ComputeCulledThings");
+        AddProbe(harmony, typeof(OverlayDrawer), "DrawAllOverlays");
+        AddProbe(harmony, typeof(FleckManager), "FleckManagerDraw");
+        AddProbe(harmony, typeof(FleckManager), "FleckManagerUpdate");
+        AddProbe(harmony, typeof(Section), "RegenerateSingleLayer");
+        AddProbe(harmony, typeof(Section), "RegenerateDirtyLayers");
+        AddProbe(harmony, typeof(Section), "DrawSection");
+        AddProbe(harmony, typeof(Section), "DrawDynamicSections");
+        AddProbe(harmony, typeof(MapInterface), "MapInterfaceOnGUI_BeforeMainTabs");
+        AddProbe(harmony, typeof(MapInterface), "MapInterfaceOnGUI_AfterMainTabs");
+        AddProbe(harmony, typeof(MapInterface), "MapInterfaceUpdate");
+        AddProbe(harmony, typeof(AlertsReadout), "AlertsReadoutUpdate");
+        AddProbe(harmony, typeof(AlertsReadout), "AlertsReadoutOnGUI");
+        AddProbe(harmony, typeof(PawnUIOverlay), "DrawPawnGUIOverlay");
+        AddProbe(harmony, typeof(SelectionDrawer), "DrawSelectionOverlays");
+        AddProbe(harmony, typeof(WeatherManager), "DrawAllWeather");
+        AddProbe(harmony, typeof(WeatherManager), "WeatherManagerUpdate");
+        AddProbe(harmony, typeof(SkyManager), "SkyManagerUpdate");
+        AddProbe(harmony, typeof(PostTickVisuals), "ProcessPostTickVisuals");
 
         // Per-component / QuestPart breakdown (only in profile mode!)
         PatchComponentSubclasses(harmony);
@@ -423,25 +457,38 @@ public static class DeepTickProfiler
             (_, prev) => (prev.ticks + elapsed, prev.calls + 1L));
     }
 
-    public static void WriteReport(string outputPath, int measuredGameTicks, int measuredFrames)
+    public static void WriteReport(string outputPath, int measuredGameTicks, int measuredFrames, double totalWallMs = 0.0)
     {
         double ticksToMs = 1000.0 / Stopwatch.Frequency;
         double doSingleTickMs = 0.0;
+        double rootPlayUpdateMs = 0.0;
+        double uiRootOnGuiMs = 0.0;
         for (int i = 0; i < _probeCount; i++)
         {
             if (ProbeNames[i] == "TickManager.DoSingleTick")
             {
                 doSingleTickMs = TotalStopwatchTicks[i] * ticksToMs;
-                break;
+            }
+            else if (ProbeNames[i] == "Root_Play.Update")
+            {
+                rootPlayUpdateMs = TotalStopwatchTicks[i] * ticksToMs;
+            }
+            else if (ProbeNames[i] == "UIRoot_Play.UIRootOnGUI")
+            {
+                uiRootOnGuiMs = TotalStopwatchTicks[i] * ticksToMs;
             }
         }
-        if (doSingleTickMs <= 0.001) doSingleTickMs = 1.0;
+        double frameBaseMs = totalWallMs > 0.001 ? totalWallMs : Math.Max(0.001, rootPlayUpdateMs + uiRootOnGuiMs);
+        double tickDenomMs = doSingleTickMs > 0.001 ? doSingleTickMs : 1.0;
+        int safeFrames = Math.Max(1, measuredFrames);
+        int safeTicks = Math.Max(1, measuredGameTicks);
 
         StringBuilder sb = new StringBuilder();
         sb.AppendLine("# RimTurbo 1.7 Deep Subsystem Profile");
         sb.AppendLine($"- Measured Game Ticks: `{measuredGameTicks}`");
         sb.AppendLine($"- Measured Frames: `{measuredFrames}`");
-        sb.AppendLine($"- Total `DoSingleTick` CPU Time: `{doSingleTickMs:F2} ms` (`{doSingleTickMs / Math.Max(1, measuredGameTicks):F4} ms/tick`)");
+        sb.AppendLine($"- Total Frame Wall Time: `{frameBaseMs:F2} ms` (`{frameBaseMs / safeFrames:F4} ms/frame`, `Root_Play.Update={rootPlayUpdateMs / safeFrames:F4} ms/frame`, `UIRootOnGUI={uiRootOnGuiMs / safeFrames:F4} ms/frame`)");
+        sb.AppendLine($"- Total `DoSingleTick` CPU Time: `{doSingleTickMs:F2} ms` (`{(measuredGameTicks > 0 ? doSingleTickMs / safeTicks : 0.0):F4} ms/tick`, `{doSingleTickMs / safeFrames:F4} ms/frame`)");
         sb.AppendLine($"- Parallel Diag: `StepCand={RimTurbo.Core.ParallelPreTickEngine.DiagStepKindCandidate}, StepBuilt={RimTurbo.Core.ParallelPreTickEngine.DiagStepBuilt}, VerifyWarm={RimTurbo.Core.ParallelPreTickEngine.DiagVerifyWarmOnly}, MainDirect={RimTurbo.Core.ParallelPreTickEngine.DiagMainDirect}, FullDone={RimTurbo.Core.ParallelPreTickEngine.DiagFullStepDone}, LightDone={RimTurbo.Core.ParallelPreTickEngine.DiagLightCommitDone}, EndFail={RimTurbo.Core.ParallelPreTickEngine.DiagFallbackEndFail}, Stagger={RimTurbo.Core.ParallelPreTickEngine.DiagFallbackStagger}, Catch={RimTurbo.Core.ParallelPreTickEngine.DiagFallbackCatch}, WarmCatch={RimTurbo.Core.ParallelPreTickEngine.DiagWarmCatch}`");
         sb.AppendLine($"- TickList Phases: `Partition={RimTurbo.Core.ParallelPreTickEngine.DiagPartitionSwTicks * ticksToMs:F2}ms, PostCommit={RimTurbo.Core.ParallelPreTickEngine.DiagPostCommitSwTicks * ticksToMs:F2}ms, MainPawns={RimTurbo.Core.ParallelPreTickEngine.DiagMainPawnSwTicks * ticksToMs:F2}ms, MainNonPawns={RimTurbo.Core.ParallelPreTickEngine.DiagMainNonPawnSwTicks * ticksToMs:F2}ms ({RimTurbo.Core.ParallelPreTickEngine.DiagMainNonPawnCalls} calls)`");
         sb.AppendLine($"- Sparse PathFinder Jobs: `FastPathJobs={RimTurbo.Core.FastPathFinderPatches.DiagFastPathJobsExecuted}, FastDoorJobs={RimTurbo.Core.FastPathFinderPatches.DiagFastDoorJobsExecuted}, FastGridJobs={RimTurbo.Core.FastPathFinderPatches.DiagFastGridJobsExecuted}`");
@@ -459,9 +506,9 @@ public static class DeepTickProfiler
             sb.AppendLine($"- Auditor Rejects: `{auditRejects}`");
         }
         sb.AppendLine();
-        sb.AppendLine("## Subsystem Breakdown (Sorted by Total CPU Time)");
-        sb.AppendLine("| Subsystem | Total ms | ms / tick | % of DoSingleTick | Calls | Calls / tick | us / call |");
-        sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|");
+        sb.AppendLine("## Subsystem Breakdown (Sorted by Total Frame Time)");
+        sb.AppendLine("| Subsystem | Total ms | ms / frame | % of Frame | Calls / frame | ms / tick | % of DoSingleTick | Calls | us / call |");
+        sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
 
         var rows = new List<(string name, double totalMs, long calls)>();
         if (RimTurbo.Core.TurboSpinPool.ProfileCalls > 0)
@@ -476,11 +523,13 @@ public static class DeepTickProfiler
 
         foreach (var r in rows.OrderByDescending(x => x.totalMs))
         {
-            double msPerTick = r.totalMs / Math.Max(1, measuredGameTicks);
-            double pct = (r.totalMs / doSingleTickMs) * 100.0;
-            double callsPerTick = (double)r.calls / Math.Max(1, measuredGameTicks);
+            double msPerFrame = r.totalMs / safeFrames;
+            double pctFrame = (r.totalMs / frameBaseMs) * 100.0;
+            double callsPerFrame = (double)r.calls / safeFrames;
+            double msPerTick = measuredGameTicks > 0 ? r.totalMs / safeTicks : 0.0;
+            double pctTick = doSingleTickMs > 0.001 ? (r.totalMs / tickDenomMs) * 100.0 : 0.0;
             double usPerCall = (r.totalMs * 1000.0) / Math.Max(1, r.calls);
-            sb.AppendLine($"| `{r.name}` | {r.totalMs:F2} | {msPerTick:F4} | {pct:F1}% | {r.calls} | {callsPerTick:F1} | {usPerCall:F2} |");
+            sb.AppendLine($"| `{r.name}` | {r.totalMs:F2} | {msPerFrame:F4} | {pctFrame:F1}% | {callsPerFrame:F2} | {msPerTick:F4} | {pctTick:F1}% | {r.calls} | {usPerCall:F2} |");
         }
 
         sb.AppendLine();
@@ -491,9 +540,9 @@ public static class DeepTickProfiler
         foreach (var kv in StatTimings.OrderByDescending(k => k.Value.ticks).Take(25))
         {
             double totalMs = kv.Value.ticks * ticksToMs;
-            double msPerTick = totalMs / Math.Max(1, measuredGameTicks);
-            double pct = (totalMs / doSingleTickMs) * 100.0;
-            double callsPerTick = (double)kv.Value.calls / Math.Max(1, measuredGameTicks);
+            double msPerTick = measuredGameTicks > 0 ? totalMs / safeTicks : 0.0;
+            double pct = doSingleTickMs > 0.001 ? (totalMs / tickDenomMs) * 100.0 : 0.0;
+            double callsPerTick = measuredGameTicks > 0 ? (double)kv.Value.calls / safeTicks : 0.0;
             double usPerCall = (totalMs * 1000.0) / Math.Max(1, kv.Value.calls);
             sb.AppendLine($"| `{kv.Key}` | {totalMs:F2} | {msPerTick:F4} | {pct:F1}% | {kv.Value.calls} | {callsPerTick:F1} | {usPerCall:F2} |");
         }
@@ -505,16 +554,16 @@ public static class DeepTickProfiler
         foreach (var kv in WorkGiverTimings.OrderByDescending(k => k.Value.ticks).Take(20))
         {
             double totalMs = kv.Value.ticks * ticksToMs;
-            double msPerTick = totalMs / Math.Max(1, measuredGameTicks);
-            double pct = (totalMs / doSingleTickMs) * 100.0;
-            double callsPerTick = (double)kv.Value.calls / Math.Max(1, measuredGameTicks);
+            double msPerTick = measuredGameTicks > 0 ? totalMs / safeTicks : 0.0;
+            double pct = doSingleTickMs > 0.001 ? (totalMs / tickDenomMs) * 100.0 : 0.0;
+            double callsPerTick = measuredGameTicks > 0 ? (double)kv.Value.calls / safeTicks : 0.0;
             double usPerCall = (totalMs * 1000.0) / Math.Max(1, kv.Value.calls);
             sb.AppendLine($"| `{kv.Key}` | {totalMs:F2} | {msPerTick:F4} | {pct:F1}% | {kv.Value.calls} | {callsPerTick:F1} | {usPerCall:F2} |");
         }
 
-        AppendTimingTable(sb, "MapComponentTick Breakdown", MapCompTimings, ticksToMs, measuredGameTicks, doSingleTickMs);
-        AppendTimingTable(sb, "WorldComponentTick Breakdown", WorldCompTimings, ticksToMs, measuredGameTicks, doSingleTickMs);
-        AppendTimingTable(sb, "QuestPartActivable.QuestPartTick Breakdown", QuestPartTimings, ticksToMs, measuredGameTicks, doSingleTickMs);
+        AppendTimingTable(sb, "MapComponentTick Breakdown", MapCompTimings, ticksToMs, measuredGameTicks, tickDenomMs);
+        AppendTimingTable(sb, "WorldComponentTick Breakdown", WorldCompTimings, ticksToMs, measuredGameTicks, tickDenomMs);
+        AppendTimingTable(sb, "QuestPartActivable.QuestPartTick Breakdown", QuestPartTimings, ticksToMs, measuredGameTicks, tickDenomMs);
 
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath));
         File.WriteAllText(outputPath, sb.ToString(), Encoding.UTF8);

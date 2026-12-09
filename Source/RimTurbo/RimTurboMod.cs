@@ -15,6 +15,7 @@ public class RimTurboMod : Mod
     public static Harmony HarmonyInstance { get; private set; }
     public static string BenchMode { get; private set; }
     public static bool OptimizationsActive { get; internal set; }
+    public static bool ProfileActive { get; private set; }
 
     public RimTurboMod(ModContentPack content) : base(content)
     {
@@ -27,18 +28,20 @@ public class RimTurboMod : Mod
         }
 
         bool forceOptOff = BenchMode == "generate" || BenchMode == "generate-multimap" || BenchMode == "baseline" ||
+                           BenchMode == "fps_baseline" || GenCommandLine.CommandLineArgPassed("rimturbo-optoff") ||
                            ((BenchMode == "profile" || BenchMode == "generate-scenario") && !GenCommandLine.CommandLineArgPassed("rimturbo-opt"));
 
         OptimizationsActive = !forceOptOff && Settings.enableOptimizations;
+        ProfileActive = BenchMode == "profile" || GenCommandLine.CommandLineArgPassed("rimturbo-profile");
 
-        Log.Message($"[RimTurbo 1.7] Initializing on .NET {Environment.Version} ({Environment.ProcessorCount} logical CPUs). BenchMode={BenchMode ?? "none"}, OptimizationsActive={OptimizationsActive}");
+        Log.Message($"[RimTurbo 1.7] Initializing on .NET {Environment.Version} ({Environment.ProcessorCount} logical CPUs). BenchMode={BenchMode ?? "none"}, OptimizationsActive={OptimizationsActive}, ProfileActive={ProfileActive}");
 
         if (BenchMode != null)
         {
             BenchmarkRunner.InstallHooks(HarmonyInstance, BenchMode);
         }
 
-        if (BenchMode == "profile")
+        if (ProfileActive)
         {
             DeepTickProfiler.Install(HarmonyInstance);
         }

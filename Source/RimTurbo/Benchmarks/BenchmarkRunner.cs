@@ -53,6 +53,24 @@ public static class BenchmarkRunner
     private static string _outputPath;
     private static int _warmupTicks = 150;
     private static int _targetMeasureTicks = 2500;
+    private static bool _isFpsMode;
+    private static int _targetMeasureFrames = 1200;
+    private static int _fpsWarmupFrames = 60;
+    private static int _fpsWarmupElapsedFrames;
+    private const int FpsSettleFrames = 15;
+    private static readonly string[] FpsZoomNames = { "close", "medium", "maxZoomOut" };
+    private static readonly float[] FpsZoomSizes = { 15f, 30f, 60f };
+    private static int _fpsZoomIndex;
+    private static int _fpsZoomTargetFrames;
+    private static int _fpsZoomMeasuredFrames;
+    private static int _fpsSettleRemaining;
+    private static long _fpsLastFrameTimestamp;
+    private static long _fpsZoomAllocStart;
+    private static readonly List<double> FpsAllFrameMs = new(2048);
+    private static readonly List<double>[] FpsZoomFrameMs = { new(512), new(512), new(512) };
+    private static readonly long[] FpsZoomAllocBytes = new long[3];
+    private static readonly float[] FpsAppliedZoomSizes = new float[3];
+    private static Vector3 _fpsColonyCenter;
     private static bool _useUltraSpeedBoost = true;
     private static TimeSpeed _targetTimeSpeed = TimeSpeed.Ultrafast;
     private static string _autoAssignArg;
@@ -282,6 +300,12 @@ public static class BenchmarkRunner
     public static void InstallHooks(Harmony harmony, string benchMode)
     {
         _mode = benchMode;
+        _isFpsMode = _mode == "fps" || _mode == "fps_baseline";
+        if (_isFpsMode)
+        {
+            _targetTimeSpeed = TimeSpeed.Normal;
+            _useUltraSpeedBoost = false;
+        }
         if (GenCommandLine.TryGetCommandLineArg("rimturbo-save", out string saveArg) && !string.IsNullOrWhiteSpace(saveArg))
         {
             _saveName = saveArg.Trim();
@@ -289,6 +313,10 @@ public static class BenchmarkRunner
         if (GenCommandLine.TryGetCommandLineArg("rimturbo-ticks", out string ticksArg) && int.TryParse(ticksArg, out int parsedTicks) && parsedTicks > 0)
         {
             _targetMeasureTicks = parsedTicks;
+        }
+        if (GenCommandLine.TryGetCommandLineArg("rimturbo-frames", out string framesArg) && int.TryParse(framesArg, out int parsedFrames) && parsedFrames > 0)
+        {
+            _targetMeasureFrames = parsedFrames;
         }
         if (GenCommandLine.TryGetCommandLineArg("rimturbo-warmup", out string warmupArg) && int.TryParse(warmupArg, out int parsedWarmup) && parsedWarmup >= 0)
         {
@@ -300,7 +328,22 @@ public static class BenchmarkRunner
         }
         if (GenCommandLine.TryGetCommandLineArg("rimturbo-speed", out string speedArg) && !string.IsNullOrWhiteSpace(speedArg))
         {
-            if (speedArg.Equals("Superfast", StringComparison.OrdinalIgnoreCase) || speedArg == "3")
+            if (speedArg.Equals("Paused", StringComparison.OrdinalIgnoreCase) || speedArg == "0")
+            {
+                _targetTimeSpeed = TimeSpeed.Paused;
+                _useUltraSpeedBoost = false;
+            }
+            else if (speedArg.Equals("Normal", StringComparison.OrdinalIgnoreCase) || speedArg == "1")
+            {
+                _targetTimeSpeed = TimeSpeed.Normal;
+                _useUltraSpeedBoost = false;
+            }
+            else if (speedArg.Equals("Fast", StringComparison.OrdinalIgnoreCase) || speedArg == "2")
+            {
+                _targetTimeSpeed = TimeSpeed.Fast;
+                _useUltraSpeedBoost = false;
+            }
+            else if (speedArg.Equals("Superfast", StringComparison.OrdinalIgnoreCase) || speedArg == "3")
             {
                 _targetTimeSpeed = TimeSpeed.Superfast;
                 _useUltraSpeedBoost = false;
@@ -336,6 +379,7 @@ public static class BenchmarkRunner
             postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnRootEntryUpdate)));
 
         harmony.Patch(AccessTools.Method(typeof(Root_Play), nameof(Root_Play.Update)),
+            prefix: _isFpsMode ? new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnRootPlayUpdatePrefix)) { priority = Priority.First } : null,
             postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnRootPlayUpdate)));
 
         if (_mode == "edgecases")
@@ -594,7 +638,14 @@ public static class BenchmarkRunner
             _stage = Stage.Warmup;
             _warmupStartTick = Find.TickManager.TicksGame;
             ConfigureBenchmarkSpeed();
-            if (_warmupTicks <= 0)
+            if (_isFpsMode)
+            {
+                _fpsColonyCenter = ComputeColonyCenter(Find.CurrentMap);
+                ApplyFpsCameraZoom(0);
+                _fpsWarmupElapsedFrames = 0;
+                Log.Message($"[RimTurbo Bench] Map loaded for FPS benchmark (Speed={_targetTimeSpeed}, TargetFrames={_targetMeasureFrames}, Center=({_fpsColonyCenter.x:F1},{_fpsColonyCenter.z:F1})). Running {_fpsWarmupFrames} warmup frames...");
+            }
+            else if (_warmupTicks <= 0)
             {
                 StartMeasurement();
             }
@@ -617,11 +668,31 @@ public static class BenchmarkRunner
 
         if (_stage == Stage.Finishing)
         {
-            FinishMeasurementAndShutdown();
+            if (_isFpsMode)
+            {
+                FinishFpsMeasurementAndShutdown();
+            }
+            else
+            {
+                FinishMeasurementAndShutdown();
+            }
             return;
         }
 
         ConfigureBenchmarkSpeed();
+
+        if (_isFpsMode)
+        {
+            if (_stage == Stage.Warmup)
+            {
+                _fpsWarmupElapsedFrames++;
+                if (_fpsWarmupElapsedFrames >= _fpsWarmupFrames)
+                {
+                    StartFpsMeasurement();
+                }
+            }
+            return;
+        }
 
         if (_stage == Stage.Warmup)
         {
@@ -943,7 +1014,7 @@ public static class BenchmarkRunner
         _measureStartTimestamp = Stopwatch.GetTimestamp();
         _stage = Stage.Measuring;
 
-        if (_mode == "profile")
+        if (RimTurboMod.ProfileActive)
         {
             DeepTickProfiler.BeginRecording();
         }
@@ -951,8 +1022,281 @@ public static class BenchmarkRunner
         Log.Message($"[RimTurbo Bench] Measuring {_targetMeasureTicks} ticks on '{_saveName}' (Mode={_mode}, Optimizations={RimTurboMod.OptimizationsActive})...");
     }
 
+    private static Vector3 ComputeColonyCenter(Map map)
+    {
+        if (map == null) return new Vector3(125f, 15f, 125f);
+        List<Pawn> colonists = map.mapPawns?.FreeColonistsSpawned;
+        float cx, cz;
+        if (colonists != null && colonists.Count > 0)
+        {
+            double sx = 0.0, sz = 0.0;
+            for (int i = 0; i < colonists.Count; i++)
+            {
+                IntVec3 pos = colonists[i].Position;
+                sx += pos.x;
+                sz += pos.z;
+            }
+            cx = (float)(sx / colonists.Count);
+            cz = (float)(sz / colonists.Count);
+        }
+        else
+        {
+            cx = map.Center.x;
+            cz = map.Center.z;
+        }
+        cx = Mathf.Clamp(cx, 20f, Math.Max(20f, map.Size.x - 20f));
+        cz = Mathf.Clamp(cz, 20f, Math.Max(20f, map.Size.z - 20f));
+        return new Vector3(cx, 15f, cz);
+    }
+
+    private static int ComputeZoomFrameQuota(int zoomIndex)
+    {
+        int baseQuota = Math.Max(1, _targetMeasureFrames / FpsZoomNames.Length);
+        if (zoomIndex == FpsZoomNames.Length - 1)
+        {
+            return Math.Max(1, _targetMeasureFrames - baseQuota * (FpsZoomNames.Length - 1));
+        }
+        return baseQuota;
+    }
+
+    private static void ApplyFpsCameraZoom(int zoomIndex)
+    {
+        CameraDriver cam = Find.CameraDriver;
+        if (cam == null) return;
+        float desired = FpsZoomSizes[zoomIndex];
+        float clamped = Mathf.Clamp(desired, cam.config.sizeRange.min, cam.config.sizeRange.max);
+        FpsAppliedZoomSizes[zoomIndex] = clamped;
+        cam.SetRootPosAndSize(_fpsColonyCenter, clamped);
+    }
+
+    private static void StartFpsMeasurement()
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+
+        FpsAllFrameMs.Clear();
+        for (int i = 0; i < FpsZoomFrameMs.Length; i++)
+        {
+            FpsZoomFrameMs[i].Clear();
+            FpsZoomAllocBytes[i] = 0L;
+        }
+
+        _errorCount = _startupErrorCount;
+        FirstErrors.Clear();
+        FirstErrors.AddRange(StartupErrors);
+        _snapshotStart = CaptureSnapshot(Find.CurrentMap);
+
+        _fpsZoomIndex = 0;
+        _fpsZoomMeasuredFrames = 0;
+        _fpsZoomTargetFrames = ComputeZoomFrameQuota(0);
+        _fpsSettleRemaining = FpsSettleFrames;
+        _fpsLastFrameTimestamp = 0L;
+        ApplyFpsCameraZoom(0);
+
+        _gen0Start = GC.CollectionCount(0);
+        _gen1Start = GC.CollectionCount(1);
+        _gen2Start = GC.CollectionCount(2);
+        _allocBytesStart = GC.GetTotalAllocatedBytes(precise: false);
+        _measureStartTick = Find.TickManager.TicksGame;
+        _measureStartFrame = Time.frameCount;
+        _measureStartTimestamp = Stopwatch.GetTimestamp();
+        _measureEndTimestamp = 0L;
+        _stage = Stage.Measuring;
+
+        if (RimTurboMod.ProfileActive)
+        {
+            DeepTickProfiler.BeginRecording();
+            DeepTickProfiler.SetRecordingPaused(true);
+        }
+
+        Log.Message($"[RimTurbo Bench] Measuring {_targetMeasureFrames} frames across {FpsZoomNames.Length} zoom states on '{_saveName}' (Speed={_targetTimeSpeed}, Optimizations={RimTurboMod.OptimizationsActive}, Profile={RimTurboMod.ProfileActive})...");
+    }
+
+    public static void OnRootPlayUpdatePrefix()
+    {
+        if (!_isFpsMode || _stage != Stage.Measuring) return;
+        if (LongEventHandler.AnyEventNowOrWaiting || Current.Game == null || Find.CurrentMap == null) return;
+
+        long now = Stopwatch.GetTimestamp();
+        if (_fpsSettleRemaining > 0)
+        {
+            _fpsSettleRemaining--;
+            if (_fpsSettleRemaining == 0)
+            {
+                _fpsLastFrameTimestamp = now;
+                _fpsZoomAllocStart = GC.GetTotalAllocatedBytes(precise: false);
+                if (RimTurboMod.ProfileActive)
+                {
+                    DeepTickProfiler.SetRecordingPaused(false);
+                }
+            }
+            return;
+        }
+
+        if (_fpsLastFrameTimestamp != 0L)
+        {
+            double frameMs = (now - _fpsLastFrameTimestamp) * 1000.0 / Stopwatch.Frequency;
+            FpsAllFrameMs.Add(frameMs);
+            FpsZoomFrameMs[_fpsZoomIndex].Add(frameMs);
+            _fpsZoomMeasuredFrames++;
+        }
+        _fpsLastFrameTimestamp = now;
+
+        if (_fpsZoomMeasuredFrames >= _fpsZoomTargetFrames)
+        {
+            FpsZoomAllocBytes[_fpsZoomIndex] = Math.Max(0L, GC.GetTotalAllocatedBytes(precise: false) - _fpsZoomAllocStart);
+            _fpsZoomIndex++;
+            if (_fpsZoomIndex >= FpsZoomNames.Length)
+            {
+                _measureEndTimestamp = now;
+                if (RimTurboMod.ProfileActive)
+                {
+                    DeepTickProfiler.SetRecordingPaused(true);
+                }
+                _stage = Stage.Finishing;
+            }
+            else
+            {
+                if (RimTurboMod.ProfileActive)
+                {
+                    DeepTickProfiler.SetRecordingPaused(true);
+                }
+                ApplyFpsCameraZoom(_fpsZoomIndex);
+                _fpsZoomMeasuredFrames = 0;
+                _fpsZoomTargetFrames = ComputeZoomFrameQuota(_fpsZoomIndex);
+                _fpsSettleRemaining = FpsSettleFrames;
+                _fpsLastFrameTimestamp = 0L;
+            }
+        }
+    }
+
+    private static (double meanMs, double p50Ms, double p95Ms, double p99Ms, double maxMs, double meanFps, double onePercentLowFps) ComputeFrameStats(List<double> samples)
+    {
+        if (samples == null || samples.Count == 0)
+        {
+            return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        }
+        List<double> sorted = samples.OrderBy(x => x).ToList();
+        int n = sorted.Count;
+        double sum = 0.0;
+        for (int i = 0; i < n; i++) sum += sorted[i];
+        double meanMs = sum / n;
+        double p50Ms = Percentile(sorted, 0.50);
+        double p95Ms = Percentile(sorted, 0.95);
+        double p99Ms = Percentile(sorted, 0.99);
+        double maxMs = sorted[n - 1];
+        double meanFps = meanMs > 0.00001 ? 1000.0 / meanMs : 0.0;
+
+        int worstCount = Math.Max(1, (int)Math.Ceiling(n * 0.01));
+        double worstSum = 0.0;
+        for (int i = n - worstCount; i < n; i++) worstSum += sorted[i];
+        double worst1PctMeanMs = worstSum / worstCount;
+        double onePercentLowFps = worst1PctMeanMs > 0.00001 ? 1000.0 / worst1PctMeanMs : 0.0;
+
+        return (meanMs, p50Ms, p95Ms, p99Ms, maxMs, meanFps, onePercentLowFps);
+    }
+
+    private static void FinishFpsMeasurementAndShutdown()
+    {
+        long endTimestamp = _measureEndTimestamp != 0L ? _measureEndTimestamp : Stopwatch.GetTimestamp();
+        if (RimTurboMod.ProfileActive)
+        {
+            DeepTickProfiler.EndRecording();
+        }
+        _stage = Stage.Done;
+        _ultraSpeedBoostField?.SetValue(null, false);
+
+        int measuredFrames = FpsAllFrameMs.Count;
+        int measuredTicks = Math.Max(0, Find.TickManager.TicksGame - _measureStartTick);
+        double wallSeconds = (endTimestamp - _measureStartTimestamp) / (double)Stopwatch.Frequency;
+        double measuredFrameSumMs = FpsAllFrameMs.Sum();
+
+        long gen0 = GC.CollectionCount(0) - _gen0Start;
+        long gen1 = GC.CollectionCount(1) - _gen1Start;
+        long gen2 = GC.CollectionCount(2) - _gen2Start;
+        long totalZoomAllocBytes = FpsZoomAllocBytes[0] + FpsZoomAllocBytes[1] + FpsZoomAllocBytes[2];
+        double allocKbPerFrame = (totalZoomAllocBytes / 1024.0) / Math.Max(1, measuredFrames);
+
+        var overall = ComputeFrameStats(FpsAllFrameMs);
+
+        var zoomBreakdown = new Dictionary<string, object>();
+        for (int i = 0; i < FpsZoomNames.Length; i++)
+        {
+            var zs = ComputeFrameStats(FpsZoomFrameMs[i]);
+            double zAllocKb = (FpsZoomAllocBytes[i] / 1024.0) / Math.Max(1, FpsZoomFrameMs[i].Count);
+            zoomBreakdown[FpsZoomNames[i]] = new Dictionary<string, object>
+            {
+                ["rootSize"] = Math.Round(FpsAppliedZoomSizes[i], 2),
+                ["frames"] = FpsZoomFrameMs[i].Count,
+                ["meanMs"] = Math.Round(zs.meanMs, 4),
+                ["p50Ms"] = Math.Round(zs.p50Ms, 4),
+                ["p95Ms"] = Math.Round(zs.p95Ms, 4),
+                ["p99Ms"] = Math.Round(zs.p99Ms, 4),
+                ["maxMs"] = Math.Round(zs.maxMs, 4),
+                ["meanFps"] = Math.Round(zs.meanFps, 2),
+                ["onePercentLowFps"] = Math.Round(zs.onePercentLowFps, 2),
+                ["allocKbPerFrame"] = Math.Round(zAllocKb, 2)
+            };
+        }
+
+        string outBase = _outputPath ?? Path.Combine(GenFilePaths.SaveDataFolderPath, $"bench_{_mode}_{_saveName}");
+        if (outBase.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            outBase = outBase.Substring(0, outBase.Length - 5);
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(outBase));
+
+        if (RimTurboMod.ProfileActive)
+        {
+            DeepTickProfiler.WriteReport(outBase + "_profile.md", measuredTicks, measuredFrames, measuredFrameSumMs);
+        }
+
+        bool noWindow = GenCommandLine.CommandLineArgPassed("NoWindow");
+        bool headless = GenCommandLine.CommandLineArgPassed("Headless");
+
+        var reportObj = new Dictionary<string, object>
+        {
+            ["timestampUtc"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+            ["rimworldVersion"] = VersionControl.CurrentVersionStringWithRev,
+            ["mode"] = _mode,
+            ["speed"] = _targetTimeSpeed.ToString(),
+            ["optimizationsActive"] = RimTurboMod.OptimizationsActive,
+            ["profileActive"] = RimTurboMod.ProfileActive,
+            ["saveName"] = _saveName,
+            ["headless"] = headless,
+            ["noWindow"] = noWindow,
+            ["windowed"] = !noWindow && !headless,
+            ["logicalProcessors"] = Environment.ProcessorCount,
+            ["measuredFrames"] = measuredFrames,
+            ["measuredTicks"] = measuredTicks,
+            ["wallSeconds"] = Math.Round(wallSeconds, 4),
+            ["meanMs"] = Math.Round(overall.meanMs, 4),
+            ["p50Ms"] = Math.Round(overall.p50Ms, 4),
+            ["p95Ms"] = Math.Round(overall.p95Ms, 4),
+            ["p99Ms"] = Math.Round(overall.p99Ms, 4),
+            ["maxMs"] = Math.Round(overall.maxMs, 4),
+            ["meanFps"] = Math.Round(overall.meanFps, 2),
+            ["onePercentLowFps"] = Math.Round(overall.onePercentLowFps, 2),
+            ["allocKbPerFrame"] = Math.Round(allocKbPerFrame, 2),
+            ["gcGen0"] = gen0,
+            ["gcGen1"] = gen1,
+            ["gcGen2"] = gen2,
+            ["errorCount"] = _errorCount,
+            ["firstErrors"] = FirstErrors,
+            ["zoomBreakdown"] = zoomBreakdown
+        };
+
+        string json = JsonSerializer.Serialize(reportObj, new JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(outBase + ".json", json, Encoding.UTF8);
+
+        Log.Message($"[RimTurbo Bench FPS] COMPLETE! Mean={overall.meanMs:F3}ms ({overall.meanFps:F1} FPS), P99={overall.p99Ms:F3}ms, 1%Low={overall.onePercentLowFps:F1} FPS, Alloc={allocKbPerFrame:F1}KB/frame, Frames={measuredFrames}, Ticks={measuredTicks}, Errors={_errorCount}");
+        Root.Shutdown();
+    }
+
     public static void OnDoSingleTickPrefix()
     {
+        if (_isFpsMode) return;
         if (_stage == Stage.Measuring)
         {
             _currentTickStartTimestamp = Stopwatch.GetTimestamp();
@@ -961,6 +1305,7 @@ public static class BenchmarkRunner
 
     public static void OnDoSingleTickPostfix()
     {
+        if (_isFpsMode) return;
         if (_stage == Stage.Warmup)
         {
             if (Find.TickManager != null && Find.TickManager.TicksGame - _warmupStartTick >= _warmupTicks)
@@ -989,7 +1334,7 @@ public static class BenchmarkRunner
     private static void FinishMeasurementAndShutdown()
     {
         long endTimestamp = _measureEndTimestamp != 0L ? _measureEndTimestamp : Stopwatch.GetTimestamp();
-        if (_mode == "profile")
+        if (RimTurboMod.ProfileActive)
         {
             DeepTickProfiler.EndRecording();
         }
@@ -1027,9 +1372,9 @@ public static class BenchmarkRunner
         }
         Directory.CreateDirectory(Path.GetDirectoryName(outBase));
 
-        if (_mode == "profile")
+        if (RimTurboMod.ProfileActive)
         {
-            DeepTickProfiler.WriteReport(outBase + "_profile.md", measuredTicks, measuredFrames);
+            DeepTickProfiler.WriteReport(outBase + "_profile.md", measuredTicks, measuredFrames, wallSeconds * 1000.0);
         }
 
         var reportObj = new Dictionary<string, object>

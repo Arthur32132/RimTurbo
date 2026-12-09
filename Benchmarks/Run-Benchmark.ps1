@@ -1,11 +1,15 @@
 param(
-    [ValidateSet("generate", "generate-multimap", "generate-scenario", "baseline", "profile", "optimized", "edgecases")]
+    [ValidateSet("generate", "generate-multimap", "generate-scenario", "baseline", "profile", "optimized", "edgecases", "fps", "fps_baseline")]
     [string]$Mode = "baseline",
     [string]$Save = "Bench100_Colony",
     [int]$Ticks = 2500,
+    [int]$Frames = 1200,
     [int]$Warmup = 150,
     [switch]$Headless,
+    [switch]$Windowed,
     [switch]$ProfileOpt,
+    [Alias("OptOff")]
+    [switch]$DisableOpt,
     [string]$Speed = "",
     [string]$AutoAssign = "",
     [string]$WorldSeed = "",
@@ -75,8 +79,15 @@ $prefsPath = Join-Path $configDir "Prefs.xml"
 </PrefsData>
 "@ | Set-Content -Path $prefsPath -Encoding UTF8
 
-$renderTag = if ($Headless) { "headless" } else { "fullloop" }
-$suffix = if ($Tag) { "_$Tag" } else { "" }
+$renderTag = if ($Headless) { "headless" } elseif ($Windowed) { "windowed" } else { "fullloop" }
+$isFpsMode = ($Mode -eq "fps" -or $Mode -eq "fps_baseline")
+$autoSuffix = ""
+if ($isFpsMode -and -not $Tag) {
+    if ($Speed) { $autoSuffix += "_$Speed" }
+    if ($DisableOpt -and $Mode -ne "fps_baseline") { $autoSuffix += "_optoff" }
+    if ($ProfileOpt) { $autoSuffix += "_prof" }
+}
+$suffix = if ($Tag) { "_$Tag" } else { $autoSuffix }
 $outBase = Join-Path $resultsDir "${Mode}_${Save}_${renderTag}${suffix}"
 
 $exePath = Join-Path $rimworldRoot "RimWorld.exe"
@@ -93,14 +104,29 @@ $argList = @(
     "`"-rimturbo-out=$outBase`""
 )
 
+if ($isFpsMode) {
+    $argList += "`"-rimturbo-frames=$Frames`""
+}
+
 if ($Headless) {
     $argList += "-Headless"
+} elseif ($Windowed) {
+    $argList += "-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "0"
 } else {
     $argList += "-NoWindow"
 }
 
+if ($DisableOpt) {
+    $argList += "-rimturbo-optoff"
+}
+
 if ($ProfileOpt) {
-    $argList += "-rimturbo-opt"
+    if (-not $DisableOpt -and $Mode -ne "fps_baseline") {
+        $argList += "-rimturbo-opt"
+    }
+    if ($isFpsMode) {
+        $argList += "-rimturbo-profile"
+    }
 }
 
 if ($Speed) {
