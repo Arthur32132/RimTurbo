@@ -132,6 +132,7 @@ public static class ParallelPreTickEngine
     private static readonly Action<Mote> CallMoteTick = MiMoteTick.CreateDelegate<Action<Mote>>();
     private static volatile bool _hasExtMoteTick;
 
+    private static readonly MethodInfo MiTickListTick = AccessTools.Method(typeof(TickList), nameof(TickList.Tick));
     private static readonly MethodInfo MiWorldPawnsTick = AccessTools.Method(typeof(WorldPawns), nameof(WorldPawns.WorldPawnsTick));
     private static readonly MethodInfo MiWorldPawnsShouldMothball = AccessTools.Method(typeof(WorldPawns), "ShouldMothball");
     private static readonly MethodInfo MiWorldPawnsDefPreventingMothball = AccessTools.Method(typeof(WorldPawns), "DefPreventingMothball");
@@ -139,6 +140,9 @@ public static class ParallelPreTickEngine
     private static readonly MethodInfo MiWorldPawnsDoMothball = AccessTools.Method(typeof(WorldPawns), "DoMothballProcessing");
     private static readonly MethodInfo MiWorldPawnsGetSituation = AccessTools.Method(typeof(WorldPawns), nameof(WorldPawns.GetSituation));
     private static readonly MethodInfo MiCurrentInstantBeauty = AccessTools.Method(typeof(Need_Beauty), nameof(Need_Beauty.CurrentInstantBeauty));
+    private static readonly MethodInfo MiBeautyCurInstantLevel = AccessTools.PropertyGetter(typeof(Need_Beauty), nameof(Need_Beauty.CurInstantLevel));
+    private static readonly MethodInfo MiLevelFromBeauty = AccessTools.Method(typeof(Need_Beauty), "LevelFromBeauty");
+    private static volatile bool _hasExtTickListTick;
     private static volatile bool _hasExtCurrentInstantBeauty;
 
     private static volatile bool _hasExtWorldPawnsTick;
@@ -147,7 +151,11 @@ public static class ParallelPreTickEngine
     public static void RefreshExternalPatchFlags()
     {
         _hasExtMoteTick = ModCompatibility.HasExternalHarmonyPatch(MiMoteTick);
-        _hasExtCurrentInstantBeauty = ModCompatibility.HasExternalHarmonyPatch(MiCurrentInstantBeauty);
+        _hasExtTickListTick = ModCompatibility.HasExternalHarmonyPatch(MiTickListTick);
+        _hasExtCurrentInstantBeauty =
+            ModCompatibility.HasExternalHarmonyPatch(MiCurrentInstantBeauty) ||
+            ModCompatibility.HasExternalHarmonyPatch(MiBeautyCurInstantLevel) ||
+            ModCompatibility.HasExternalHarmonyPatch(MiLevelFromBeauty);
         _hasExtWorldPawnsTick =
             ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsTick) ||
             ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsShouldAutoTendTo) ||
@@ -158,6 +166,7 @@ public static class ParallelPreTickEngine
             ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsGetSituation);
         Array.Clear(ToilSafeCache, 0, ToilSafeCache.Length);
         MethodWorkerSafeCache.Clear();
+        ValidatedDelegateCache.Clear();
         WorkerThreadSafetyAuditor.ClearCache();
     }
 
@@ -169,15 +178,16 @@ public static class ParallelPreTickEngine
 
     // Diagnostic counters for DeepTickProfiler
     internal static long DiagStepKindCandidate, DiagStepBuilt, DiagVerifyWarmOnly, DiagMainDirect;
-    internal static long DiagFullStepDone, DiagLightCommitDone, DiagFallbackEndFail, DiagFallbackStagger, DiagFallbackCatch;
+    internal static long DiagFullStepDone, DiagLightCommitDone, DiagFallbackEndFail, DiagFallbackStagger, DiagFallbackCatch, DiagWarmCatch;
     internal static long DiagPartitionSwTicks, DiagPostCommitSwTicks, DiagMainPawnSwTicks, DiagMainNonPawnSwTicks, DiagMainNonPawnCalls;
-    internal static string DiagFirstCatchError;
+    internal static string DiagFirstCatchError, DiagFirstWarmCatchError;
 
     public static void OnMapDeinited()
     {
         Array.Clear(EndCheckPassedTick, 0, EndCheckPassedTick.Length);
         Array.Clear(EndCheckPawnId, 0, EndCheckPawnId.Length);
         Array.Clear(ToilSafeCache, 0, ToilSafeCache.Length);
+        ValidatedDelegateCache.Clear();
         Array.Clear(_parallelItems, 0, _parallelItems.Length);
         Array.Clear(_mainThreadThings, 0, _mainThreadThings.Length);
     }
@@ -390,7 +400,7 @@ public static class ParallelPreTickEngine
     // --- Fused Multi-Core TickList.Tick() for TickerType.Normal ---
     public static bool TickListTickPrefix(TickList __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _hasExtTickListTick) return true;
         if (FieldAccess.TickListType(__instance) != TickerType.Normal) return true;
         if (DebugSettings.fastEcology) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
@@ -1921,9 +1931,20 @@ public static class ParallelPreTickEngine
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WarmStatIfUncached(Pawn pawn, StatDef stat, int ticksGame)
     {
-        if (stat != null && RimTurboMod.Settings.enableStatCaching && !FastStatCache.IsThingStatCachedInL2(pawn, stat, ticksGame))
+        if (stat != null && FastStatCache.CanWarmStatOnWorker(stat) && !FastStatCache.IsThingStatCachedInL2(pawn, stat, ticksGame))
         {
-            _ = pawn.GetStatValue(stat);
+            try
+            {
+                _ = pawn.GetStatValue(stat);
+            }
+            catch (Exception ex)
+            {
+                if (TurboSpinPool.RecordProfileTimings)
+                {
+                    Interlocked.Increment(ref DiagWarmCatch);
+                    DiagFirstWarmCatchError ??= $"Stat:{stat.defName}:{ex.GetType().Name}:{ex.Message}";
+                }
+            }
         }
     }
 
@@ -1969,26 +1990,26 @@ public static class ParallelPreTickEngine
                 }
             }
 
-            try
+            if ((warm & WarmFlags.MoveStat) != 0) WarmStatIfUncached(pawn, StatDefOf.MoveSpeed, ticksGame);
+            if ((warm & WarmFlags.WorkStats) != 0)
             {
-                if ((warm & WarmFlags.MoveStat) != 0) WarmStatIfUncached(pawn, StatDefOf.MoveSpeed, ticksGame);
-                if ((warm & WarmFlags.WorkStats) != 0)
-                {
-                    WarmStatIfUncached(pawn, StatDefOf.WorkSpeedGlobal, ticksGame);
-                    WarmStatIfUncached(pawn, StatDefOf.GlobalLearningFactor, ticksGame);
-                    if (item.JobStat != null) WarmStatIfUncached(pawn, item.JobStat, ticksGame);
-                }
-                if ((warm & WarmFlags.IntervalStats) != 0)
-                {
-                    WarmStatIfUncached(pawn, StatDefOf.ComfyTemperatureMin, ticksGame);
-                    WarmStatIfUncached(pawn, StatDefOf.ComfyTemperatureMax, ticksGame);
-                    WarmStatIfUncached(pawn, StatDefOf.MaxNutrition, ticksGame);
-                    if (pawn.RaceProps.Humanlike) WarmStatIfUncached(pawn, StatDefOf.MentalBreakThreshold, ticksGame);
-                    if (pawn.needs?.rest != null) WarmStatIfUncached(pawn, StatDefOf.RestFallRateFactor, ticksGame);
-                    if (pawn.needs?.joy != null) WarmStatIfUncached(pawn, StatDefOf.JoyFallRateFactor, ticksGame);
-                    if (pawn.health?.hediffSet?.hediffs.Count > 0) WarmStatIfUncached(pawn, StatDefOf.InjuryHealingFactor, ticksGame);
-                }
-                if ((warm & WarmFlags.Beauty) != 0)
+                WarmStatIfUncached(pawn, StatDefOf.WorkSpeedGlobal, ticksGame);
+                WarmStatIfUncached(pawn, StatDefOf.GlobalLearningFactor, ticksGame);
+                if (item.JobStat != null) WarmStatIfUncached(pawn, item.JobStat, ticksGame);
+            }
+            if ((warm & WarmFlags.IntervalStats) != 0)
+            {
+                WarmStatIfUncached(pawn, StatDefOf.ComfyTemperatureMin, ticksGame);
+                WarmStatIfUncached(pawn, StatDefOf.ComfyTemperatureMax, ticksGame);
+                WarmStatIfUncached(pawn, StatDefOf.MaxNutrition, ticksGame);
+                if (pawn.RaceProps.Humanlike) WarmStatIfUncached(pawn, StatDefOf.MentalBreakThreshold, ticksGame);
+                if (pawn.needs?.rest != null) WarmStatIfUncached(pawn, StatDefOf.RestFallRateFactor, ticksGame);
+                if (pawn.needs?.joy != null) WarmStatIfUncached(pawn, StatDefOf.JoyFallRateFactor, ticksGame);
+                if (pawn.health?.hediffSet?.hediffs.Count > 0) WarmStatIfUncached(pawn, StatDefOf.InjuryHealingFactor, ticksGame);
+            }
+            if ((warm & WarmFlags.Beauty) != 0)
+            {
+                try
                 {
                     Need_Beauty nb = pawn.needs?.beauty;
                     if (nb != null && FieldAccess.NeedBeautyLastTick(nb) != ticksGame)
@@ -2000,23 +2021,71 @@ public static class ParallelPreTickEngine
                         FieldAccess.NeedBeautyLastTick(nb) = ticksGame;
                     }
                 }
-                if ((warm & WarmFlags.RoomSize) != 0)
+                catch (Exception ex)
+                {
+                    if (TurboSpinPool.RecordProfileTimings)
+                    {
+                        Interlocked.Increment(ref DiagWarmCatch);
+                        DiagFirstWarmCatchError ??= $"Beauty:{ex.GetType().Name}:{ex.Message}";
+                    }
+                }
+            }
+            if ((warm & WarmFlags.RoomSize) != 0)
+            {
+                try
                 {
                     _ = FastColonyThoughtCache.ComputeSpacePerceptibleThreadSafe(pawn, ticksGame);
                 }
-                if ((warm & WarmFlags.Style) != 0 && pawn.Ideo != null && pawn.Spawned)
+                catch (Exception ex)
+                {
+                    if (TurboSpinPool.RecordProfileTimings)
+                    {
+                        Interlocked.Increment(ref DiagWarmCatch);
+                        DiagFirstWarmCatchError ??= $"RoomSize:{ex.GetType().Name}:{ex.Message}";
+                    }
+                }
+            }
+            if ((warm & WarmFlags.Style) != 0 && pawn.Ideo != null && pawn.Spawned)
+            {
+                try
                 {
                     _ = MapSpatialCache.ComputeStyleDominanceFast(pawn.Position, pawn.Position, pawn.Map, pawn.Ideo, ticksGame);
                 }
-                if ((warm & WarmFlags.SituationalThoughts) != 0)
+                catch (Exception ex)
                 {
-                    FastPawnTickPatches.PreEvaluateThoughtsOnWorker(pawn, ticksGame, workIndex);
-                    FastColonyThoughtCache.PreObserveOnWorker(pawn, ticksGame, workIndex);
+                    if (TurboSpinPool.RecordProfileTimings)
+                    {
+                        Interlocked.Increment(ref DiagWarmCatch);
+                        DiagFirstWarmCatchError ??= $"Style:{ex.GetType().Name}:{ex.Message}";
+                    }
                 }
             }
-            catch
+            if ((warm & WarmFlags.SituationalThoughts) != 0)
             {
-                // Ignore warm failure; main thread will compute if needed
+                try
+                {
+                    FastPawnTickPatches.PreEvaluateThoughtsOnWorker(pawn, ticksGame, workIndex);
+                }
+                catch (Exception ex)
+                {
+                    if (TurboSpinPool.RecordProfileTimings)
+                    {
+                        Interlocked.Increment(ref DiagWarmCatch);
+                        DiagFirstWarmCatchError ??= $"Thoughts:{ex.GetType().Name}:{ex.Message}";
+                    }
+                }
+                try
+                {
+                    FastColonyThoughtCache.PreObserveOnWorker(pawn, ticksGame, workIndex);
+                }
+                catch (Exception ex)
+                {
+                    if (TurboSpinPool.RecordProfileTimings)
+                    {
+                        Interlocked.Increment(ref DiagWarmCatch);
+                        DiagFirstWarmCatchError ??= $"Observe:{ex.GetType().Name}:{ex.Message}";
+                    }
+                }
             }
         }
 

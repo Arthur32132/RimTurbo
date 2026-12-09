@@ -9482,6 +9482,84 @@ public static class BenchmarkRunner
                             int errMulti = _errorCount;
                             for (int k = 0; k < 30; k++) Find.TickManager.DoSingleTick();
                             liveMultiOk = _errorCount == errMulti;
+
+                            // Bug 1 & Bug 2 regression checks:
+                            // (a) When enableStatCaching == false, IsThingStatCachedInL2 MUST return false (NOT true!) so CanSkipHealth60TickOnWorker defers cleanly!
+                            ModCompatibility.MultiFloorSingleMapActive = false;
+                            RimTurboMod.Settings.enableStatCaching = false;
+                            int tNow47 = Find.TickManager.TicksGame;
+                            bool l2OffFalse = !FastStatCache.IsThingStatCachedInL2(sampleCol47, StatDefOf.ComfyTemperatureMin, tNow47);
+                            bool skip60OffFalse = !FastPawnTickPatches.CanSkipHealth60TickOnWorker(sampleCol47, sampleCol47.health, sampleCol47.health.hediffSet.hediffs, map, tNow47);
+
+                            // (b) External Harmony Postfix on StatWorker.GetValue(Thing) + Prefix on GenTemperature.ComfortableTemperatureRange
+                            //     MUST NEVER execute on worker threads even on warm L1/L2 cache hits!
+                            RimTurboMod.Settings.enableStatCaching = true;
+                            _ = sampleCol47.GetStatValue(StatDefOf.MoveSpeed); // Prime L1 & L2
+                            _ = sampleCol47.ComfortableTemperatureRange();     // Prime ComfyTempCache
+                            const string compatId47 = "test.stage5.workerstat";
+                            var h47 = new Harmony(compatId47);
+                            _extStatWorkerHits47 = 0;
+                            _extComfyWorkerHits47 = 0;
+                            bool extStatHitDeferred = false, extComfyDeferred = false, extSkip60Blocked = false, extStatAuditBlocked = false;
+                            try
+                            {
+                                var miStatGetThing47 = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetValue), new[] { typeof(Thing), typeof(bool), typeof(int) });
+                                var miComfy47 = AccessTools.Method(typeof(GenTemperature), nameof(GenTemperature.ComfortableTemperatureRange), new[] { typeof(Pawn) });
+                                h47.Patch(miStatGetThing47, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtStatWorkerHit47)));
+                                h47.Patch(miComfy47, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtComfyWorkerHit47)) { priority = Priority.Last - 500 });
+                                ModCompatibility.RefreshAllExternalPatchFlags();
+
+                                extStatAuditBlocked = FastStatCache.HasExternalStatWorkerPatch &&
+                                                      !WorkerThreadSafetyAuditor.IsMethodGraphWorkerSafe(miStatGetThing47) &&
+                                                      !WorkerThreadSafetyAuditor.IsMethodGraphWorkerSafe(miComfy47);
+                                extSkip60Blocked = !FastPawnTickPatches.CanSkipHealth60TickOnWorker(sampleCol47, sampleCol47.health, sampleCol47.health.hediffSet.hediffs, map, Find.TickManager.TicksGame);
+
+                                ParallelPreTickEngine.InParallelPhase = true;
+                                try { _ = sampleCol47.GetStatValue(StatDefOf.MoveSpeed); }
+                                catch (Exception ex) { extStatHitDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                                try { _ = sampleCol47.ComfortableTemperatureRange(); }
+                                catch (Exception ex) { extComfyDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                                ParallelPreTickEngine.InParallelPhase = false;
+                                extStatHitDeferred &= (_extStatWorkerHits47 == 0);
+                                extComfyDeferred &= (_extComfyWorkerHits47 == 0);
+                            }
+                            finally
+                            {
+                                ParallelPreTickEngine.InParallelPhase = false;
+                                h47.UnpatchAll(compatId47);
+                                ModCompatibility.RefreshAllExternalPatchFlags();
+                            }
+                            liveMultiOk &= l2OffFalse && skip60OffFalse && extStatHitDeferred && extComfyDeferred && extSkip60Blocked && extStatAuditBlocked;
+
+                            // Bug 8 regression check: immutable sub-stat (StuffPower_Insulation_Cold via ComfyTemperatureMin on clothed colonist)
+                            // MUST warm cleanly on worker via GetValueReqPrefix L1/L2 cache with ZERO DeferToMainThreadSignal throw!
+                            Pawn clothedCol47 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p != null && p.Spawned && !p.Dead && p.apparel != null && p.apparel.WornApparel.Any(a => a.Stuff != null)) ?? sampleCol47;
+                            float expectedComfyMin47 = clothedCol47.GetStatValue(StatDefOf.ComfyTemperatureMin);
+                            FastStatCache.BumpThingVersion(clothedCol47);
+                            if (clothedCol47.apparel != null)
+                            {
+                                foreach (Apparel ap47 in clothedCol47.apparel.WornApparel)
+                                {
+                                    FastStatCache.BumpThingVersion(ap47);
+                                }
+                            }
+                            bool immWorkerWarmOk = false;
+                            ParallelPreTickEngine.InParallelPhase = true;
+                            try
+                            {
+                                float workerComfyMin47 = clothedCol47.GetStatValue(StatDefOf.ComfyTemperatureMin);
+                                immWorkerWarmOk = Mathf.Abs(workerComfyMin47 - expectedComfyMin47) < 0.001f &&
+                                                  FastStatCache.IsThingStatCachedInL2(clothedCol47, StatDefOf.ComfyTemperatureMin, Find.TickManager.TicksGame);
+                            }
+                            catch
+                            {
+                                immWorkerWarmOk = false;
+                            }
+                            finally
+                            {
+                                ParallelPreTickEngine.InParallelPhase = false;
+                            }
+                            liveMultiOk &= immWorkerWarmOk;
                         }
                         finally
                         {
@@ -9603,6 +9681,23 @@ public static class BenchmarkRunner
                                     styleDictGuardOk = styleMissedDeferred && (styleDictCheck == null || !styleDictCheck.ContainsKey(probeStyleDef));
                                 }
 
+                                // Bug 4: Also verify District.Neighbors, Region.CellCount, Region.DangerFor defer cleanly during InParallelPhase!
+                                Region r0 = d0.Regions.FirstOrDefault();
+                                bool extraRoomGuardsOk = true;
+                                if (r0 != null)
+                                {
+                                    bool dnDef = false, rdDef = false, rcDef = false;
+                                    try { _ = d0.Neighbors; } catch (Exception ex) { dnDef = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                                    try { _ = r0.DangerFor(sampleCol47); } catch (Exception ex) { rdDef = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                                    int origRegCells = FieldAccess.RegionCachedCellCount(r0);
+                                    FieldAccess.RegionCachedCellCount(r0) = -1;
+                                    try { _ = r0.CellCount; } catch (Exception ex) { rcDef = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                                    bool regUntouched = FieldAccess.RegionCachedCellCount(r0) == -1;
+                                    FieldAccess.RegionCachedCellCount(r0) = origRegCells;
+                                    extraRoomGuardsOk = dnDef && rdDef && rcDef && regUntouched;
+                                }
+                                styleDictGuardOk &= extraRoomGuardsOk;
+
                                 System.Threading.Tasks.Parallel.For(0, 32, workerIdx =>
                                 {
                                     try
@@ -9633,7 +9728,74 @@ public static class BenchmarkRunner
                             }
 
                             bool tmpRegionsUntouched = FieldAccess.RoomTmpRegions(testRoom47).Count == 0;
-                            crit4And5RoomStyleOk = dirtyGuardsOk && dirtyNonDeferErrs == 0 && styleDictGuardOk && cleanNonDeferErrs == 0 && tmpRegionsUntouched;
+
+                            // Bug 3 regression check: styled building whose ThingDef is NOT styled by ideo47 must evaluate
+                            // cleanly on workers (ideoStyle == null) with ZERO DeferToMainThreadSignal thrashing!
+                            bool nonIdeoStyleNoThrashOk = true;
+                            if (ModsConfig.IdeologyActive && ideo47?.style != null)
+                            {
+                                ThingDef unstyledByIdeoDef = null;
+                                ThingStyleDef foreignStyleDef = null;
+                                foreach (StyleCategoryDef sc in DefDatabase<StyleCategoryDef>.AllDefsListForReading)
+                                {
+                                    if (sc?.thingDefStyles == null) continue;
+                                    foreach (ThingDefStyle tds in sc.thingDefStyles)
+                                    {
+                                        if (tds?.ThingDef != null && tds.StyleDef != null &&
+                                            tds.ThingDef.category == ThingCategory.Building &&
+                                            tds.ThingDef.Size == IntVec2.One &&
+                                            !MapSpatialCache.DoesIdeoHaveStyleCategoryForDef(ideo47, tds.ThingDef))
+                                        {
+                                            unstyledByIdeoDef = tds.ThingDef;
+                                            foreignStyleDef = tds.StyleDef;
+                                            break;
+                                        }
+                                    }
+                                    if (unstyledByIdeoDef != null) break;
+                                }
+                                IntVec3 freeRoomCell = testRoom47.Cells.FirstOrDefault(c => c.Standable(map) && c.GetEdifice(map) == null);
+                                if (unstyledByIdeoDef != null && foreignStyleDef != null && freeRoomCell.IsValid)
+                                {
+                                    Thing foreignStyled = null;
+                                    try
+                                    {
+                                        ThingDef stuff47 = unstyledByIdeoDef.MadeFromStuff ? GenStuff.DefaultStuffFor(unstyledByIdeoDef) : null;
+                                        foreignStyled = ThingMaker.MakeThing(unstyledByIdeoDef, stuff47);
+                                        foreignStyled.SetStyleDef(foreignStyleDef);
+                                        GenSpawn.Spawn(foreignStyled, freeRoomCell, map);
+                                        FieldAccess.IdeoStyleForThingDef(ideo47.style)?.Remove(unstyledByIdeoDef);
+                                        // Warm StyleDominance stat once on Main Thread so only the style lookup itself is exercised
+                                        _ = foreignStyled.GetStatValue(StatDefOf.StyleDominance);
+                                        MapSpatialCache.GetOrCreate(map).RoomStyleCache.Clear();
+                                        MapSpatialCache.GetOrCreate(map).StyleEpoch++;
+
+                                        bool threwOnWorker = false;
+                                        float workerScore = 0f;
+                                        ParallelPreTickEngine.InParallelPhase = true;
+                                        try
+                                        {
+                                            workerScore = MapSpatialCache.ComputeStyleDominanceFast(testRoomCell47, testRoomCell47, map, ideo47, ticks47);
+                                        }
+                                        catch
+                                        {
+                                            threwOnWorker = true;
+                                        }
+                                        finally
+                                        {
+                                            ParallelPreTickEngine.InParallelPhase = false;
+                                        }
+                                        MapSpatialCache.GetOrCreate(map).RoomStyleCache.Clear();
+                                        MapSpatialCache.GetOrCreate(map).StyleEpoch++;
+                                        float mainScore = MapSpatialCache.ComputeStyleDominanceFast(testRoomCell47, testRoomCell47, map, ideo47, ticks47);
+                                        nonIdeoStyleNoThrashOk = !threwOnWorker && Mathf.Abs(workerScore - mainScore) < 0.01f;
+                                    }
+                                    finally
+                                    {
+                                        if (foreignStyled != null && !foreignStyled.Destroyed) { if (foreignStyled.Spawned) foreignStyled.DeSpawn(); foreignStyled.Destroy(); }
+                                    }
+                                }
+                            }
+                            crit4And5RoomStyleOk = dirtyGuardsOk && dirtyNonDeferErrs == 0 && styleDictGuardOk && cleanNonDeferErrs == 0 && tmpRegionsUntouched && nonIdeoStyleNoThrashOk;
                         }
 
                         // 47c. CRITICAL-1: Sentinel-corruption guards on Pawn_GeneTracker, SkillRecord, Pawn.GetDisabledWorkTypes
@@ -9643,13 +9805,15 @@ public static class BenchmarkRunner
                             var origCachedGenes = sampleCol47.genes != null ? FieldAccess.GeneTrackerCachedGenes(sampleCol47.genes) : null;
                             var origBioAge = sampleCol47.genes != null ? FieldAccess.GeneTrackerCachedGenesAffectAge(sampleCol47.genes) : null;
                             var origCustXeno = sampleCol47.genes != null ? FieldAccess.GeneTrackerCachedHasCustomXenotype(sampleCol47.genes) : null;
+                            var origTattoos = sampleCol47.genes != null ? FieldAccess.GeneTrackerCachedTattoosVisible(sampleCol47.genes) : null;
+                            var origHasWater = sampleCol47.genes != null && FieldAccess.GeneTrackerHasCachedWaterCost(sampleCol47.genes);
                             var origApt = FieldAccess.SkillRecordAptitudeCached(testSkill47);
                             var origTotDis = FieldAccess.SkillRecordCachedTotallyDisabled(testSkill47);
                             var origPermDis = FieldAccess.SkillRecordCachedPermanentlyDisabled(testSkill47);
                             var origDisWork = FieldAccess.PawnCachedDisabledWorkTypes(sampleCol47);
                             var origDisWorkPerm = FieldAccess.PawnCachedDisabledWorkTypesPermanent(sampleCol47);
 
-                            bool bioDeferred = true, custXenoDeferred = true, aptDeferred = false, totDisDeferred = false, permDisDeferred = false, disWorkDeferred = false, disWorkPermDeferred = false;
+                            bool bioDeferred = true, custXenoDeferred = true, tatDeferred = true, waterDeferred = true, aptDeferred = false, totDisDeferred = false, permDisDeferred = false, disWorkDeferred = false, disWorkPermDeferred = false;
                             bool noSentinelCorrupt = false;
                             try
                             {
@@ -9658,6 +9822,8 @@ public static class BenchmarkRunner
                                     FieldAccess.GeneTrackerCachedGenes(sampleCol47.genes) = null;
                                     FieldAccess.GeneTrackerCachedGenesAffectAge(sampleCol47.genes) = null;
                                     FieldAccess.GeneTrackerCachedHasCustomXenotype(sampleCol47.genes) = null;
+                                    FieldAccess.GeneTrackerCachedTattoosVisible(sampleCol47.genes) = null;
+                                    FieldAccess.GeneTrackerHasCachedWaterCost(sampleCol47.genes) = false;
                                 }
                                 FieldAccess.SkillRecordAptitudeCached(testSkill47) = null;
                                 FieldAccess.SkillRecordCachedTotallyDisabled(testSkill47) = BoolUnknown.Unknown;
@@ -9672,8 +9838,12 @@ public static class BenchmarkRunner
                                     {
                                         bioDeferred = false;
                                         custXenoDeferred = false;
+                                        tatDeferred = false;
+                                        waterDeferred = false;
                                         try { _ = sampleCol47.genes.BiologicalAgeTickFactor; } catch (Exception ex) { bioDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
                                         try { _ = sampleCol47.genes.CustomXenotype; } catch (Exception ex) { custXenoDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                                        try { _ = sampleCol47.genes.TattoosVisible; } catch (Exception ex) { tatDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                                        try { _ = sampleCol47.genes.WaterCellCost; } catch (Exception ex) { waterDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
                                     }
                                     try { _ = testSkill47.Aptitude; } catch (Exception ex) { aptDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
                                     try { _ = testSkill47.TotallyDisabled; } catch (Exception ex) { totDisDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
@@ -9690,7 +9860,9 @@ public static class BenchmarkRunner
                                 noSentinelCorrupt =
                                     (sampleCol47.genes == null || !ModLister.BiotechInstalled ||
                                      (FieldAccess.GeneTrackerCachedGenesAffectAge(sampleCol47.genes) == null &&
-                                      FieldAccess.GeneTrackerCachedHasCustomXenotype(sampleCol47.genes) == null)) &&
+                                      FieldAccess.GeneTrackerCachedHasCustomXenotype(sampleCol47.genes) == null &&
+                                      FieldAccess.GeneTrackerCachedTattoosVisible(sampleCol47.genes) == null &&
+                                      !FieldAccess.GeneTrackerHasCachedWaterCost(sampleCol47.genes))) &&
                                     FieldAccess.SkillRecordAptitudeCached(testSkill47) == null &&
                                     FieldAccess.SkillRecordCachedTotallyDisabled(testSkill47) == BoolUnknown.Unknown &&
                                     FieldAccess.SkillRecordCachedPermanentlyDisabled(testSkill47) == BoolUnknown.Unknown &&
@@ -9702,6 +9874,8 @@ public static class BenchmarkRunner
                                 {
                                     _ = sampleCol47.genes.BiologicalAgeTickFactor;
                                     _ = sampleCol47.genes.CustomXenotype;
+                                    _ = sampleCol47.genes.TattoosVisible;
+                                    _ = sampleCol47.genes.WaterCellCost;
                                 }
                                 _ = testSkill47.Aptitude;
                                 _ = testSkill47.TotallyDisabled;
@@ -9712,7 +9886,7 @@ public static class BenchmarkRunner
                                                FieldAccess.PawnCachedDisabledWorkTypes(sampleCol47) != null &&
                                                FieldAccess.PawnCachedDisabledWorkTypesPermanent(sampleCol47) != null;
 
-                                crit1SentinelOk = bioDeferred && custXenoDeferred && aptDeferred && totDisDeferred && permDisDeferred && disWorkDeferred && disWorkPermDeferred && noSentinelCorrupt && repopOk;
+                                crit1SentinelOk = bioDeferred && custXenoDeferred && tatDeferred && waterDeferred && aptDeferred && totDisDeferred && permDisDeferred && disWorkDeferred && disWorkPermDeferred && noSentinelCorrupt && repopOk;
                             }
                             finally
                             {
@@ -9722,6 +9896,8 @@ public static class BenchmarkRunner
                                     if (FieldAccess.GeneTrackerCachedGenes(sampleCol47.genes) == null) FieldAccess.GeneTrackerCachedGenes(sampleCol47.genes) = origCachedGenes;
                                     if (!FieldAccess.GeneTrackerCachedGenesAffectAge(sampleCol47.genes).HasValue) FieldAccess.GeneTrackerCachedGenesAffectAge(sampleCol47.genes) = origBioAge;
                                     if (!FieldAccess.GeneTrackerCachedHasCustomXenotype(sampleCol47.genes).HasValue) FieldAccess.GeneTrackerCachedHasCustomXenotype(sampleCol47.genes) = origCustXeno;
+                                    if (!FieldAccess.GeneTrackerCachedTattoosVisible(sampleCol47.genes).HasValue) FieldAccess.GeneTrackerCachedTattoosVisible(sampleCol47.genes) = origTattoos;
+                                    if (!FieldAccess.GeneTrackerHasCachedWaterCost(sampleCol47.genes)) FieldAccess.GeneTrackerHasCachedWaterCost(sampleCol47.genes) = origHasWater;
                                 }
                                 if (!FieldAccess.SkillRecordAptitudeCached(testSkill47).HasValue) FieldAccess.SkillRecordAptitudeCached(testSkill47) = origApt;
                                 if (FieldAccess.SkillRecordCachedTotallyDisabled(testSkill47) == BoolUnknown.Unknown) FieldAccess.SkillRecordCachedTotallyDisabled(testSkill47) = origTotDis;
@@ -9746,6 +9922,14 @@ public static class BenchmarkRunner
                                 }
                             }
                         }
+                        // Transitive statFactors propagation (PlantWorkSpeed & ConstructionSpeed depend on WorkSpeedGlobal)
+                        if (!FastStatCache.IsStatMarkedWorkerUnsafe(StatDefOf.PlantWorkSpeed) ||
+                            FastStatCache.CanWarmStatOnWorker(StatDefOf.PlantWorkSpeed) ||
+                            !FastStatCache.IsStatMarkedWorkerUnsafe(StatDefOf.ConstructionSpeed) ||
+                            FastStatCache.CanWarmStatOnWorker(StatDefOf.ConstructionSpeed))
+                        {
+                            allOverseerStatsUnsafe = false;
+                        }
 
                         bool traitsSortedDeferred = false;
                         bool ideoPrefXenoDeferred = true;
@@ -9761,21 +9945,36 @@ public static class BenchmarkRunner
                             {
                                 var origPref = FieldAccess.IdeoCachedPreferredXenotypes(sampleCol47.Ideo);
                                 var origPrefCust = FieldAccess.IdeoCachedPreferredCustomXenotypes(sampleCol47.Ideo);
+                                var origVen = FieldAccess.IdeoCachedVeneratedAnimals(sampleCol47.Ideo);
+                                int origScars = FieldAccess.IdeoRequiredScarsCached(sampleCol47.Ideo);
+                                int origBelievers = FieldAccess.IdeoColonistBelieverCountCached(sampleCol47.Ideo);
                                 try
                                 {
                                     FieldAccess.IdeoCachedPreferredXenotypes(sampleCol47.Ideo) = null;
                                     FieldAccess.IdeoCachedPreferredCustomXenotypes(sampleCol47.Ideo) = null;
-                                    bool p1 = false, p2 = false;
+                                    FieldAccess.IdeoCachedVeneratedAnimals(sampleCol47.Ideo) = null;
+                                    FieldAccess.IdeoRequiredScarsCached(sampleCol47.Ideo) = -1;
+                                    FieldAccess.IdeoColonistBelieverCountCached(sampleCol47.Ideo) = -1;
+                                    bool p1 = false, p2 = false, p3 = false, p4 = false, p5 = false;
                                     try { _ = sampleCol47.Ideo.PreferredXenotypes; } catch (Exception ex) { p1 = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
                                     try { _ = sampleCol47.Ideo.PreferredCustomXenotypes; } catch (Exception ex) { p2 = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
-                                    ideoPrefXenoDeferred = p1 && p2 &&
+                                    try { _ = sampleCol47.Ideo.VeneratedAnimals; } catch (Exception ex) { p3 = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                                    try { _ = sampleCol47.Ideo.RequiredScars; } catch (Exception ex) { p4 = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                                    try { _ = sampleCol47.Ideo.ObligationsActive; } catch (Exception ex) { p5 = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                                    ideoPrefXenoDeferred = p1 && p2 && p3 && p4 && p5 &&
                                                            FieldAccess.IdeoCachedPreferredXenotypes(sampleCol47.Ideo) == null &&
-                                                           FieldAccess.IdeoCachedPreferredCustomXenotypes(sampleCol47.Ideo) == null;
+                                                           FieldAccess.IdeoCachedPreferredCustomXenotypes(sampleCol47.Ideo) == null &&
+                                                           FieldAccess.IdeoCachedVeneratedAnimals(sampleCol47.Ideo) == null &&
+                                                           FieldAccess.IdeoRequiredScarsCached(sampleCol47.Ideo) == -1 &&
+                                                           FieldAccess.IdeoColonistBelieverCountCached(sampleCol47.Ideo) == -1;
                                 }
                                 finally
                                 {
                                     FieldAccess.IdeoCachedPreferredXenotypes(sampleCol47.Ideo) = origPref;
                                     FieldAccess.IdeoCachedPreferredCustomXenotypes(sampleCol47.Ideo) = origPrefCust;
+                                    FieldAccess.IdeoCachedVeneratedAnimals(sampleCol47.Ideo) = origVen;
+                                    FieldAccess.IdeoRequiredScarsCached(sampleCol47.Ideo) = origScars;
+                                    FieldAccess.IdeoColonistBelieverCountCached(sampleCol47.Ideo) = origBelievers;
                                 }
                             }
                         }
@@ -10000,6 +10199,9 @@ public static class BenchmarkRunner
                                 mData48.HostileMinZ = 1;
                                 mData48.HostileMaxZ = 2;
 
+                                // Prime EnemiesNearbyCache with false before mid-tick hostile spawns (Bug 6 check!)
+                                bool enemiesBefore = PawnUtility.EnemiesAreNearby(sampleCol48, regionsToScan: 9, passDoors: true, maxDistance: -1f, maxCount: 1);
+
                                 midTickHostile = PawnGenerator.GeneratePawn(hostileKind48, hostileFac48);
                                 GenSpawn.Spawn(midTickHostile, spawnSpot48, map);
 
@@ -10010,7 +10212,10 @@ public static class BenchmarkRunner
                                                     mData48.HostileMaxX >= 1000000 &&
                                                     (mData48.HostileMinX - 500 < 0); // No integer underflow!
                                 IAttackTarget foundMid = AttackTargetFinder.BestAttackTarget(sampleCol48, TargetScanFlags.None, null, 0f, 30f);
-                                med1MidTickHostileOk = flagsCleared && foundMid != null;
+                                // Bug 6: EnemiesNearbyCache MUST invalidate immediately via HostileEpoch AND maxDistance=float.MaxValue must NOT overflow!
+                                bool enemiesAfterMid = PawnUtility.EnemiesAreNearby(sampleCol48, regionsToScan: 9, passDoors: true, maxDistance: -1f, maxCount: 1);
+                                bool enemiesMaxDistOk = PawnUtility.EnemiesAreNearby(sampleCol48, regionsToScan: 9, passDoors: true, maxDistance: float.MaxValue, maxCount: 1);
+                                med1MidTickHostileOk = flagsCleared && foundMid != null && !enemiesBefore && enemiesAfterMid && enemiesMaxDistOk;
 
                                 // MEDIUM-3: Spawn factionless humanlike adjacent to midTickHostile -> CheckForAutoAttackPrefix MUST return true (NOT suppress melee retaliation!)
                                 wildMan48 = PawnGenerator.GeneratePawn(PawnKindDefOf.WildMan ?? PawnKindDefOf.SpaceRefugee, null);
@@ -10123,7 +10328,8 @@ public static class BenchmarkRunner
                     }
 
                     // 48g. HIGH-5: External Harmony prefixes at Priority.Last - 500 (runs ONLY if RimTurbo's Priority.Last prefix returns true!)
-                    // Verify CanSee, BestAttackTarget (even when PlayerHasZeroHostiles==true!), RoomSize, Beauty, ComfyTemp, IsForbidden all cleanly yield!
+                    // Verify CanSee, BestAttackTarget (even when PlayerHasZeroHostiles==true!), RoomSize, Beauty, ComfyTemp, IsForbidden,
+                    // CanReach (+ worker deferral!), Verb.CanHitTargetFrom, PawnBlockingPathAt, TryFindBestBetterStoreCellFor, DoBill.ShouldSkip, TickList.Tick all cleanly yield!
                     if (sampleCol48 != null)
                     {
                         const string compatId48 = "test.stage5.compat";
@@ -10134,6 +10340,12 @@ public static class BenchmarkRunner
                         _extBeautyHits48 = 0;
                         _extComfyTempHits48 = 0;
                         _extIsForbiddenHits48 = 0;
+                        _extCanReachHits48 = 0;
+                        _extVerbCanHitHits48 = 0;
+                        _extBlockingPathHits48 = 0;
+                        _extStoreCellHits48 = 0;
+                        _extDoBillSkipHits48 = 0;
+                        _extTickListHits48 = 0;
                         try
                         {
                             h48.Patch(AccessTools.Method(typeof(AttackTargetFinder), nameof(AttackTargetFinder.CanSee)),
@@ -10148,6 +10360,18 @@ public static class BenchmarkRunner
                                 prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtComfyTempPostfix48)) { priority = Priority.Last - 500 });
                             h48.Patch(AccessTools.Method(typeof(ForbidUtility), nameof(ForbidUtility.IsForbidden), new[] { typeof(Thing), typeof(Pawn) }),
                                 prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtIsForbiddenPostfix48)) { priority = Priority.Last - 500 });
+                            h48.Patch(AccessTools.Method(typeof(Reachability), nameof(Reachability.CanReach), new[] { typeof(IntVec3), typeof(LocalTargetInfo), typeof(PathEndMode), typeof(TraverseParms) }),
+                                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtCanReachPrefix48)) { priority = Priority.Last - 500 });
+                            h48.Patch(AccessTools.Method(typeof(Verb), nameof(Verb.CanHitTargetFrom)),
+                                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtVerbCanHitPrefix48)) { priority = Priority.Last - 500 });
+                            h48.Patch(AccessTools.Method(typeof(PawnUtility), nameof(PawnUtility.PawnBlockingPathAt)),
+                                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtBlockingPathPrefix48)) { priority = Priority.Last - 500 });
+                            h48.Patch(AccessTools.Method(typeof(StoreUtility), nameof(StoreUtility.TryFindBestBetterStoreCellFor)),
+                                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtStoreCellPrefix48)) { priority = Priority.Last - 500 });
+                            h48.Patch(AccessTools.Method(typeof(WorkGiver_DoBill), nameof(WorkGiver_DoBill.ShouldSkip)),
+                                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtDoBillSkipPrefix48)) { priority = Priority.Last - 500 });
+                            h48.Patch(AccessTools.Method(typeof(TickList), nameof(TickList.Tick)),
+                                prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtTickListPrefix48)) { priority = Priority.Last - 500 });
                             ModCompatibility.RefreshAllExternalPatchFlags();
 
                             bool flagsDetected = MapSpatialCache.HasExternalBeautyPatch && FastColonyThoughtCache.HasExternalRoomSizePatch;
@@ -10164,6 +10388,28 @@ public static class BenchmarkRunner
                             _ = GenTemperature.ComfortableTemperatureRange(sampleCol48);
                             Thing anyItem48 = map.listerThings.AllThings.FirstOrDefault(t => t != null && t.Spawned && t.def.category == ThingCategory.Item) ?? sampleCol48;
                             _ = ForbidUtility.IsForbidden(anyItem48, sampleCol48);
+                            _ = map.reachability.CanReach(sampleCol48.Position, sampleCol48.Position, PathEndMode.OnCell, TraverseParms.For(sampleCol48));
+                            bool canReachWorkerDeferred = false;
+                            int reachHitsBeforeWorker = _extCanReachHits48;
+                            ParallelPreTickEngine.InParallelPhase = true;
+                            try { _ = map.reachability.CanReach(sampleCol48.Position, sampleCol48.Position, PathEndMode.OnCell, TraverseParms.For(sampleCol48)); }
+                            catch (Exception ex) { canReachWorkerDeferred = ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal); }
+                            finally { ParallelPreTickEngine.InParallelPhase = false; }
+                            canReachWorkerDeferred &= (_extCanReachHits48 == reachHitsBeforeWorker);
+
+                            Pawn rangedCol48 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p.CurrentEffectiveVerb is Verb_LaunchProjectile);
+                            if (rangedCol48 != null && otherCol48 != null)
+                            {
+                                _ = rangedCol48.CurrentEffectiveVerb.CanHitTargetFrom(rangedCol48.Position, otherCol48);
+                            }
+                            _ = PawnUtility.PawnBlockingPathAt(sampleCol48.Position, sampleCol48, forPathFinder: false);
+                            _ = StoreUtility.TryFindBestBetterStoreCellFor(anyItem48, sampleCol48, map, StoragePriority.Unstored, Faction.OfPlayer, out _);
+                            WorkGiverDef billWgDef = DefDatabase<WorkGiverDef>.AllDefsListForReading.FirstOrDefault(w => w.Worker is WorkGiver_DoBill);
+                            if (billWgDef?.Worker is WorkGiver_DoBill billWg)
+                            {
+                                _ = billWg.ShouldSkip(sampleCol48, forced: false);
+                            }
+                            Find.TickManager.DoSingleTick();
 
                             high5ExternalCompatOk = flagsDetected &&
                                                     _extBestTargetHits48 > 0 &&
@@ -10171,10 +10417,18 @@ public static class BenchmarkRunner
                                                     (sampleCol48.needs?.roomsize == null || _extRoomSizeHits48 > 0) &&
                                                     _extBeautyHits48 > 0 &&
                                                     _extComfyTempHits48 > 0 &&
-                                                    _extIsForbiddenHits48 > 0;
+                                                    _extIsForbiddenHits48 > 0 &&
+                                                    _extCanReachHits48 > 0 &&
+                                                    canReachWorkerDeferred &&
+                                                    (rangedCol48 == null || otherCol48 == null || _extVerbCanHitHits48 > 0) &&
+                                                    _extBlockingPathHits48 > 0 &&
+                                                    _extStoreCellHits48 > 0 &&
+                                                    (billWgDef == null || _extDoBillSkipHits48 > 0) &&
+                                                    _extTickListHits48 > 0;
                         }
                         finally
                         {
+                            ParallelPreTickEngine.InParallelPhase = false;
                             h48.UnpatchAll(compatId48);
                             ModCompatibility.RefreshAllExternalPatchFlags();
                         }
@@ -11179,12 +11433,20 @@ public static class BenchmarkRunner
     private static int _extClosestGlobalReachHits46;
     private static int _extClosestReachHits46;
     private static int _extClosestGlobalHits46;
+    private static int _extStatWorkerHits47;
+    private static int _extComfyWorkerHits47;
     private static int _extCanSeeHits48;
     private static int _extBestTargetHits48;
     private static int _extRoomSizeHits48;
     private static int _extBeautyHits48;
     private static int _extComfyTempHits48;
     private static int _extIsForbiddenHits48;
+    private static int _extCanReachHits48;
+    private static int _extVerbCanHitHits48;
+    private static int _extBlockingPathHits48;
+    private static int _extStoreCellHits48;
+    private static int _extDoBillSkipHits48;
+    private static int _extTickListHits48;
 
     private static void ExtHediffHasPrefix43() => _extHediffHasHits43++;
     private static void ExtGeneActivePrefix43() => _extGeneActiveHits43++;
@@ -11199,12 +11461,20 @@ public static class BenchmarkRunner
     private static void ExtClosestGlobalReachPrefix46() => _extClosestGlobalReachHits46++;
     private static void ExtClosestReachPrefix46() => _extClosestReachHits46++;
     private static void ExtClosestGlobalPrefix46() => _extClosestGlobalHits46++;
+    private static void ExtStatWorkerHit47() => _extStatWorkerHits47++;
+    private static void ExtComfyWorkerHit47() => _extComfyWorkerHits47++;
     private static void ExtCanSeePostfix48() => _extCanSeeHits48++;
     private static void ExtBestTargetPostfix48() => _extBestTargetHits48++;
     private static void ExtRoomSizePostfix48() => _extRoomSizeHits48++;
     private static void ExtBeautyPostfix48() => _extBeautyHits48++;
     private static void ExtComfyTempPostfix48() => _extComfyTempHits48++;
     private static void ExtIsForbiddenPostfix48() => _extIsForbiddenHits48++;
+    private static void ExtCanReachPrefix48() => _extCanReachHits48++;
+    private static void ExtVerbCanHitPrefix48() => _extVerbCanHitHits48++;
+    private static void ExtBlockingPathPrefix48() => _extBlockingPathHits48++;
+    private static void ExtStoreCellPrefix48() => _extStoreCellHits48++;
+    private static void ExtDoBillSkipPrefix48() => _extDoBillSkipHits48++;
+    private static void ExtTickListPrefix48() => _extTickListHits48++;
 
     private static void ExtStyleDomPrefix38() => _extStyleDomHits38++;
     private static void ExtBestTargetPrefix38() => _extBestTargetHits38++;

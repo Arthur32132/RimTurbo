@@ -128,6 +128,7 @@ public static class MapSpatialCache
         public Thing Thing;
     }
 
+    private static readonly object MapArrayLock = new();
     private static MapData[] _byMapIndex = new MapData[32];
     private static Thing _lastDeregStaticThing;
     private static int _epochSeed = 1000;
@@ -410,7 +411,7 @@ public static class MapSpatialCache
     public static void ResetAll()
     {
         _lastDeregStaticThing = null;
-        lock (_byMapIndex)
+        lock (MapArrayLock)
         {
             Array.Clear(_byMapIndex, 0, _byMapIndex.Length);
         }
@@ -421,7 +422,7 @@ public static class MapSpatialCache
         if (map == null) return;
         // MEDIUM-2: Despawned things already have Map == null during MapDeiniter.Deinit, so always release the strong ref!
         _lastDeregStaticThing = null;
-        lock (_byMapIndex)
+        lock (MapArrayLock)
         {
             for (int i = 0; i < _byMapIndex.Length; i++)
             {
@@ -441,7 +442,7 @@ public static class MapSpatialCache
     public static void ReindexSurvivingMaps()
     {
         _lastDeregStaticThing = null;
-        lock (_byMapIndex)
+        lock (MapArrayLock)
         {
             MapData[] old = _byMapIndex;
             List<MapData> survivors = null;
@@ -494,7 +495,7 @@ public static class MapSpatialCache
 
     internal static bool HasOnlyExpectedSurvivorSlots(Map expectedSurvivor, int expectedIdx)
     {
-        lock (_byMapIndex)
+        lock (MapArrayLock)
         {
             for (int i = 0; i < _byMapIndex.Length; i++)
             {
@@ -533,7 +534,7 @@ public static class MapSpatialCache
         MapData[] arr = _byMapIndex;
         if (idx >= arr.Length)
         {
-            lock (_byMapIndex)
+            lock (MapArrayLock)
             {
                 if (idx >= _byMapIndex.Length)
                 {
@@ -546,7 +547,7 @@ public static class MapSpatialCache
         MapData data = arr[idx];
         if (data == null || data.Map != map || data.Area != map.Area)
         {
-            lock (_byMapIndex)
+            lock (MapArrayLock)
             {
                 data = _byMapIndex[idx];
                 if (data == null || data.Map != map || data.Area != map.Area)
@@ -2392,6 +2393,43 @@ public static class MapSpatialCache
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool DoesIdeoHaveStyleCategoryForDef(Ideo ideo, ThingDef def)
+    {
+        if (ideo == null || def == null) return false;
+        IdeoManager im = Find.IdeoManager;
+        if (im != null && im.classicMode)
+        {
+            List<StyleCategoryDef> selected = im.selectedStyleCategories;
+            if (selected != null)
+            {
+                for (int i = 0; i < selected.Count; i++)
+                {
+                    List<ThingDefStyle> styles = selected[i]?.thingDefStyles;
+                    if (styles == null) continue;
+                    for (int j = 0; j < styles.Count; j++)
+                    {
+                        if (styles[j].ThingDef == def) return true;
+                    }
+                }
+            }
+        }
+        List<ThingStyleCategoryWithPriority> cats = ideo.thingStyleCategories;
+        if (cats != null)
+        {
+            for (int i = 0; i < cats.Count; i++)
+            {
+                List<ThingDefStyle> styles = cats[i]?.category?.thingDefStyles;
+                if (styles == null) continue;
+                for (int j = 0; j < styles.Count; j++)
+                {
+                    if (styles[j].ThingDef == def) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static float GetThingStyleDominanceFast(Thing t, Ideo ideo)
     {
         if (t == null) return 0f;
@@ -2418,15 +2456,24 @@ public static class MapSpatialCache
                 ThingStyleDef ideoStyle;
                 if (ParallelPreTickEngine.InParallelPhase)
                 {
-                    // CRITICAL-4: NEVER call ideo.GetStyleFor(def) on workers (mutates IdeoStyleTracker.styleForThingDef Dictionary!).
+                    // CRITICAL-4: NEVER call ideo.GetStyleFor(def) on workers (mutates IdeoStyleTracker.styleForThingDef Dictionary & static StyleCategoryDef.tmpAvailableStyles!).
                     IdeoStyleTracker tracker = ideo.style;
                     if (tracker == null) return 0f - statVal;
                     Dictionary<ThingDef, StyleCategoryPair> dict = FieldAccess.IdeoStyleForThingDef(tracker);
-                    if (dict == null || !dict.TryGetValue(def, out StyleCategoryPair pair))
+                    if (dict != null && dict.TryGetValue(def, out StyleCategoryPair pair))
                     {
+                        ideoStyle = pair?.styleDef;
+                    }
+                    else if (DoesIdeoHaveStyleCategoryForDef(ideo, def))
+                    {
+                        // Vanilla StyleForThingDef would populate styleForThingDef.Add(def, pair); defer ONCE to Main Thread.
                         throw ParallelPreTickEngine.DeferToMainThreadSignal;
                     }
-                    ideoStyle = pair?.styleDef;
+                    else
+                    {
+                        // No style category of this Ideo styles `def`: vanilla returns null without mutating styleForThingDef!
+                        ideoStyle = null;
+                    }
                 }
                 else
                 {

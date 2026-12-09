@@ -416,6 +416,16 @@ public static class FastModdedLookupsPatches
         {
             harmony.Patch(miCustomXeno, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(CustomXenotypeWorkerGuardPrefix)) { priority = Priority.First });
         }
+        MethodInfo miTattoosVisible = AccessTools.PropertyGetter(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.TattoosVisible));
+        if (miTattoosVisible != null)
+        {
+            harmony.Patch(miTattoosVisible, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(TattoosVisibleWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miWaterCellCost = AccessTools.PropertyGetter(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.WaterCellCost));
+        if (miWaterCellCost != null)
+        {
+            harmony.Patch(miWaterCellCost, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(WaterCellCostWorkerGuardPrefix)) { priority = Priority.First });
+        }
         MethodInfo miSkillAptitude = AccessTools.PropertyGetter(typeof(SkillRecord), nameof(SkillRecord.Aptitude));
         if (miSkillAptitude != null)
         {
@@ -962,6 +972,26 @@ public static class FastModdedLookupsPatches
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
+        }
+    }
+
+    public static void TattoosVisibleWorkerGuardPrefix(Pawn_GeneTracker __instance)
+    {
+        if (ParallelPreTickEngine.InParallelPhase &&
+            __instance != null &&
+            !FieldAccess.GeneTrackerCachedTattoosVisible(__instance).HasValue)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+    }
+
+    public static void WaterCellCostWorkerGuardPrefix(Pawn_GeneTracker __instance)
+    {
+        if (ParallelPreTickEngine.InParallelPhase &&
+            __instance != null &&
+            !FieldAccess.GeneTrackerHasCachedWaterCost(__instance))
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
     }
 

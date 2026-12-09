@@ -123,11 +123,11 @@ public static class ModCompatibility
 
     public static void RefreshAllExternalPatchFlags()
     {
-        // Refresh GenAdjFast/work patch flags and clear IL auditor cache FIRST so FastStatCache,
+        // Refresh work/stat patch flags and clear IL auditor cache FIRST so FastStatCache,
         // FastPawnTickPatches, and ParallelPreTickEngine never re-audit against stale flags/verdicts!
         FastWorkAndSearchPatches.RefreshExternalPatchFlags();
-        WorkerThreadSafetyAuditor.ClearCache();
         FastStatCache.RefreshExternalPatchFlags();
+        WorkerThreadSafetyAuditor.ClearCache();
         FastPawnTickPatches.RefreshExternalPatchFlags();
         FastThingCompPatches.RefreshExternalPatchFlags();
         FastModdedLookupsPatches.RefreshExternalPatchFlags();

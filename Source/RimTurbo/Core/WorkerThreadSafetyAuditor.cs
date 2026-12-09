@@ -392,6 +392,7 @@ internal static class WorkerThreadSafetyAuditor
                 }
                 bool sawLdftnInMethod = false;
                 bool sawNonCacheDelegateSource = false;
+                bool sawForeignDelegateSource = false;
                 OpCode prevOp = OpCodes.Nop;
 
                 int offset = 0;
@@ -434,6 +435,11 @@ internal static class WorkerThreadSafetyAuditor
                         case OperandType.InlineSig:
                         case OperandType.InlineString:
                         case OperandType.ShortInlineR:
+                            if (op == OpCodes.Calli)
+                            {
+                                rejectReason = $"IndirectCalli (in {decl.Name}.{method.Name})";
+                                return false;
+                            }
                             offset += 4;
                             break;
 
@@ -465,14 +471,19 @@ internal static class WorkerThreadSafetyAuditor
                             offset += 4;
 
                             FieldInfo fi = module.ResolveField(token, typeGenArgs, methodGenArgs);
+                            bool isRootClosureDelField = allowAuditedClosureInvokeHere && fi != null && !fi.IsStatic && op == OpCodes.Ldfld &&
+                                                         fi.DeclaringType == decl && typeof(Delegate).IsAssignableFrom(fi.FieldType);
                             if (fi != null && (op == OpCodes.Ldfld || op == OpCodes.Ldsfld) &&
                                 typeof(Delegate).IsAssignableFrom(fi.FieldType) &&
                                 !IsCompilerLambdaCacheField(fi))
                             {
                                 sawNonCacheDelegateSource = true;
+                                if (!isRootClosureDelField)
+                                {
+                                    sawForeignDelegateSource = true;
+                                }
                             }
-                            if (allowAuditedClosureInvokeHere && fi != null && !fi.IsStatic && op == OpCodes.Ldfld &&
-                                fi.DeclaringType == decl && typeof(Delegate).IsAssignableFrom(fi.FieldType))
+                            if (isRootClosureDelField)
                             {
                                 loadedRootClosureDelegateField = true;
                             }
@@ -516,11 +527,14 @@ internal static class WorkerThreadSafetyAuditor
                             else if (callee is MethodInfo miRet && typeof(Delegate).IsAssignableFrom(miRet.ReturnType))
                             {
                                 sawNonCacheDelegateSource = true;
+                                sawForeignDelegateSource = true;
                             }
 
                             bool isAuditedClosureDelegateInvoke =
                                 allowAuditedClosureInvokeHere &&
                                 loadedRootClosureDelegateField &&
+                                !methodHasDelegateParam &&
+                                !sawForeignDelegateSource &&
                                 callee.DeclaringType != null &&
                                 typeof(Delegate).IsAssignableFrom(callee.DeclaringType) &&
                                 callee.Name == "Invoke";
@@ -703,27 +717,55 @@ internal static class WorkerThreadSafetyAuditor
         if (decl == typeof(GenTypes) && method.Name == nameof(GenTypes.IsSealedWithCache)) return true;
         if (decl == typeof(Find) && method.Name == "get_Anomaly") return true;
 
-        // FastStatCache handles all thread-safe L1/L2 caching, locking, and DeferToMainThreadSignal for StatWorker.GetValue!
-        if (decl == typeof(StatExtension) && method.Name == nameof(StatExtension.GetStatValue)) return true;
-        if (decl == typeof(StatWorker) && method.Name == nameof(StatWorker.GetValue)) return true;
+        // FastStatCache handles all thread-safe L1/L2 caching, locking, and DeferToMainThreadSignal for StatWorker.GetValue
+        // (yield to Main Thread if ANY StatWorker.GetValue / StatExtension.GetStatValue* method is externally Harmony-patched!).
+        if ((decl == typeof(StatExtension) && method.Name.StartsWith("GetStatValue", StringComparison.Ordinal)) ||
+            (decl == typeof(StatWorker) && method.Name == nameof(StatWorker.GetValue)))
+        {
+            return !FastStatCache.HasExternalStatWorkerPatch && !ModCompatibility.HasExternalHarmonyPatch(method);
+        }
         // FastPawnTickPatches caches ComfortableTemperatureRange safely (yield to Main Thread if externally Harmony-patched!).
         if (decl == typeof(GenTemperature) && method.Name == nameof(GenTemperature.ComfortableTemperatureRange) &&
+            !FastStatCache.HasExternalStatWorkerPatch &&
             !ModCompatibility.HasExternalHarmonyPatch(method))
         {
             return true;
         }
-        // TryRebuildDirtyRegionsPrefix defers cleanly if dirty; read-only when clean!
-        if (decl == typeof(RegionAndRoomUpdater) && method.Name == nameof(RegionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms)) return true;
-        // PawnCapacitiesHandler.GetLevel is synchronized under Monitor(instance) in FastStatCache during InParallelPhase!
-        if (decl == typeof(PawnCapacitiesHandler) && method.Name == nameof(PawnCapacitiesHandler.GetLevel)) return true;
-        // FastReservationCache guards ReservationManager safely during InParallelPhase!
-        if (decl == typeof(ReservationManager)) return true;
+        // TryRebuildDirtyRegionsPrefix defers cleanly if dirty; read-only when clean (yield if externally patched!).
+        if (decl == typeof(RegionAndRoomUpdater) && method.Name == nameof(RegionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms) &&
+            !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
+        // PawnCapacitiesHandler.GetLevel is synchronized under Monitor(instance) in FastStatCache during InParallelPhase (yield if externally patched!).
+        if (decl == typeof(PawnCapacitiesHandler) && method.Name == nameof(PawnCapacitiesHandler.GetLevel) &&
+            !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
+        // FastReservationCache guards ReservationManager safely during InParallelPhase (yield if externally patched!).
+        if (decl == typeof(ReservationManager) && !ModCompatibility.HasExternalHarmonyPatch(method)) return true;
         // Cold-path guards: Priority.First DeferToMainIfInParallelPhasePrefix guarantees these never execute on worker threads!
         if (decl == typeof(Pawn_AgeTracker) && method.Name == "RecalculateLifeStageIndex") return true;
         if (decl == typeof(GravshipUtility) && method.Name == nameof(GravshipUtility.GetPlayerGravEngine_NewTemp)) return true;
         if (decl == typeof(CaravanExitMapUtility) && method.Name == nameof(CaravanExitMapUtility.CanExitMapAndJoinOrCreateCaravanNow)) return true;
-        // FastWorkAndSearchPatches guards Reachability.CanReach (lock-free cache hit or DeferToMainThreadSignal) and CanReachMapEdge (Priority.First defer)!
-        if (decl == typeof(Reachability) && (method.Name == nameof(Reachability.CanReach) || method.Name == nameof(Reachability.CanReachMapEdge))) return true;
+        // Room/District/Region cell-count & open-roof/vacuum getters are protected by Priority.First worker-deferral prefixes when uncached,
+        // and pure read-only integer reads when cached (yield to Main Thread if externally Harmony-patched!).
+        if (((decl == typeof(Room) && (method.Name == "get_CellCount" || method.Name == "get_OpenRoofCount" || method.Name == "ExposedCountStopAt")) ||
+             (decl == typeof(District) && (method.Name == "get_CellCount" || method.Name == nameof(District.OpenRoofCountStopAt) || method.Name == nameof(District.ExposedVacuumCount))) ||
+             (decl == typeof(Region) && method.Name == "get_CellCount")) &&
+            !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
+
+        // FastWorkAndSearchPatches guards Reachability.CanReach (lock-free cache hit or DeferToMainThreadSignal) and CanReachMapEdge (Priority.First defer), yielding if externally patched!
+        if (decl == typeof(Reachability) &&
+            (method.Name == nameof(Reachability.CanReach) || method.Name == nameof(Reachability.CanReachMapEdge)) &&
+            !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
         // FastWorkAndSearchPatches provides [ThreadStatic] GenAdjFast lists during InParallelPhase (and defers if externally patched)!
         if (decl == typeof(GenAdjFast) && !FastWorkAndSearchPatches.HasExternalGenAdjFastPatch) return true;
         // PlantUtility.CanEverPlantAt(5-arg bool) always passes writeNoReason: true so every .Translate()/.Formatted() branch is dead;
@@ -828,12 +870,16 @@ internal static class WorkerThreadSafetyAuditor
             return true;
         }
 
-        // Room mutators / RoomStatWorker entry points / tmpRegions / Role lazy-init
+        // Room mutators / RoomStatWorker entry points / tmpRegions / Role lazy-init / uniqueContainedThings scratch buffers
         if (decl == typeof(Room) &&
             (method.Name == nameof(Room.GetStat) ||
              method.Name == "UpdateRoomStatsAndRole" ||
              method.Name == "get_ContainedAndAdjacentThings" ||
              method.Name == nameof(Room.ThingCount) ||
+             method.Name == nameof(Room.ContainedThings) ||
+             method.Name == nameof(Room.ContainsThing) ||
+             method.Name == nameof(Room.ContainedThingsList) ||
+             method.Name == "get_ContainedBeds" ||
              method.Name == "get_Regions" ||
              method.Name == "get_ExtentsClose" ||
              method.Name == "get_Role"))
@@ -841,8 +887,18 @@ internal static class WorkerThreadSafetyAuditor
             reason = $"RoomStatOrMutatorAccess:{method.Name}";
             return true;
         }
+        if (decl == typeof(District) && method.Name == "get_Neighbors")
+        {
+            reason = "DistrictUniqueNeighborsScratchRace";
+            return true;
+        }
+        if (decl == typeof(Region) && method.Name == nameof(Region.DangerFor))
+        {
+            reason = "RegionDangerCacheRace";
+            return true;
+        }
 
-        // Non-thread-safe instance lazy caches / scratch buffers (TraitSet.tmpTraits, Pawn.cachedDisabledWorkTypes, Ideo lazy lists/dicts)
+        // Non-thread-safe instance lazy caches / scratch buffers (TraitSet.tmpTraits, Pawn.cachedDisabledWorkTypes, Pawn_GeneTracker, Ideo lazy lists/dicts)
         if (decl == typeof(TraitSet) && method.Name == "get_TraitsSorted")
         {
             reason = "TraitSetTmpTraitsRace";
@@ -853,10 +909,23 @@ internal static class WorkerThreadSafetyAuditor
             reason = "PawnDisabledWorkTypesLazyInit";
             return true;
         }
-        if (decl == typeof(Ideo) &&
-            (method.Name == "get_PreferredXenotypes" || method.Name == "get_PreferredCustomXenotypes"))
+        if (decl == typeof(Pawn_GeneTracker) &&
+            (method.Name == "get_TattoosVisible" ||
+             method.Name == "get_WaterCellCost" ||
+             method.Name == nameof(Pawn_GeneTracker.FactorForDamage) ||
+             method.Name == nameof(Pawn_GeneTracker.AddictionChanceFactor)))
         {
-            reason = $"IdeoLazyListRace:{method.Name}";
+            reason = $"GeneTrackerLazyCacheRace:{method.Name}";
+            return true;
+        }
+        if (decl == typeof(Ideo) &&
+            (method.Name == "get_PreferredXenotypes" ||
+             method.Name == "get_PreferredCustomXenotypes" ||
+             method.Name == "get_VeneratedAnimals" ||
+             method.Name == "get_RequiredScars" ||
+             method.Name == "get_ObligationsActive"))
+        {
+            reason = $"IdeoLazyCacheRace:{method.Name}";
             return true;
         }
         if (decl == typeof(IdeoStyleTracker) && method.Name == nameof(IdeoStyleTracker.StyleForThingDef))

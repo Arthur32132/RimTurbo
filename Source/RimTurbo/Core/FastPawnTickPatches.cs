@@ -465,6 +465,8 @@ public static class FastPawnTickPatches
     internal static void OnMapDeinited()
     {
         Array.Clear(EquipCompCache, 0, EquipCompCache.Length);
+        Array.Clear(PreEvalThoughtsCache, 0, PreEvalThoughtsCache.Length);
+        Array.Clear(_workerPreEvalSlots, 0, _workerPreEvalSlots.Length);
     }
 
     public static void ResetAll()
@@ -600,12 +602,19 @@ public static class FastPawnTickPatches
 
     public static bool ComfortableTemperatureRangePrefix(Pawn p, ref FloatRange __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching || _extComfyTempRange || p == null)
+        bool inParallel = ParallelPreTickEngine.InParallelPhase;
+        if (!RimTurboMod.Settings.enableOptimizations ||
+            !RimTurboMod.Settings.enableStatCaching ||
+            _extComfyTempRange ||
+            FastStatCache.HasExternalStatWorkerPatch ||
+            p == null)
         {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 
@@ -1272,7 +1281,7 @@ public static class FastPawnTickPatches
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool CanSkipHealth60TickOnWorker(Pawn pawn, Pawn_HealthTracker health, List<Hediff> hediffs, Map map, int ticksGame)
+    internal static bool CanSkipHealth60TickOnWorker(Pawn pawn, Pawn_HealthTracker health, List<Hediff> hediffs, Map map, int ticksGame)
     {
         RaceHediffGiverEntry[] givers = GetRaceHediffGivers(pawn.def);
         int gCount = givers.Length;
@@ -1292,6 +1301,7 @@ public static class FastPawnTickPatches
                 {
                     if (!tempInit)
                     {
+                        if (_extComfyTempRange) return false;
                         Room r = map.regionGrid.GetValidRegionAt_NoRebuild(pawn.Position)?.Room;
                         if (r == null) return false;
                         if (!FastStatCache.IsThingStatCachedInL2(pawn, StatDefOf.ComfyTemperatureMin, ticksGame) ||
@@ -1313,6 +1323,7 @@ public static class FastPawnTickPatches
                 {
                     if (!tempInit)
                     {
+                        if (_extComfyTempRange) return false;
                         Room r = map.regionGrid.GetValidRegionAt_NoRebuild(pawn.Position)?.Room;
                         if (r == null) return false;
                         if (!FastStatCache.IsThingStatCachedInL2(pawn, StatDefOf.ComfyTemperatureMin, ticksGame) ||
@@ -1785,7 +1796,7 @@ public static class FastPawnTickPatches
                     if (ModLister.BiotechInstalled)
                     {
                         bool? aff = FieldAccess.GeneTrackerCachedGenesAffectAge(pawn.genes);
-                        if (!aff.HasValue || (aff.Value && FieldAccess.GeneTrackerCachedGenes(pawn.genes) == null))
+                        if (!aff.HasValue || FieldAccess.GeneTrackerCachedGenes(pawn.genes) == null)
                         {
                             return false;
                         }

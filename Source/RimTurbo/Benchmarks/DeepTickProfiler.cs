@@ -53,12 +53,14 @@ public static class DeepTickProfiler
         RimTurbo.Core.ParallelPreTickEngine.DiagFallbackEndFail = 0;
         RimTurbo.Core.ParallelPreTickEngine.DiagFallbackStagger = 0;
         RimTurbo.Core.ParallelPreTickEngine.DiagFallbackCatch = 0;
+        RimTurbo.Core.ParallelPreTickEngine.DiagWarmCatch = 0;
         RimTurbo.Core.ParallelPreTickEngine.DiagPartitionSwTicks = 0;
         RimTurbo.Core.ParallelPreTickEngine.DiagPostCommitSwTicks = 0;
         RimTurbo.Core.ParallelPreTickEngine.DiagMainPawnSwTicks = 0;
         RimTurbo.Core.ParallelPreTickEngine.DiagMainNonPawnSwTicks = 0;
         RimTurbo.Core.ParallelPreTickEngine.DiagMainNonPawnCalls = 0;
         RimTurbo.Core.ParallelPreTickEngine.DiagFirstCatchError = null;
+        RimTurbo.Core.ParallelPreTickEngine.DiagFirstWarmCatchError = null;
         RimTurbo.Core.FastPathFinderPatches.DiagFastPathJobsExecuted = 0;
         RimTurbo.Core.FastPathFinderPatches.DiagFastDoorJobsExecuted = 0;
         RimTurbo.Core.FastPathFinderPatches.DiagFastGridJobsExecuted = 0;
@@ -440,12 +442,16 @@ public static class DeepTickProfiler
         sb.AppendLine($"- Measured Game Ticks: `{measuredGameTicks}`");
         sb.AppendLine($"- Measured Frames: `{measuredFrames}`");
         sb.AppendLine($"- Total `DoSingleTick` CPU Time: `{doSingleTickMs:F2} ms` (`{doSingleTickMs / Math.Max(1, measuredGameTicks):F4} ms/tick`)");
-        sb.AppendLine($"- Parallel Diag: `StepCand={RimTurbo.Core.ParallelPreTickEngine.DiagStepKindCandidate}, StepBuilt={RimTurbo.Core.ParallelPreTickEngine.DiagStepBuilt}, VerifyWarm={RimTurbo.Core.ParallelPreTickEngine.DiagVerifyWarmOnly}, MainDirect={RimTurbo.Core.ParallelPreTickEngine.DiagMainDirect}, FullDone={RimTurbo.Core.ParallelPreTickEngine.DiagFullStepDone}, LightDone={RimTurbo.Core.ParallelPreTickEngine.DiagLightCommitDone}, EndFail={RimTurbo.Core.ParallelPreTickEngine.DiagFallbackEndFail}, Stagger={RimTurbo.Core.ParallelPreTickEngine.DiagFallbackStagger}, Catch={RimTurbo.Core.ParallelPreTickEngine.DiagFallbackCatch}`");
+        sb.AppendLine($"- Parallel Diag: `StepCand={RimTurbo.Core.ParallelPreTickEngine.DiagStepKindCandidate}, StepBuilt={RimTurbo.Core.ParallelPreTickEngine.DiagStepBuilt}, VerifyWarm={RimTurbo.Core.ParallelPreTickEngine.DiagVerifyWarmOnly}, MainDirect={RimTurbo.Core.ParallelPreTickEngine.DiagMainDirect}, FullDone={RimTurbo.Core.ParallelPreTickEngine.DiagFullStepDone}, LightDone={RimTurbo.Core.ParallelPreTickEngine.DiagLightCommitDone}, EndFail={RimTurbo.Core.ParallelPreTickEngine.DiagFallbackEndFail}, Stagger={RimTurbo.Core.ParallelPreTickEngine.DiagFallbackStagger}, Catch={RimTurbo.Core.ParallelPreTickEngine.DiagFallbackCatch}, WarmCatch={RimTurbo.Core.ParallelPreTickEngine.DiagWarmCatch}`");
         sb.AppendLine($"- TickList Phases: `Partition={RimTurbo.Core.ParallelPreTickEngine.DiagPartitionSwTicks * ticksToMs:F2}ms, PostCommit={RimTurbo.Core.ParallelPreTickEngine.DiagPostCommitSwTicks * ticksToMs:F2}ms, MainPawns={RimTurbo.Core.ParallelPreTickEngine.DiagMainPawnSwTicks * ticksToMs:F2}ms, MainNonPawns={RimTurbo.Core.ParallelPreTickEngine.DiagMainNonPawnSwTicks * ticksToMs:F2}ms ({RimTurbo.Core.ParallelPreTickEngine.DiagMainNonPawnCalls} calls)`");
         sb.AppendLine($"- Sparse PathFinder Jobs: `FastPathJobs={RimTurbo.Core.FastPathFinderPatches.DiagFastPathJobsExecuted}, FastDoorJobs={RimTurbo.Core.FastPathFinderPatches.DiagFastDoorJobsExecuted}, FastGridJobs={RimTurbo.Core.FastPathFinderPatches.DiagFastGridJobsExecuted}`");
         if (RimTurbo.Core.ParallelPreTickEngine.DiagFirstCatchError != null)
         {
             sb.AppendLine($"- Parallel First Catch: `{RimTurbo.Core.ParallelPreTickEngine.DiagFirstCatchError.Replace('\r', ' ').Replace('\n', ' ')}`");
+        }
+        if (RimTurbo.Core.ParallelPreTickEngine.DiagFirstWarmCatchError != null)
+        {
+            sb.AppendLine($"- Parallel First Warm Catch: `{RimTurbo.Core.ParallelPreTickEngine.DiagFirstWarmCatchError.Replace('\r', ' ').Replace('\n', ' ')}`");
         }
         string auditRejects = RimTurbo.Core.WorkerThreadSafetyAuditor.GetRejectSampleSummary(32);
         if (!string.IsNullOrEmpty(auditRejects))

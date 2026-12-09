@@ -84,6 +84,10 @@ public static class FastStatCache
     private static MethodInfo _miGetValueReq;
     private static MethodInfo _miGetValueUnfinalized;
     private static MethodInfo _miFinalizeValue;
+    private static MethodInfo _miStatExtGetValueThing;
+    private static MethodInfo _miStatExtGetValueThingPawn;
+    private static MethodInfo _miStatExtGetValueAbstract;
+    private static MethodInfo _miStatExtGetValueAbstractAbility;
     private static volatile bool _hasExternalStatWorkerPatch;
     private static volatile bool _hasExternalReqPostfix;
 
@@ -103,7 +107,11 @@ public static class FastStatCache
             ModCompatibility.HasExternalHarmonyPatch(_miGetValueThingPawn) ||
             ModCompatibility.HasExternalHarmonyPatch(_miGetValueReq) ||
             ModCompatibility.HasExternalHarmonyPatch(_miGetValueUnfinalized) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miFinalizeValue);
+            ModCompatibility.HasExternalHarmonyPatch(_miFinalizeValue) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miStatExtGetValueThing) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miStatExtGetValueThingPawn) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miStatExtGetValueAbstract) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miStatExtGetValueAbstractAbility);
         _hasExternalReqPostfix = ModCompatibility.HasExternalPostfix(_miGetValueReq);
         _metadataInitialized = false;
     }
@@ -170,8 +178,8 @@ public static class FastStatCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsThingStatCachedInL2(Thing thing, StatDef stat, int ticksGame)
     {
-        if (thing == null || stat == null) return true;
-        if (!CanWarmStatOnWorker(stat)) return true;
+        if (thing == null || stat == null) return false;
+        if (!CanWarmStatOnWorker(stat)) return false;
         ulong key = BuildThingKey(thing, stat.index, applyPostProcess: true, 0);
         int l2Idx = HashSlot(key, L2Mask);
         return TryReadL2(l2Idx, key, ticksGame, out _, out _, out _) ||
@@ -409,6 +417,55 @@ public static class FastStatCache
                 else if (hasGlow) posKind[idx] = PosGlowOnly;
             }
 
+            // Transitive fixed-point propagation across statFactors and postProcessStatFactors:
+            // If stat A depends on stat B (e.g., PlantWorkSpeed -> WorkSpeedGlobal with StatPart_OverseerStatOffset / StatPart_Glow),
+            // A inherits B's worker-safety, external-part, lock, uncacheable, and position-sensitivity flags so workers never throw DeferToMainThreadSignal mid-warm!
+            for (int pass = 0; pass < 8; pass++)
+            {
+                bool changed = false;
+                for (int i = 0; i < allStats.Count; i++)
+                {
+                    StatDef s = allStats[i];
+                    int idx = s.index;
+                    if (idx < 0 || idx >= len) continue;
+
+                    List<StatDef> factors = s.statFactors;
+                    if (factors != null)
+                    {
+                        for (int f = 0; f < factors.Count; f++)
+                        {
+                            StatDef dep = factors[f];
+                            if (dep == null) continue;
+                            int depIdx = dep.index;
+                            if (depIdx < 0 || depIdx >= len) continue;
+                            if (notWorkerSafe[depIdx] && !notWorkerSafe[idx]) { notWorkerSafe[idx] = true; changed = true; }
+                            if (externalPartOrWorker[depIdx] && !externalPartOrWorker[idx]) { externalPartOrWorker[idx] = true; changed = true; }
+                            if (needsLock[depIdx] && !needsLock[idx]) { needsLock[idx] = true; changed = true; }
+                            if (uncacheable[depIdx] && !uncacheable[idx]) { uncacheable[idx] = true; changed = true; }
+                            if (posKind[depIdx] > posKind[idx]) { posKind[idx] = posKind[depIdx]; changed = true; }
+                        }
+                    }
+
+                    List<StatDef> postFactors = s.postProcessStatFactors;
+                    if (postFactors != null)
+                    {
+                        for (int f = 0; f < postFactors.Count; f++)
+                        {
+                            StatDef dep = postFactors[f];
+                            if (dep == null) continue;
+                            int depIdx = dep.index;
+                            if (depIdx < 0 || depIdx >= len) continue;
+                            if (notWorkerSafe[depIdx] && !notWorkerSafe[idx]) { notWorkerSafe[idx] = true; changed = true; }
+                            if (externalPartOrWorker[depIdx] && !externalPartOrWorker[idx]) { externalPartOrWorker[idx] = true; changed = true; }
+                            if (needsLock[depIdx] && !needsLock[idx]) { needsLock[idx] = true; changed = true; }
+                            if (uncacheable[depIdx] && !uncacheable[idx]) { uncacheable[idx] = true; changed = true; }
+                            if (posKind[depIdx] > posKind[idx]) { posKind[idx] = posKind[depIdx]; changed = true; }
+                        }
+                    }
+                }
+                if (!changed) break;
+            }
+
             _statPosKind = posKind;
             _statNeedsWorkerLock = needsLock;
             _statUncacheable = uncacheable;
@@ -599,6 +656,10 @@ public static class FastStatCache
         _miGetValueReq = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetValue), new[] { typeof(StatRequest), typeof(bool) });
         _miGetValueUnfinalized = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetValueUnfinalized), new[] { typeof(StatRequest), typeof(bool) });
         _miFinalizeValue = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.FinalizeValue), new[] { typeof(StatRequest), typeof(float).MakeByRefType(), typeof(bool) });
+        _miStatExtGetValueThing = AccessTools.Method(typeof(StatExtension), nameof(StatExtension.GetStatValue), new[] { typeof(Thing), typeof(StatDef), typeof(bool), typeof(int) });
+        _miStatExtGetValueThingPawn = AccessTools.Method(typeof(StatExtension), nameof(StatExtension.GetStatValueForPawn), new[] { typeof(Thing), typeof(StatDef), typeof(Pawn), typeof(bool) });
+        _miStatExtGetValueAbstract = AccessTools.Method(typeof(StatExtension), nameof(StatExtension.GetStatValueAbstract), new[] { typeof(BuildableDef), typeof(StatDef), typeof(ThingDef) });
+        _miStatExtGetValueAbstractAbility = AccessTools.Method(typeof(StatExtension), nameof(StatExtension.GetStatValueAbstract), new[] { typeof(AbilityDef), typeof(StatDef), typeof(Pawn) });
 
         harmony.Patch(
             _miGetValueThing,
@@ -1005,6 +1066,10 @@ public static class FastStatCache
     {
         __state = default;
         bool inParallel = ParallelPreTickEngine.InParallelPhase;
+        if (inParallel && _hasExternalStatWorkerPatch)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching || thing == null)
         {
             if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
@@ -1163,6 +1228,10 @@ public static class FastStatCache
     {
         __state = default;
         bool inParallel = ParallelPreTickEngine.InParallelPhase;
+        if (inParallel && _hasExternalStatWorkerPatch)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
         if (!inParallel &&
             _tBypassImmediateReqWorker != null &&
             ReferenceEquals(_tBypassImmediateReqWorker, __instance) &&
@@ -1186,7 +1255,7 @@ public static class FastStatCache
         }
 
         StatDef stat = FieldAccess.StatWorkerStat(__instance);
-        if (stat == null || stat.immutable)
+        if (stat == null)
         {
             if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
@@ -1235,12 +1304,12 @@ public static class FastStatCache
                 key ^= 0x0000400000000000UL;
                 if (key == 0UL) key = 1UL;
             }
-            ttl = (t is Pawn || pawnAux != 0UL) ? 120 : 600;
+            ttl = stat.immutable ? 1000000 : ((t is Pawn || pawnAux != 0UL) ? 120 : 600);
         }
-        else if (req.Def != null && req.QualityCategory == QualityCategory.Normal)
+        else if (req.Def != null && req.Faction == null && req.QualityCategory == QualityCategory.Normal)
         {
             key = BuildAbstractKey(req.Def, req.StuffDef, statIdx, applyPostProcess, pawnAux);
-            ttl = pawnAux != 0UL ? 60 : 2500;
+            ttl = stat.immutable ? 1000000 : (pawnAux != 0UL ? 60 : 2500);
         }
         else
         {

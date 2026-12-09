@@ -834,6 +834,12 @@ internal static class FieldAccess
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedHasCustomXenotype")]
     public static extern ref bool? GeneTrackerCachedHasCustomXenotype(Pawn_GeneTracker instance);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedTattoosVisible")]
+    public static extern ref bool? GeneTrackerCachedTattoosVisible(Pawn_GeneTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "hasCachedWaterCost")]
+    public static extern ref bool GeneTrackerHasCachedWaterCost(Pawn_GeneTracker instance);
+
     // SkillRecord & Pawn disabled-work lazy-cache fields (CRITICAL-1)
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "aptitudeCached")]
     public static extern ref int? SkillRecordAptitudeCached(SkillRecord instance);
@@ -881,6 +887,9 @@ internal static class FieldAccess
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "tmpRegions")]
     public static extern ref List<Region> RoomTmpRegions(Room instance);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedCellCount")]
+    public static extern ref int RegionCachedCellCount(Region instance);
+
     // IdeoStyleTracker & Ideo lazy-cache fields (CRITICAL-4 / HIGH-7)
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "styleForThingDef")]
     public static extern ref Dictionary<ThingDef, StyleCategoryPair> IdeoStyleForThingDef(IdeoStyleTracker instance);
@@ -890,6 +899,12 @@ internal static class FieldAccess
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedPreferredCustomXenotypes")]
     public static extern ref List<CustomXenotype> IdeoCachedPreferredCustomXenotypes(Ideo instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedVeneratedAnimals")]
+    public static extern ref List<ThingDef> IdeoCachedVeneratedAnimals(Ideo instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "requiredScarsCached")]
+    public static extern ref int IdeoRequiredScarsCached(Ideo instance);
 
     // AttackTargetsCache.map (MEDIUM-1)
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
