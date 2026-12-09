@@ -45,18 +45,25 @@ public static class FastFrameRenderPatches
     // Harmony MethodInfo handles & external-patch flags
     // =========================================================================
     private static MethodInfo _miDrawSilhouetteJob;
+    private static MethodInfo _miDrawSilhouettes;
     private static MethodInfo _miGetCachedSilhouetteData;
     private static MethodInfo _miSilhouetteGetColor;
     private static MethodInfo _miSilhouetteGetAlpha;
     private static MethodInfo _miSilhouetteGetMpb;
     private static MethodInfo _miShouldDrawSilhouette;
+    private static MethodInfo _miCanHighlightAny;
+    private static MethodInfo _miAdjustScale;
     private static MethodInfo _miDrawGuiSilhouette;
 
     private static MethodInfo _miSectionDrawSection;
     private static MethodInfo _miSectionDrawDynamicSections;
     private static MethodInfo _miMapDrawLayerDrawLayer;
+    private static MethodInfo _miMapDrawLayerVisible;
+    private static MethodInfo _miSectionDynamicShouldDraw;
     private static Type _sunShadowsType;
     private static MethodInfo _miSunShadowsDrawLayer;
+    private static MethodInfo _miSunShadowsShouldDraw;
+    private static MethodInfo _miSunShadowsVisible;
     private static MethodInfo _miSunShadowsGetBoundaryRect;
     private static MethodInfo _miMapDrawLayerRefreshBounds;
 
@@ -257,11 +264,14 @@ public static class FastFrameRenderPatches
     {
         // Subsystem 1: SilhouetteUtility
         _miDrawSilhouetteJob = AccessTools.Method(typeof(SilhouetteUtility), nameof(SilhouetteUtility.DrawSilhouetteJob), new[] { typeof(Thing), typeof(Matrix4x4) });
+        _miDrawSilhouettes = AccessTools.Method(typeof(DynamicDrawManager), "DrawSilhouettes");
         _miGetCachedSilhouetteData = AccessTools.Method(typeof(SilhouetteUtility), "GetCachedSilhouetteData", new[] { typeof(Thing) });
         _miSilhouetteGetColor = AccessTools.Method(typeof(SilhouetteUtility), "GetColor", new[] { typeof(Thing) });
         _miSilhouetteGetAlpha = AccessTools.Method(typeof(SilhouetteUtility), "GetAlpha");
         _miSilhouetteGetMpb = AccessTools.Method(typeof(SilhouetteUtility), "GetCachedMaterialPropertyBlock", new[] { typeof(Color) });
         _miShouldDrawSilhouette = AccessTools.Method(typeof(SilhouetteUtility), nameof(SilhouetteUtility.ShouldDrawSilhouette), new[] { typeof(Thing) });
+        _miCanHighlightAny = AccessTools.Method(typeof(SilhouetteUtility), nameof(SilhouetteUtility.CanHighlightAny));
+        _miAdjustScale = AccessTools.Method(typeof(SilhouetteUtility), nameof(SilhouetteUtility.AdjustScale), new[] { typeof(float) });
         _miDrawGuiSilhouette = AccessTools.Method(typeof(SilhouetteUtility), nameof(SilhouetteUtility.DrawGUISilhouette), new[] { typeof(Thing) });
 
         if (_miSilhouetteGetColor != null)
@@ -282,8 +292,12 @@ public static class FastFrameRenderPatches
         _miSectionDrawSection = AccessTools.Method(typeof(Section), nameof(Section.DrawSection));
         _miSectionDrawDynamicSections = AccessTools.Method(typeof(Section), nameof(Section.DrawDynamicSections), new[] { typeof(CellRect) });
         _miMapDrawLayerDrawLayer = AccessTools.Method(typeof(MapDrawLayer), nameof(MapDrawLayer.DrawLayer));
+        _miMapDrawLayerVisible = AccessTools.PropertyGetter(typeof(MapDrawLayer), nameof(MapDrawLayer.Visible));
+        _miSectionDynamicShouldDraw = AccessTools.Method(typeof(SectionLayer_Dynamic), nameof(SectionLayer_Dynamic.ShouldDrawDynamic), new[] { typeof(CellRect) });
         _sunShadowsType = AccessTools.TypeByName("Verse.SectionLayer_SunShadows");
         _miSunShadowsDrawLayer = _sunShadowsType != null ? AccessTools.Method(_sunShadowsType, nameof(MapDrawLayer.DrawLayer)) : null;
+        _miSunShadowsShouldDraw = _sunShadowsType != null ? AccessTools.Method(_sunShadowsType, nameof(SectionLayer_Dynamic.ShouldDrawDynamic), new[] { typeof(CellRect) }) : null;
+        _miSunShadowsVisible = _sunShadowsType != null ? AccessTools.PropertyGetter(_sunShadowsType, nameof(MapDrawLayer.Visible)) : null;
         _miSunShadowsGetBoundaryRect = _sunShadowsType != null ? AccessTools.Method(_sunShadowsType, nameof(MapDrawLayer.GetBoundaryRect)) : null;
         _miMapDrawLayerRefreshBounds = AccessTools.Method(typeof(MapDrawLayer), nameof(MapDrawLayer.RefreshSubMeshBounds));
 
@@ -347,21 +361,31 @@ public static class FastFrameRenderPatches
     {
         _extSilhouetteDrawPatch =
             ModCompatibility.HasExternalHarmonyPatch(_miDrawSilhouetteJob) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miDrawSilhouettes) ||
             ModCompatibility.HasExternalHarmonyPatch(_miGetCachedSilhouetteData) ||
             ModCompatibility.HasExternalHarmonyPatch(_miSilhouetteGetColor) ||
             ModCompatibility.HasExternalHarmonyPatch(_miSilhouetteGetAlpha) ||
             ModCompatibility.HasExternalHarmonyPatch(_miSilhouetteGetMpb) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miShouldDrawSilhouette);
+            ModCompatibility.HasExternalHarmonyPatch(_miShouldDrawSilhouette) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miCanHighlightAny) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miAdjustScale);
 
         _extSectionDrawPatch =
             ModCompatibility.HasExternalHarmonyPatch(_miSectionDrawSection) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miMapDrawLayerDrawLayer);
+            ModCompatibility.HasExternalHarmonyPatch(_miMapDrawLayerDrawLayer) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMapDrawLayerVisible);
 
         _extSectionDynamicDrawPatch =
-            ModCompatibility.HasExternalHarmonyPatch(_miSectionDrawDynamicSections);
+            ModCompatibility.HasExternalHarmonyPatch(_miSectionDrawDynamicSections) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMapDrawLayerDrawLayer) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSectionDynamicShouldDraw) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSunShadowsShouldDraw) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSunShadowsDrawLayer);
 
         _extSunShadowsDrawPatch =
             ModCompatibility.HasExternalHarmonyPatch(_miSunShadowsDrawLayer) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSunShadowsVisible) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMapDrawLayerVisible) ||
             ModCompatibility.HasExternalHarmonyPatch(_miSunShadowsGetBoundaryRect) ||
             ModCompatibility.HasExternalHarmonyPatch(_miMapDrawLayerRefreshBounds) ||
             ModCompatibility.HasExternalHarmonyPatch(_miMapDrawLayerDrawLayer);
@@ -375,7 +399,8 @@ public static class FastFrameRenderPatches
         _extPawnDrawGuiOverlayPatch =
             ModCompatibility.HasExternalHarmonyPatch(_miPawnDrawGuiOverlay) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingCompDrawGuiOverlay) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miDrawGuiSilhouette);
+            ModCompatibility.HasExternalHarmonyPatch(_miDrawGuiSilhouette) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miCanHighlightAny);
     }
 
     // =========================================================================
@@ -1069,7 +1094,7 @@ public static class FastFrameRenderPatches
         int maxZ = viewRect.maxZ;
         CellIndices indices = map.cellIndices;
         int mapX = indices.SizeX;
-        int numCells = indices.NumGridCells;
+        int mapZ = indices.SizeZ;
         NativeBitArray fogGrid = FieldAccess.FogGridBits(map.fogGrid);
         bool fogCreated = fogGrid.IsCreated;
 
@@ -1086,9 +1111,7 @@ public static class FastFrameRenderPatches
                 Thing thing = items[i];
                 IntVec3 pos = thing.Position;
                 if (pos.x < minX || pos.x > maxX || pos.z < minZ || pos.z > maxZ) continue;
-                int cellIdx = pos.z * mapX + pos.x;
-                if ((uint)cellIdx >= (uint)numCells) continue;
-                if (fogCreated && fogGrid.IsSet(cellIdx)) continue;
+                if (fogCreated && (uint)pos.x < (uint)mapX && (uint)pos.z < (uint)mapZ && fogGrid.IsSet(pos.z * mapX + pos.x)) continue;
                 try
                 {
                     thing.DrawGUIOverlay();
@@ -1107,9 +1130,7 @@ public static class FastFrameRenderPatches
                 Thing thing = span[i];
                 IntVec3 pos = thing.Position;
                 if (pos.x < minX || pos.x > maxX || pos.z < minZ || pos.z > maxZ) continue;
-                int cellIdx = pos.z * mapX + pos.x;
-                if ((uint)cellIdx >= (uint)numCells) continue;
-                if (fogCreated && fogGrid.IsSet(cellIdx)) continue;
+                if (fogCreated && (uint)pos.x < (uint)mapX && (uint)pos.z < (uint)mapZ && fogGrid.IsSet(pos.z * mapX + pos.x)) continue;
                 try
                 {
                     thing.DrawGUIOverlay();
@@ -1144,7 +1165,8 @@ public static class FastFrameRenderPatches
         {
             ThingDef def = __instance.def;
             bool skipAllComps = false;
-            if (def != null && def.comps != null && compCount == def.comps.Count)
+            // Only trust def.comps cache if AllComps has never been mutated (no in-place replacement/remove/insert) after InitializeComps()
+            if (def != null && def.comps != null && compCount == def.comps.Count && FieldAccess.ThingCompListVersion(comps) == compCount)
             {
                 skipAllComps = PawnDefHasNoGuiOverlayCompsCache.GetOrAdd(def, static d =>
                 {
@@ -1153,7 +1175,7 @@ public static class FastFrameRenderPatches
                     for (int i = 0; i < props.Count; i++)
                     {
                         Type ct = props[i]?.compClass;
-                        if (ct != null && CompOverridesGuiOverlayCache.GetOrAdd(ct, ComputeCompOverridesGuiOverlayDelegate))
+                        if (ct == null || CompOverridesGuiOverlayCache.GetOrAdd(ct, ComputeCompOverridesGuiOverlayDelegate))
                         {
                             return false;
                         }
@@ -1209,4 +1231,25 @@ public static class FastFrameRenderPatches
     }
 
     internal static int GetSilhouetteCacheCountForTest() => SilhouetteMatCache.Count;
+
+    internal static bool IsPawnCompFastSkipEligibleForTest(Pawn pawn)
+    {
+        if (pawn == null) return false;
+        List<ThingComp> comps = pawn.AllComps;
+        if (comps == null || pawn.def?.comps == null) return false;
+        int compCount = comps.Count;
+        return compCount == pawn.def.comps.Count && FieldAccess.ThingCompListVersion(comps) == compCount;
+    }
+
+    internal static (int sectionMapCount, int overlayMapCount) GetCachedMapCountsForTest()
+    {
+        lock (CacheLock)
+        {
+            int sc = 0;
+            for (int i = 0; i < _mapSectionCaches.Length; i++) if (_mapSectionCaches[i] != null) sc++;
+            int oc = 0;
+            for (int i = 0; i < _mapOverlayCaches.Length; i++) if (_mapOverlayCaches[i] != null) oc++;
+            return (sc, oc);
+        }
+    }
 }

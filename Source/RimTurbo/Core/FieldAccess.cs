@@ -932,6 +932,9 @@ internal static class FieldAccess
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
     public static extern ref int BuildingListVersion(List<Building> list);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
+    public static extern ref int ThingCompListVersion(List<ThingComp> list);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "listsByGroup")]
     public static extern ref List<Thing>[] ListerThingsListsByGroup(ListerThings instance);
 

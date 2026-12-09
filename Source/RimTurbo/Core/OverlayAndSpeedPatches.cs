@@ -464,13 +464,17 @@ public static class OverlayAndSpeedPatches
             return false;
         }
 
-        // Fall back cleanly to vanilla when gravship cutscene bounds or single-threaded debug drawing are active;
-        // when enableFrameOptimizations is ON, handle zoomed-out silhouettes inline (zero-alloc, zero-boxing) instead of falling back!
-        bool canHighlightAny = SilhouetteUtility.CanHighlightAny();
-        if ((canHighlightAny && !RimTurboMod.Settings.enableFrameOptimizations) ||
+        // Fall back cleanly to vanilla when camera is uninitialized, gravship cutscene bounds or single-threaded debug drawing are active;
+        // when enableFrameOptimizations is ON and no external silhouette/DrawSilhouettes Harmony patch is present,
+        // handle zoomed-out silhouettes inline (zero-alloc, zero-boxing) instead of falling back!
+        if (Find.CameraDriver == null ||
             DebugViewSettings.singleThreadedDrawing ||
-            WorldComponent_GravshipController.GravshipRenderInProgess ||
-            Find.CameraDriver == null)
+            WorldComponent_GravshipController.GravshipRenderInProgess)
+        {
+            return true;
+        }
+        bool canHighlightAny = SilhouetteUtility.CanHighlightAny();
+        if (canHighlightAny && (!RimTurboMod.Settings.enableFrameOptimizations || FastFrameRenderPatches.HasExternalSilhouetteDrawPatch))
         {
             return true;
         }
