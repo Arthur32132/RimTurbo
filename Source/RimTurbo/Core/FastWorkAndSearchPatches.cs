@@ -3573,6 +3573,7 @@ public static class FastWorkAndSearchPatches
                         inferredMap,
                         searchSet,
                         checkReachability: false,
+                        reachUseSpawnedParent: false,
                         PathEndMode.None,
                         default,
                         maxDistance,
@@ -3684,24 +3685,30 @@ public static class FastWorkAndSearchPatches
             for (int i = 0; i < count; i++)
             {
                 Thing candidate = things[i];
+                Thing localWinner = null;
                 if (validator(candidate))
                 {
-                    chosen = candidate;
-                    break;
+                    localWinner = candidate;
                 }
                 if (lookInHaulSources && candidate is IHaulSource hs)
                 {
                     ThingOwner held = hs.GetDirectlyHeldThings();
-                    for (int m = 0; m < held.Count; m++)
+                    if (held != null)
                     {
-                        Thing ht = held[m];
-                        if (validator(ht))
+                        for (int m = 0; m < held.Count; m++)
                         {
-                            chosen = ht;
-                            break;
+                            Thing ht = held[m];
+                            if (validator(ht))
+                            {
+                                localWinner = ht;
+                            }
                         }
                     }
-                    if (chosen != null) break;
+                }
+                if (localWinner != null)
+                {
+                    chosen = localWinner;
+                    break;
                 }
             }
         }
@@ -3748,9 +3755,7 @@ public static class FastWorkAndSearchPatches
         // 16x16 spatial chunk fast-path for List<Thing> / HashSet<Thing> / List<Building> (expanding rings >= 512 when priorityGetter == null; bounded chunk-box >= 64 when priorityGetter != null!)
         if (SpatialChunkIndex.IsSupportedCollection(searchSet, priorityGetter != null, out _))
         {
-            MapSpatialCache.MapData mDataChunk = MapSpatialCache.GetOrCreate(map);
-            bool hasHaulSrcChunk = canLookInHaulableSources && (mDataChunk == null || mDataChunk.HasAnyHaulSource);
-            bool careEnabledChunk = hasHaulSrcChunk && traverseParams.pawn != null && traverseParams.pawn.IsColonist;
+            bool careEnabledChunk = canLookInHaulableSources && traverseParams.pawn != null && traverseParams.pawn.IsColonist;
 
             _closestDepth++;
             bool handled;
@@ -3762,12 +3767,13 @@ public static class FastWorkAndSearchPatches
                     map,
                     searchSet,
                     checkReachability: true,
+                    reachUseSpawnedParent: true,
                     peMode,
                     traverseParams,
                     maxDistance,
                     validator,
                     priorityGetter,
-                    hasHaulSrcChunk,
+                    canLookInHaulableSources,
                     careEnabledChunk,
                     allowHaulableInventory: false,
                     out chunkBest);
@@ -3851,8 +3857,7 @@ public static class FastWorkAndSearchPatches
             Array.Sort(keys, things, 0, count);
         }
 
-        MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
-        bool hasHaulSrc = canLookInHaulableSources && (mData == null || mData.HasAnyHaulSource);
+        bool hasHaulSrc = canLookInHaulableSources;
         bool careEnabled = hasHaulSrc && traverseParams.pawn != null && traverseParams.pawn.IsColonist;
 
         _closestDepth++;
@@ -3865,24 +3870,30 @@ public static class FastWorkAndSearchPatches
                 Thing cand = things[i];
                 if (reach.CanReach(center, cand.SpawnedParentOrMe, peMode, traverseParams))
                 {
+                    Thing localWinner = null;
                     if (validator == null || validator(cand))
                     {
-                        best = cand;
-                        break;
+                        localWinner = cand;
                     }
                     if (hasHaulSrc && cand is IHaulSource hs && (!careEnabled || hs.HaulSourceEnabled))
                     {
                         ThingOwner held = hs.GetDirectlyHeldThings();
-                        for (int m = 0; m < held.Count; m++)
+                        if (held != null)
                         {
-                            Thing ht = held[m];
-                            if (validator == null || validator(ht))
+                            for (int m = 0; m < held.Count; m++)
                             {
-                                best = ht;
-                                break;
+                                Thing ht = held[m];
+                                if (validator == null || validator(ht))
+                                {
+                                    localWinner = ht;
+                                }
                             }
                         }
-                        if (best != null) break;
+                    }
+                    if (localWinner != null)
+                    {
+                        best = localWinner;
+                        break;
                     }
                 }
             }
@@ -3951,15 +3962,17 @@ public static class FastWorkAndSearchPatches
             return true;
         }
 
-        MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
-        bool hasHaulSrc = lookInHaulSources && (mData == null || mData.HasAnyHaulSource);
-        if (hasHaulSrc)
+        // If a region-searchable thingReq AND customGlobalSearchSet are both supplied, vanilla runs RegionwiseBFSWorker on thingReq FIRST!
+        if (!thingReq.IsUndefined && thingReq.CanBeFoundInRegion && customGlobalSearchSet != null)
         {
-            // Vanilla ClosestThingReachable only searches IHaulSources inside RegionwiseBFSWorker, not ClosestThing_Global.
-            if (!allowGlobal || (!thingReq.IsUndefined && thingReq.CanBeFoundInRegion))
-            {
-                return true;
-            }
+            return true;
+        }
+
+        // Vanilla ClosestThingReachable only searches IHaulSources inside RegionwiseBFSWorker, not ClosestThing_Global.
+        // Yield directly when lookInHaulSources is requested on a region-searchable path (no stale HasAnyHaulSource cache!).
+        if (lookInHaulSources && (!allowGlobal || (!thingReq.IsUndefined && thingReq.CanBeFoundInRegion)))
+        {
+            return true;
         }
 
         IEnumerable<Thing> candidates = customGlobalSearchSet ?? (!thingReq.IsUndefined ? map.listerThings.ThingsMatching(thingReq) : null);
@@ -3967,7 +3980,7 @@ public static class FastWorkAndSearchPatches
         // 16x16 spatial chunk expanding-ring fast-path for List<Thing> / HashSet<Thing> / List<Building> >= 512 (zero O(N log N) whole-map sort, no 1200 cap on global/non-region lists!)
         if (allowGlobal &&
             SpatialChunkIndex.IsSupportedCollection(candidates, hasPriorityGetter: false, out int chunkCandCount) &&
-            (thingReq.IsUndefined || !thingReq.CanBeFoundInRegion || customGlobalSearchSet != null || chunkCandCount <= 1200))
+            (thingReq.IsUndefined || !thingReq.CanBeFoundInRegion || chunkCandCount <= 1200))
         {
             _closestDepth++;
             bool handled;
@@ -3979,6 +3992,7 @@ public static class FastWorkAndSearchPatches
                     map,
                     candidates,
                     checkReachability: true,
+                    reachUseSpawnedParent: false,
                     peMode,
                     traverseParams,
                     maxDistance,
@@ -3986,7 +4000,7 @@ public static class FastWorkAndSearchPatches
                     priorityGetter: null,
                     lookInHaulSources: false,
                     careAboutHaulSourceEnabled: false,
-                    allowHaulableInventory: false,
+                    allowHaulableInventory: true,
                     out chunkBest);
             }
             finally
@@ -4029,8 +4043,10 @@ public static class FastWorkAndSearchPatches
             foreach (Thing t in candidates)
             {
                 anySeen = true;
-                if (t == null || !t.Spawned) continue;
-                int dSq = (root - t.Position).LengthHorizontalSquared;
+                if (t == null) continue;
+                bool spawned = t.Spawned;
+                if (!spawned && !HaulAIUtility.IsInHaulableInventory(t)) continue;
+                int dSq = (root - (spawned ? t.Position : t.PositionHeld)).LengthHorizontalSquared;
                 if (dSq <= maxDistSq)
                 {
                     if (count >= 1200)
@@ -4069,27 +4085,10 @@ public static class FastWorkAndSearchPatches
                 for (int i = 0; i < count; i++)
                 {
                     Thing cand = things[i];
-                    if (reach.CanReach(root, cand, peMode, traverseParams))
+                    if (reach.CanReach(root, cand, peMode, traverseParams) && (validator == null || validator(cand)))
                     {
-                        if (validator == null || validator(cand))
-                        {
-                            bestIter = cand;
-                            break;
-                        }
-                        if (hasHaulSrc && cand is IHaulSource hs)
-                        {
-                            ThingOwner held = hs.GetDirectlyHeldThings();
-                            for (int m = 0; m < held.Count; m++)
-                            {
-                                Thing ht = held[m];
-                                if (validator == null || validator(ht))
-                                {
-                                    bestIter = ht;
-                                    break;
-                                }
-                            }
-                            if (bestIter != null) break;
-                        }
+                        bestIter = cand;
+                        break;
                     }
                 }
             }
@@ -4131,8 +4130,10 @@ public static class FastWorkAndSearchPatches
                     for (int i = 0; i < totalCount; i++)
                     {
                         Thing t = roList[i];
-                        if (t == null || !t.Spawned) continue;
-                        int dSq = (root - t.Position).LengthHorizontalSquared;
+                        if (t == null) continue;
+                        bool spawned = t.Spawned;
+                        if (!spawned && (!allowGlobal || !HaulAIUtility.IsInHaulableInventory(t))) continue;
+                        int dSq = (root - (spawned ? t.Position : t.PositionHeld)).LengthHorizontalSquared;
                         if (dSq <= maxDistSq)
                         {
                             keys[count] = ((ulong)(uint)dSq << 32) | ord++;
@@ -4145,8 +4146,10 @@ public static class FastWorkAndSearchPatches
                 {
                     foreach (Thing t in col)
                     {
-                        if (t == null || !t.Spawned) continue;
-                        int dSq = (root - t.Position).LengthHorizontalSquared;
+                        if (t == null) continue;
+                        bool spawned = t.Spawned;
+                        if (!spawned && (!allowGlobal || !HaulAIUtility.IsInHaulableInventory(t))) continue;
+                        int dSq = (root - (spawned ? t.Position : t.PositionHeld)).LengthHorizontalSquared;
                         if (dSq <= maxDistSq)
                         {
                             keys[count] = ((ulong)(uint)dSq << 32) | ord++;
@@ -4239,27 +4242,10 @@ public static class FastWorkAndSearchPatches
                     for (int i = 0; i < count; i++)
                     {
                         Thing cand = things[i];
-                        if (reach.CanReach(root, cand, peMode, traverseParams))
+                        if (reach.CanReach(root, cand, peMode, traverseParams) && (validator == null || validator(cand)))
                         {
-                            if (validator == null || validator(cand))
-                            {
-                                best = cand;
-                                break;
-                            }
-                            if (hasHaulSrc && cand is IHaulSource hs)
-                            {
-                                ThingOwner held = hs.GetDirectlyHeldThings();
-                                for (int m = 0; m < held.Count; m++)
-                                {
-                                    Thing ht = held[m];
-                                    if (validator == null || validator(ht))
-                                    {
-                                        best = ht;
-                                        break;
-                                    }
-                                }
-                                if (best != null) break;
-                            }
+                            best = cand;
+                            break;
                         }
                     }
                 }

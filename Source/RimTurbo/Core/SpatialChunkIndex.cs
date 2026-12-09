@@ -92,10 +92,12 @@ public static class SpatialChunkIndex
     private sealed class ListChunkIndex
     {
         public object SourceCollection;
+        public bool IsMapManaged;
         public int SyncedVersion = -1;
         public int SyncedCount = -1;
         public int SyncedMoveEpoch = -1;
         public int SyncedItemEpoch = -1;
+        public int SyncedAllThingsVersion = -1;
         public bool HasItems;
         public int LastUseClock;
         public int StaticCount;
@@ -139,6 +141,9 @@ public static class SpatialChunkIndex
     private static MethodInfo _miDrawSilhouettes;
     private static MethodInfo _miThingDynamicDrawPhase;
     private static MethodInfo _miThingDynamicDrawPhaseAt;
+    private static MethodInfo _miThingGetDrawPos;
+    private static MethodInfo _miThingGetDrawSize;
+    private static MethodInfo _miOccupiedDrawRect;
     private static volatile bool _extDrawPatch;
     private static volatile bool _extDynamicDrawPhasePatch;
 
@@ -152,7 +157,7 @@ public static class SpatialChunkIndex
     internal static long DiagChunkSearchBuilds;
     internal static long DiagChunkSearchPrioHits;
 
-    // ThreadStatic scratch buffers for expanding-ring GenClosest search (cleared in finally, guarded by caller _closestDepth == 0)
+    // ThreadStatic scratch buffers for expanding-ring & bounded-priority GenClosest search (cleared in finally, guarded by caller _closestDepth == 0)
     [ThreadStatic]
     private static ulong[] _tRingKeys;
     [ThreadStatic]
@@ -168,6 +173,9 @@ public static class SpatialChunkIndex
         _miDrawSilhouettes = AccessTools.Method(typeof(DynamicDrawManager), "DrawSilhouettes");
         _miThingDynamicDrawPhase = AccessTools.Method(typeof(Thing), nameof(Thing.DynamicDrawPhase), new[] { typeof(DrawPhase) });
         _miThingDynamicDrawPhaseAt = AccessTools.Method(typeof(Thing), nameof(Thing.DynamicDrawPhaseAt), new[] { typeof(DrawPhase), typeof(Vector3), typeof(bool) });
+        _miThingGetDrawPos = AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.DrawPos));
+        _miThingGetDrawSize = AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.DrawSize));
+        _miOccupiedDrawRect = AccessTools.Method(typeof(GenAdj), nameof(GenAdj.OccupiedDrawRect), new[] { typeof(Thing) });
 
         MethodInfo miReg = AccessTools.Method(typeof(DynamicDrawManager), nameof(DynamicDrawManager.RegisterDrawable), new[] { typeof(Thing) });
         if (miReg != null)
@@ -190,10 +198,13 @@ public static class SpatialChunkIndex
             ModCompatibility.HasExternalHarmonyPatch(_miDrawDynamicThings) ||
             ModCompatibility.HasExternalHarmonyPatch(_miComputeCulledThings) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPreDrawVisibleThings) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miDrawSilhouettes);
+            ModCompatibility.HasExternalHarmonyPatch(_miDrawSilhouettes) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miThingGetDrawSize) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miOccupiedDrawRect);
         _extDynamicDrawPhasePatch =
             ModCompatibility.HasExternalHarmonyPatch(_miThingDynamicDrawPhase) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miThingDynamicDrawPhaseAt);
+            ModCompatibility.HasExternalHarmonyPatch(_miThingDynamicDrawPhaseAt) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miThingGetDrawPos);
     }
 
     public static void ResetAll()
@@ -352,6 +363,8 @@ public static class SpatialChunkIndex
             return true; // Fail closed
         }
     }
+
+    internal static bool NeedsPreDrawPhaseForTest(Thing t) => t != null && NeedsPreDrawPhase(t);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool NeedsPreDrawPhase(Thing t)
@@ -564,7 +577,7 @@ public static class SpatialChunkIndex
     private static bool RemoveFromDrawGrid(DrawChunkGrid grid, Thing t)
     {
         if (t == null) return true;
-        if (grid.DuplicateCount > 0)
+        if (grid.DuplicateCount > 0 || (t.thingIDNumber == -1 && t.def != null && t.def.category != ThingCategory.Mote))
         {
             grid.Synced = false;
             return false;
@@ -666,25 +679,27 @@ public static class SpatialChunkIndex
         if (grid == null || !grid.Synced) return;
 
         List<Thing> drawThings = FieldAccess.DynDrawThings(__instance);
-        if (drawThings == null)
+        if (drawThings == null || !ReferenceEquals(grid.DrawThingsList, drawThings))
         {
             grid.Synced = false;
             return;
         }
 
+        int curVer = FieldAccess.ThingListVersion(drawThings);
         int newCount = drawThings.Count;
-        if (newCount == grid.SyncedListCount)
+        if (newCount == grid.SyncedListCount && curVer == grid.SyncedListVersion)
         {
-            // DrawerType.None or skipped by external prefix: unchanged
-            grid.SyncedListVersion = FieldAccess.ThingListVersion(drawThings);
+            // DrawerType.None or skipped by external prefix with no out-of-band list mutation
             return;
         }
 
-        if (newCount == grid.SyncedListCount + 1 && ReferenceEquals(drawThings[newCount - 1], t))
+        if (newCount == grid.SyncedListCount + 1 &&
+            curVer == grid.SyncedListVersion + 1 &&
+            ReferenceEquals(drawThings[newCount - 1], t))
         {
             InsertIntoDrawGrid(grid, t);
             grid.SyncedListCount = newCount;
-            grid.SyncedListVersion = FieldAccess.ThingListVersion(drawThings);
+            grid.SyncedListVersion = curVer;
         }
         else
         {
@@ -700,23 +715,25 @@ public static class SpatialChunkIndex
         if (grid == null || !grid.Synced) return;
 
         List<Thing> drawThings = FieldAccess.DynDrawThings(__instance);
-        if (drawThings == null)
+        if (drawThings == null || !ReferenceEquals(grid.DrawThingsList, drawThings))
         {
             grid.Synced = false;
             return;
         }
 
+        int curVer = FieldAccess.ThingListVersion(drawThings);
         int newCount = drawThings.Count;
-        if (newCount == grid.SyncedListCount)
+        if (newCount == grid.SyncedListCount && curVer == grid.SyncedListVersion)
         {
-            grid.SyncedListVersion = FieldAccess.ThingListVersion(drawThings);
             return;
         }
 
-        if (newCount == grid.SyncedListCount - 1 && RemoveFromDrawGrid(grid, t))
+        if (newCount == grid.SyncedListCount - 1 &&
+            curVer == grid.SyncedListVersion + 1 &&
+            RemoveFromDrawGrid(grid, t))
         {
             grid.SyncedListCount = newCount;
-            grid.SyncedListVersion = FieldAccess.ThingListVersion(drawThings);
+            grid.SyncedListVersion = curVer;
         }
         else
         {
@@ -1167,6 +1184,44 @@ public static class SpatialChunkIndex
         return false;
     }
 
+    private static bool IsMapManagedCollection(Map map, object collection)
+    {
+        if (map == null || collection == null) return false;
+        if (collection is List<Thing> lt)
+        {
+            ListerThings lister = map.listerThings;
+            if (lister == null) return false;
+            if (ReferenceEquals(lt, lister.AllThings)) return true;
+            List<Thing>[] byGroup = FieldAccess.ListerThingsListsByGroup(lister);
+            if (byGroup != null)
+            {
+                for (int i = 0; i < byGroup.Length; i++)
+                {
+                    if (ReferenceEquals(byGroup[i], lt)) return true;
+                }
+            }
+            Dictionary<ThingDef, List<Thing>> byDef = FieldAccess.ListerThingsListsByDef(lister);
+            if (byDef != null)
+            {
+                foreach (List<Thing> v in byDef.Values)
+                {
+                    if (ReferenceEquals(v, lt)) return true;
+                }
+            }
+            return false;
+        }
+        if (collection is HashSet<Thing> hs)
+        {
+            return map.listerHaulables != null && ReferenceEquals(hs, map.listerHaulables.ThingsPotentiallyNeedingHauling());
+        }
+        if (collection is List<Building> lb)
+        {
+            ListerBuildings bld = map.listerBuildings;
+            return bld != null && (ReferenceEquals(lb, bld.allBuildingsColonist) || ReferenceEquals(lb, bld.allBuildingsNonColonist));
+        }
+        return false;
+    }
+
     private static ListChunkIndex GetOrBuildCollectionIndex(
         MapSearchCache cache,
         object collection,
@@ -1216,24 +1271,36 @@ public static class SpatialChunkIndex
                 slots[targetIdx] = found;
             }
             found.SourceCollection = collection;
+            found.IsMapManaged = IsMapManagedCollection(cache.Map, collection);
             found.SyncedVersion = -1;
             found.SyncedCount = -1;
+            found.SyncedAllThingsVersion = -1;
         }
 
         found.LastUseClock = clock;
 
         int curMoveEpoch = cache.StaticThingMoveEpoch;
+        int curAllThingsVer = 0;
+        if (!found.IsMapManaged)
+        {
+            List<Thing> allThings = cache.Map?.listerThings?.AllThings;
+            if (allThings != null)
+            {
+                curAllThingsVer = FieldAccess.ThingListVersion(allThings);
+            }
+        }
 
         bool valid = found.SyncedVersion == curVer &&
                      found.SyncedCount == curCount &&
                      found.SyncedMoveEpoch == curMoveEpoch &&
+                     (found.IsMapManaged || found.SyncedAllThingsVersion == curAllThingsVer) &&
                      (!trackItemDespawns || !found.HasItems || found.SyncedItemEpoch == curItemEpoch);
         if (valid)
         {
             return found;
         }
 
-        RebuildCollectionChunkIndex(cache, found, collection, curVer, curCount, curMoveEpoch, curItemEpoch);
+        RebuildCollectionChunkIndex(cache, found, collection, curVer, curCount, curMoveEpoch, curItemEpoch, curAllThingsVer);
         return found;
     }
 
@@ -1244,7 +1311,8 @@ public static class SpatialChunkIndex
         int curVer,
         int curCount,
         int curMoveEpoch,
-        int curItemEpoch)
+        int curItemEpoch,
+        int curAllThingsVer)
     {
         int numChunks = cache.NumChunks;
         int chunksX = cache.ChunksX;
@@ -1381,6 +1449,7 @@ public static class SpatialChunkIndex
         idx.SyncedCount = curCount;
         idx.SyncedMoveEpoch = curMoveEpoch;
         idx.SyncedItemEpoch = curItemEpoch;
+        idx.SyncedAllThingsVersion = curAllThingsVer;
         DiagChunkSearchBuilds++;
     }
 
@@ -1489,6 +1558,7 @@ public static class SpatialChunkIndex
         Map map,
         object collection,
         bool checkReachability,
+        bool reachUseSpawnedParent,
         PathEndMode peMode,
         TraverseParms traverseParams,
         float maxDistance,
@@ -1520,6 +1590,7 @@ public static class SpatialChunkIndex
         int chunksX = cache.ChunksX;
         int chunksZ = cache.ChunksZ;
         int numChunks = cache.NumChunks;
+        float maxDistSq = maxDistance * maxDistance;
 
         // When priorityGetter != null, NEVER early-exit by ring!
         // Only engage bounded chunk-box culling if maxDistance strictly trims the map (< 75% of chunks).
@@ -1531,6 +1602,7 @@ public static class SpatialChunkIndex
                 return false;
             }
             int rad = Mathf.CeilToInt(maxDistance);
+            if ((float)((long)rad * rad) < maxDistSq) rad++;
             pMinCx = (center.x - rad) >> ChunkShift;
             if (pMinCx < 0) pMinCx = 0;
             pMaxCx = (center.x + rad) >> ChunkShift;
@@ -1561,21 +1633,20 @@ public static class SpatialChunkIndex
             return false;
         }
 
-        double maxDistSq = (double)maxDistance * maxDistance;
         Reachability reach = checkReachability ? map.reachability : null;
 
         if (priorityGetter != null)
         {
             result = SearchPriorityBoundedBox(
-                center, map, idx, chunksX, pMinCx, pMaxCx, pMinCz, pMaxCz,
-                maxDistSq, reach, peMode, traverseParams, validator, priorityGetter,
+                center, idx, chunksX, pMinCx, pMaxCx, pMinCz, pMaxCz,
+                maxDistSq, reach, reachUseSpawnedParent, peMode, traverseParams, validator, priorityGetter,
                 lookInHaulSources, careAboutHaulSourceEnabled, allowHaulableInventory);
             DiagChunkSearchPrioHits++;
             return true;
         }
 
         result = SearchExpandingRingsNoPriority(
-            center, cache, idx, maxDistSq, reach, peMode, traverseParams, validator,
+            center, cache, idx, maxDistSq, reach, reachUseSpawnedParent, peMode, traverseParams, validator,
             lookInHaulSources, careAboutHaulSourceEnabled, allowHaulableInventory);
         DiagChunkSearchHits++;
         return true;
@@ -1585,8 +1656,9 @@ public static class SpatialChunkIndex
         IntVec3 center,
         MapSearchCache cache,
         ListChunkIndex idx,
-        double maxDistSq,
+        float maxDistSq,
         Reachability reach,
+        bool reachUseSpawnedParent,
         PathEndMode peMode,
         TraverseParms traverseParams,
         Predicate<Thing> validator,
@@ -1636,7 +1708,7 @@ public static class SpatialChunkIndex
                 long dx = centerX - pos.x;
                 long dz = centerZ - pos.z;
                 long dSq = dx * dx + dz * dz;
-                if (dSq > maxDistSq || (ulong)dSq > uint.MaxValue) continue;
+                if ((float)dSq > maxDistSq || (ulong)dSq >= 2147483648UL) continue;
 
                 int r;
                 if ((uint)pos.x < (uint)cache.MapSizeX && (uint)pos.z < (uint)cache.MapSizeZ)
@@ -1702,7 +1774,7 @@ public static class SpatialChunkIndex
                     if (minAxisDist == int.MaxValue) break;
 
                     long minRingDistSq = (long)minAxisDist * minAxisDist;
-                    if (minRingDistSq > maxDistSq) break;
+                    if ((float)minRingDistSq > maxDistSq) break;
                     if (bestThing != null && minRingDistSq > bestDistSq) break;
                 }
 
@@ -1818,9 +1890,13 @@ public static class SpatialChunkIndex
                         continue;
                     }
 
-                    if (reach != null && !reach.CanReach(center, cand.SpawnedParentOrMe, peMode, traverseParams))
+                    if (reach != null)
                     {
-                        continue;
+                        LocalTargetInfo target = reachUseSpawnedParent ? (LocalTargetInfo)cand.SpawnedParentOrMe : (LocalTargetInfo)cand;
+                        if (!reach.CanReach(center, target, peMode, traverseParams))
+                        {
+                            continue;
+                        }
                     }
 
                     Thing localWinner = null;
@@ -1877,7 +1953,7 @@ public static class SpatialChunkIndex
         int chunksX,
         int centerX,
         int centerZ,
-        double maxDistSq,
+        float maxDistSq,
         bool hasBest,
         long bestDistSq,
         int bestOrigIdx,
@@ -1893,7 +1969,7 @@ public static class SpatialChunkIndex
         if (start == end) return;
 
         long minChunkDistSq = ChunkMinDistSq(centerX, centerZ, cx, cz);
-        if (minChunkDistSq > maxDistSq) return;
+        if ((float)minChunkDistSq > maxDistSq) return;
         if (hasBest && minChunkDistSq > bestDistSq) return;
 
         int needed = ringCount + (end - start);
@@ -1908,7 +1984,7 @@ public static class SpatialChunkIndex
             long dx = centerX - e.PosX;
             long dz = centerZ - e.PosZ;
             long dSq = dx * dx + dz * dz;
-            if (dSq > maxDistSq) continue;
+            if ((float)dSq > maxDistSq) continue;
             if (hasBest && (dSq > bestDistSq || (dSq == bestDistSq && e.OrigIndex >= bestOrigIdx))) continue;
 
             ringKeys[ringCount] = ((ulong)(uint)dSq << 32) | (uint)e.OrigIndex;
@@ -1919,15 +1995,15 @@ public static class SpatialChunkIndex
 
     private static Thing SearchPriorityBoundedBox(
         IntVec3 center,
-        Map map,
         ListChunkIndex idx,
         int chunksX,
         int minCx,
         int maxCx,
         int minCz,
         int maxCz,
-        double maxDistSq,
+        float maxDistSq,
         Reachability reach,
+        bool reachUseSpawnedParent,
         PathEndMode peMode,
         TraverseParms traverseParams,
         Predicate<Thing> validator,
@@ -1941,157 +2017,175 @@ public static class SpatialChunkIndex
         int[] chunkStart = idx.ChunkStart;
         ChunkSearchEntry[] entries = idx.Entries;
 
+        ulong[] candKeys = _tRingKeys;
+        Thing[] candThings = _tRingThings;
+        int candCount = 0;
+
         Thing bestThing = null;
         float bestPrio = float.MinValue;
-        long bestDistSq = long.MaxValue;
-        int bestOrigIdx = int.MaxValue;
-        int bestSubIdx = int.MaxValue;
+        float closestDistSq = 2.1474836E+09f;
 
-        // 1. Visit EVERY non-empty chunk overlapping [center - ceil(maxDistance), center + ceil(maxDistance)] (NO early exit!)
-        int effMinCx = minCx < idx.MinNonEmptyCx ? idx.MinNonEmptyCx : minCx;
-        int effMaxCx = maxCx > idx.MaxNonEmptyCx ? idx.MaxNonEmptyCx : maxCx;
-        int effMinCz = minCz < idx.MinNonEmptyCz ? idx.MinNonEmptyCz : minCz;
-        int effMaxCz = maxCz > idx.MaxNonEmptyCz ? idx.MaxNonEmptyCz : maxCz;
-        for (int cz = effMinCz; cz <= effMaxCz; cz++)
+        try
         {
-            int rowBase = cz * chunksX;
-            for (int cx = effMinCx; cx <= effMaxCx; cx++)
+            // 1. Collect EVERY in-radius static candidate from chunks overlapping [center - rad, center + rad] (NO early exit!)
+            int effMinCx = minCx < idx.MinNonEmptyCx ? idx.MinNonEmptyCx : minCx;
+            int effMaxCx = maxCx > idx.MaxNonEmptyCx ? idx.MaxNonEmptyCx : maxCx;
+            int effMinCz = minCz < idx.MinNonEmptyCz ? idx.MinNonEmptyCz : minCz;
+            int effMaxCz = maxCz > idx.MaxNonEmptyCz ? idx.MaxNonEmptyCz : maxCz;
+            for (int cz = effMinCz; cz <= effMaxCz; cz++)
             {
-                int cIdx = rowBase + cx;
-                int start = chunkStart[cIdx];
-                int end = chunkStart[cIdx + 1];
-                if (start == end) continue;
-                if (ChunkMinDistSq(centerX, centerZ, cx, cz) > maxDistSq) continue;
-
-                for (int i = start; i < end; i++)
+                int rowBase = cz * chunksX;
+                for (int cx = effMinCx; cx <= effMaxCx; cx++)
                 {
-                    ref ChunkSearchEntry e = ref entries[i];
-                    long dx = centerX - e.PosX;
-                    long dz = centerZ - e.PosZ;
-                    long dSq = dx * dx + dz * dz;
-                    if (dSq > maxDistSq) continue;
+                    int cIdx = rowBase + cx;
+                    int start = chunkStart[cIdx];
+                    int end = chunkStart[cIdx + 1];
+                    if (start == end) continue;
+                    if ((float)ChunkMinDistSq(centerX, centerZ, cx, cz) > maxDistSq) continue;
 
-                    Thing t = e.Thing;
-                    if (t == null) continue;
-                    if (!t.Spawned && (!allowHaulableInventory || !HaulAIUtility.IsInHaulableInventory(t))) continue;
+                    int needed = candCount + (end - start);
+                    if (candKeys == null || candKeys.Length < needed)
+                    {
+                        EnsureRingScratch(ref candKeys, ref candThings, candCount, needed);
+                    }
 
-                    EvaluatePriorityCandidate(
-                        t, dSq, e.OrigIndex, center, reach, peMode, traverseParams,
-                        validator, priorityGetter, lookInHaulSources, careAboutHaulSourceEnabled,
-                        ref bestThing, ref bestPrio, ref bestDistSq, ref bestOrigIdx, ref bestSubIdx);
+                    for (int i = start; i < end; i++)
+                    {
+                        ref ChunkSearchEntry e = ref entries[i];
+                        Thing t = e.Thing;
+                        if (t == null) continue;
+                        long dSq;
+                        if (t.Spawned)
+                        {
+                            long dx = centerX - e.PosX;
+                            long dz = centerZ - e.PosZ;
+                            dSq = dx * dx + dz * dz;
+                        }
+                        else if (allowHaulableInventory && HaulAIUtility.IsInHaulableInventory(t))
+                        {
+                            IntVec3 pos = t.PositionHeld;
+                            long dx = centerX - pos.x;
+                            long dz = centerZ - pos.z;
+                            dSq = dx * dx + dz * dz;
+                        }
+                        else
+                        {
+                            continue;
+                        }
+
+                        if ((float)dSq > maxDistSq) continue;
+
+                        // Pack OrigIndex in high 32 bits so sorting restores 100% exact vanilla evaluation order
+                        // (required for non-transitive Mathf.Approximately priority chains, sub-item ties & stateful predicates).
+                        candKeys[candCount] = ((ulong)(uint)e.OrigIndex << 32) | (uint)dSq;
+                        candThings[candCount] = t;
+                        candCount++;
+                    }
                 }
             }
-        }
 
-        // 2. Visit ALL DynamicItems within maxDistance
-        int dynCount = idx.DynamicCount;
-        if (dynCount > 0)
-        {
-            DynamicSearchEntry[] dynItems = idx.DynamicItems;
-            for (int i = 0; i < dynCount; i++)
+            // 2. Collect ALL in-radius DynamicItems
+            int dynCount = idx.DynamicCount;
+            if (dynCount > 0)
             {
-                Thing t = dynItems[i].Thing;
-                if (t == null) continue;
-                bool spawned = t.Spawned;
-                if (!spawned && (!allowHaulableInventory || !HaulAIUtility.IsInHaulableInventory(t))) continue;
-
-                IntVec3 pos = spawned ? t.Position : t.PositionHeld;
-                long dx = centerX - pos.x;
-                long dz = centerZ - pos.z;
-                long dSq = dx * dx + dz * dz;
-                if (dSq > maxDistSq) continue;
-
-                EvaluatePriorityCandidate(
-                    t, dSq, dynItems[i].OrigIndex, center, reach, peMode, traverseParams,
-                    validator, priorityGetter, lookInHaulSources, careAboutHaulSourceEnabled,
-                    ref bestThing, ref bestPrio, ref bestDistSq, ref bestOrigIdx, ref bestSubIdx);
-            }
-        }
-
-        return bestThing;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void EvaluatePriorityCandidate(
-        Thing cand,
-        long dSq,
-        int origIdx,
-        IntVec3 center,
-        Reachability reach,
-        PathEndMode peMode,
-        TraverseParms traverseParams,
-        Predicate<Thing> validator,
-        Func<Thing, float> priorityGetter,
-        bool lookInHaulSources,
-        bool careAboutHaulSourceEnabled,
-        ref Thing bestThing,
-        ref float bestPrio,
-        ref long bestDistSq,
-        ref int bestOrigIdx,
-        ref int bestSubIdx)
-    {
-        if (reach != null && !reach.CanReach(center, cand.SpawnedParentOrMe, peMode, traverseParams))
-        {
-            return;
-        }
-
-        if (validator == null || validator(cand))
-        {
-            float prio = priorityGetter(cand);
-            ConsiderPriorityWinner(cand, prio, dSq, origIdx, 0, ref bestThing, ref bestPrio, ref bestDistSq, ref bestOrigIdx, ref bestSubIdx);
-        }
-
-        if (lookInHaulSources && cand is IHaulSource hs && (!careAboutHaulSourceEnabled || hs.HaulSourceEnabled))
-        {
-            ThingOwner held = hs.GetDirectlyHeldThings();
-            if (held != null)
-            {
-                for (int m = 0; m < held.Count; m++)
+                DynamicSearchEntry[] dynItems = idx.DynamicItems;
+                for (int i = 0; i < dynCount; i++)
                 {
-                    Thing ht = held[m];
-                    if (validator == null || validator(ht))
+                    Thing t = dynItems[i].Thing;
+                    if (t == null) continue;
+                    bool spawned = t.Spawned;
+                    if (!spawned && (!allowHaulableInventory || !HaulAIUtility.IsInHaulableInventory(t))) continue;
+
+                    IntVec3 pos = spawned ? t.Position : t.PositionHeld;
+                    long dx = centerX - pos.x;
+                    long dz = centerZ - pos.z;
+                    long dSq = dx * dx + dz * dz;
+                    if ((float)dSq > maxDistSq) continue;
+
+                    if (candKeys == null || candCount >= candKeys.Length)
                     {
-                        float prio = priorityGetter(ht);
-                        ConsiderPriorityWinner(ht, prio, dSq, origIdx, m + 1, ref bestThing, ref bestPrio, ref bestDistSq, ref bestOrigIdx, ref bestSubIdx);
+                        EnsureRingScratch(ref candKeys, ref candThings, candCount, candCount + 32);
+                    }
+                    candKeys[candCount] = ((ulong)(uint)dynItems[i].OrigIndex << 32) | (uint)dSq;
+                    candThings[candCount] = t;
+                    candCount++;
+                }
+            }
+
+            if (candCount == 0)
+            {
+                return null;
+            }
+
+            // 3. Sort in-radius survivors by OrigIndex ascending and evaluate with exact vanilla ValidateThing semantics!
+            if (candCount > 1)
+            {
+                if (candCount <= 32)
+                {
+                    InsertionSortRing(candKeys, candThings, candCount);
+                }
+                else
+                {
+                    Array.Sort(candKeys, candThings, 0, candCount);
+                }
+            }
+
+            for (int i = 0; i < candCount; i++)
+            {
+                Thing cand = candThings[i];
+                float dSq = (float)(uint)candKeys[i];
+
+                if (reach != null)
+                {
+                    LocalTargetInfo target = reachUseSpawnedParent ? (LocalTargetInfo)cand.SpawnedParentOrMe : (LocalTargetInfo)cand;
+                    if (!reach.CanReach(center, target, peMode, traverseParams))
+                    {
+                        continue;
+                    }
+                }
+
+                if (validator == null || validator(cand))
+                {
+                    float prio = priorityGetter(cand);
+                    if (!(prio < bestPrio || (Mathf.Approximately(prio, bestPrio) && dSq >= closestDistSq)))
+                    {
+                        bestThing = cand;
+                        closestDistSq = dSq;
+                        bestPrio = prio;
+                    }
+                }
+
+                if (lookInHaulSources && cand is IHaulSource hs && (!careAboutHaulSourceEnabled || hs.HaulSourceEnabled))
+                {
+                    ThingOwner held = hs.GetDirectlyHeldThings();
+                    if (held != null)
+                    {
+                        for (int m = 0; m < held.Count; m++)
+                        {
+                            Thing ht = held[m];
+                            if (validator == null || validator(ht))
+                            {
+                                float prio = priorityGetter(ht);
+                                if (!(prio < bestPrio || (Mathf.Approximately(prio, bestPrio) && dSq >= closestDistSq)))
+                                {
+                                    bestThing = ht;
+                                    closestDistSq = dSq;
+                                    bestPrio = prio;
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-    }
+        finally
+        {
+            if (candCount > 0 && candThings != null)
+            {
+                Array.Clear(candThings, 0, Math.Min(candCount, candThings.Length));
+            }
+        }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ConsiderPriorityWinner(
-        Thing cand,
-        float prio,
-        long dSq,
-        int origIdx,
-        int subIdx,
-        ref Thing bestThing,
-        ref float bestPrio,
-        ref long bestDistSq,
-        ref int bestOrigIdx,
-        ref int bestSubIdx)
-    {
-        if (bestThing == null)
-        {
-            if (prio < float.MinValue) return; // Matches vanilla bestPrio = float.MinValue rejecting -Infinity
-        }
-        else
-        {
-            if (Mathf.Approximately(prio, bestPrio))
-            {
-                if (dSq > bestDistSq) return;
-                if (dSq == bestDistSq && (origIdx > bestOrigIdx || (origIdx == bestOrigIdx && subIdx >= bestSubIdx))) return;
-            }
-            else if (prio < bestPrio)
-            {
-                return;
-            }
-        }
-        bestThing = cand;
-        bestPrio = prio;
-        bestDistSq = dSq;
-        bestOrigIdx = origIdx;
-        bestSubIdx = subIdx;
+        return bestThing;
     }
 }

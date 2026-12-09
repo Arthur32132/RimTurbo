@@ -8054,6 +8054,8 @@ public static class BenchmarkRunner
             bool drawExtHarmonyBypassOk = false;
             bool drawDeinitCleanupOk = false;
             bool draw15kParityOk = false;
+            bool drawReentrantDupOobOk = false;
+            bool drawRotEdgePreDrawExtSizeOk = false;
             string drawDiag45 = "";
             string drawMicro45 = "";
             {
@@ -8414,6 +8416,277 @@ public static class BenchmarkRunner
                         // Purge synthetic benchMgr45 grid from map slot so liveMgr45 re-owns map cleanly!
                         SpatialChunkIndex.RemoveMap(map);
                     }
+
+                    // 45i. Mid-frame DrawAt re-entrancy (RegisterDrawable/DeRegisterDrawable while drawingNow), duplicate registration resync & out-of-band drawThings mutation detection!
+                    {
+                        bool reentOk = false;
+                        bool dupOk = false;
+                        bool oobVerOk = false;
+                        var reentMgr45 = new DynamicDrawManager(map);
+                        try
+                        {
+                            CellRect camRect45 = Find.CameraDriver != null ? Find.CameraDriver.CurrentViewRect.ClipInsideMap(map) : new CellRect(10, 10, 20, 20);
+                            IntVec3 visCell45 = camRect45.CenterCell;
+                            if (!visCell45.InBounds(map)) visCell45 = new IntVec3(map.Size.x / 2, 0, map.Size.z / 2);
+                            if (map.fogGrid.IsFogged(visCell45)) map.fogGrid.Unfog(visCell45);
+
+                            var dummyDef45 = new ThingDef
+                            {
+                                defName = "RimTurbo_TestDraw45_Reent",
+                                thingClass = typeof(TestReentrantDrawThing45),
+                                category = ThingCategory.Item,
+                                size = IntVec2.One,
+                                drawerType = DrawerType.RealtimeOnly,
+                                hideAtSnowOrSandDepth = 1f,
+                                seeThroughFog = true
+                            };
+                            var preDrawDef45 = new ThingDef
+                            {
+                                defName = "RimTurbo_TestDraw45_PreDraw",
+                                thingClass = typeof(TestPreDrawThing45),
+                                category = ThingCategory.Item,
+                                size = IntVec2.One,
+                                drawerType = DrawerType.RealtimeOnly,
+                                hideAtSnowOrSandDepth = 1f,
+                                seeThroughFog = true
+                            };
+                            var noneDef45 = new ThingDef
+                            {
+                                defName = "RimTurbo_TestDraw45_None",
+                                thingClass = typeof(Thing),
+                                category = ThingCategory.Item,
+                                size = IntVec2.One,
+                                drawerType = DrawerType.None
+                            };
+
+                            var extraReg45 = new TestPreDrawThing45 { def = preDrawDef45, Position = visCell45, thingIDNumber = 990001 };
+                            var otherDereg45 = new TestPreDrawThing45 { def = preDrawDef45, Position = visCell45, thingIDNumber = 990002 };
+                            var reentThing45 = new TestReentrantDrawThing45
+                            {
+                                def = dummyDef45,
+                                Position = visCell45,
+                                thingIDNumber = 990003,
+                                TargetManager = reentMgr45,
+                                ToRegister = extraReg45,
+                                ToDeregister = otherDereg45
+                            };
+                            reentMgr45.RegisterDrawable(reentThing45);
+                            reentMgr45.RegisterDrawable(otherDereg45);
+
+                            // Run a real live DrawDynamicThings() frame where DrawAt mutates reentMgr45 mid-frame!
+                            bool prevSingleThread45 = DebugViewSettings.singleThreadedDrawing;
+                            DebugViewSettings.singleThreadedDrawing = false;
+                            try
+                            {
+                                reentMgr45.DrawDynamicThings();
+                            }
+                            finally
+                            {
+                                DebugViewSettings.singleThreadedDrawing = prevSingleThread45;
+                            }
+
+                            SpatialChunkIndex.CollectVisibleThingsForTest(reentMgr45, camRect45, tmpVis45);
+                            reentOk = reentThing45.DrawCalls == 1 &&
+                                      tmpVis45.Contains(extraReg45) &&
+                                      !tmpVis45.Contains(otherDereg45) &&
+                                      !FieldAccess.DynDrawingNow(reentMgr45);
+
+                            // Duplicate RegisterDrawable(t) twice + clean single DeRegister + second DeRegister
+                            var dupThing45 = new TestPreDrawThing45 { def = preDrawDef45, Position = visCell45, thingIDNumber = 990004 };
+                            reentMgr45.RegisterDrawable(dupThing45);
+                            reentMgr45.RegisterDrawable(dupThing45);
+                            SpatialChunkIndex.CollectVisibleThingsForTest(reentMgr45, camRect45, tmpVis45);
+                            int dupCnt2 = tmpVis45.Count(x => ReferenceEquals(x, dupThing45));
+                            reentMgr45.DeRegisterDrawable(dupThing45);
+                            SpatialChunkIndex.CollectVisibleThingsForTest(reentMgr45, camRect45, tmpVis45);
+                            int dupCnt1 = tmpVis45.Count(x => ReferenceEquals(x, dupThing45));
+                            reentMgr45.DeRegisterDrawable(dupThing45);
+                            SpatialChunkIndex.CollectVisibleThingsForTest(reentMgr45, camRect45, tmpVis45);
+                            int dupCnt0 = tmpVis45.Count(x => ReferenceEquals(x, dupThing45));
+                            dupOk = dupCnt2 == 2 && dupCnt1 == 1 && dupCnt0 == 0;
+
+                            // Out-of-band drawThings swap (same Count, _version bumped by +2) followed by RegisterDrawable(DrawerType.None)
+                            var oobKeep45 = new TestPreDrawThing45 { def = preDrawDef45, Position = visCell45, thingIDNumber = 990005 };
+                            var oobSwapIn45 = new TestPreDrawThing45 { def = preDrawDef45, Position = visCell45, thingIDNumber = 990006 };
+                            var oobNone45 = new Thing { def = noneDef45, Position = visCell45, thingIDNumber = 990007 };
+                            reentMgr45.RegisterDrawable(oobKeep45);
+                            SpatialChunkIndex.CollectVisibleThingsForTest(reentMgr45, camRect45, tmpVis45);
+                            List<Thing> rawList45 = FieldAccess.DynDrawThings(reentMgr45);
+                            rawList45.Remove(oobKeep45);
+                            rawList45.Add(oobSwapIn45);
+                            // DrawerType.None must NOT overwrite SyncedListVersion & mask the out-of-band swap!
+                            reentMgr45.RegisterDrawable(oobNone45);
+                            oobVerOk = SetsExactEqual45(reentMgr45, camRect45, tmpVis45, out string dOob) &&
+                                       tmpVis45.Contains(oobSwapIn45) && !tmpVis45.Contains(oobKeep45);
+                            if (!oobVerOk) drawDiag45 += $" OobVer({dOob})";
+
+                            drawReentrantDupOobOk = reentOk && dupOk && oobVerOk;
+                            if (!drawReentrantDupOobOk)
+                            {
+                                drawDiag45 += $" ReentDupOob(reent={reentOk},dup={dupOk}[{dupCnt2}/{dupCnt1}/{dupCnt0}],oob={oobVerOk})";
+                            }
+                        }
+                        finally
+                        {
+                            SpatialChunkIndex.RemoveMap(map);
+                        }
+                    }
+
+                    // 45j. All 4 rotations of drawSize=(6,6) building on StaticDrawMargin=4 border, Corpse/DynamicDrawPhaseAt pre-draw, External DrawSize patch & singleThreadedDrawing fallback!
+                    {
+                        bool rotEdgeOk = true;
+                        bool preDrawCorpseOk = false;
+                        bool extDrawSizeOk = false;
+                        bool singleThreadFallbackOk = false;
+
+                        Thing rotBld45 = null;
+                        ThingDef rotDef45 = null;
+                        Vector2 prevRotDrawSize45 = Vector2.one;
+                        Thing preDrawStatic45 = null;
+                        try
+                        {
+                            // 4 rotations of a real static rotatable <=4x4 building with graphicData.drawSize = (6, 6) right on viewport border!
+                            rotDef45 = DefDatabase<ThingDef>.AllDefsListForReading.FirstOrDefault(d =>
+                                d != null &&
+                                d.category == ThingCategory.Building &&
+                                d.drawerType != DrawerType.MapMeshOnly &&
+                                d.drawerType != DrawerType.None &&
+                                !d.drawOffscreen &&
+                                !d.MadeFromStuff &&
+                                !d.IsBlueprint && !d.IsFrame &&
+                                d.rotatable &&
+                                d.size.x <= 4 && d.size.z <= 4 &&
+                                (d.size.x > 1 || d.size.z > 1) &&
+                                d.graphicData != null);
+                            if (rotDef45 != null)
+                            {
+                                prevRotDrawSize45 = rotDef45.graphicData.drawSize;
+                                rotDef45.graphicData.drawSize = new Vector2(6f, 6f);
+                                IntVec3 rotPos45 = new IntVec3(32, 0, 32);
+                                if (map.fogGrid.IsFogged(rotPos45)) map.fogGrid.Unfog(rotPos45);
+                                rotBld45 = ThingMaker.MakeThing(rotDef45);
+                                GenSpawn.Spawn(rotBld45, rotPos45, map, Rot4.North, WipeMode.Vanish);
+
+                                for (int rotInt = 0; rotInt < 4; rotInt++)
+                                {
+                                    rotBld45.Rotation = new Rot4(rotInt);
+                                    CellRect dr = rotBld45.OccupiedDrawRect();
+                                    CellRect[] borderRects =
+                                    {
+                                        new CellRect(dr.minX, dr.minZ, 1, 1).ClipInsideMap(map),
+                                        new CellRect(dr.maxX, dr.maxZ, 1, 1).ClipInsideMap(map),
+                                        new CellRect(dr.minX, dr.maxZ, 1, 1).ClipInsideMap(map),
+                                        new CellRect(dr.maxX, dr.minZ, 1, 1).ClipInsideMap(map),
+                                        new CellRect(dr.minX - 1, dr.minZ, 1, 1).ClipInsideMap(map),
+                                        new CellRect(dr.maxX + 1, dr.maxZ, 1, 1).ClipInsideMap(map),
+                                        new CellRect(dr.minX, dr.minZ - 1, 1, 1).ClipInsideMap(map),
+                                        new CellRect(dr.maxX, dr.maxZ + 1, 1, 1).ClipInsideMap(map)
+                                    };
+                                    for (int bi = 0; bi < borderRects.Length; bi++)
+                                    {
+                                        if (!SetsExactEqual45(liveMgr45, borderRects[bi], tmpVis45, out string dRot))
+                                        {
+                                            rotEdgeOk = false;
+                                            drawDiag45 += $" RotEdge(r={rotInt},b={bi}:{dRot})";
+                                        }
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                rotEdgeOk = false;
+                                drawDiag45 += " NoRotDef";
+                            }
+
+                            // Corpse & custom static DynamicDrawPhaseAt subclass receive EnsureInitialized + ParallelPreDraw + Draw!
+                            bool corpseNeedsPre = SpatialChunkIndex.NeedsPreDrawPhaseForTest(new Corpse());
+                            ThingDef realPreDef45 = DefDatabase<ThingDef>.AllDefsListForReading.FirstOrDefault(d =>
+                                d != null &&
+                                d.category == ThingCategory.Item &&
+                                d.drawerType != DrawerType.MapMeshOnly &&
+                                d.drawerType != DrawerType.None &&
+                                !d.drawOffscreen &&
+                                !d.MadeFromStuff &&
+                                d.size == IntVec2.One &&
+                                d.comps.NullOrEmpty() &&
+                                (d.graphicData == null || (d.graphicData.drawSize.x <= 2f && d.graphicData.drawSize.y <= 2f)));
+                            TestPreDrawThing45 preInst45 = null;
+                            if (realPreDef45 != null)
+                            {
+                                CellRect camRect45j = Find.CameraDriver != null ? Find.CameraDriver.CurrentViewRect.ClipInsideMap(map) : new CellRect(10, 10, 20, 20);
+                                IntVec3 prePos45 = camRect45j.CenterCell;
+                                if (!prePos45.InBounds(map)) prePos45 = new IntVec3(map.Size.x / 2, 0, map.Size.z / 2);
+                                if (map.fogGrid.IsFogged(prePos45)) map.fogGrid.Unfog(prePos45);
+                                preInst45 = new TestPreDrawThing45 { def = realPreDef45, stackCount = 1 };
+                                ThingIDMaker.GiveIDTo(preInst45);
+                                preDrawStatic45 = preInst45;
+                                GenSpawn.Spawn(preInst45, prePos45, map, WipeMode.Vanish);
+
+                                bool prevSingleThread45j = DebugViewSettings.singleThreadedDrawing;
+                                DebugViewSettings.singleThreadedDrawing = false;
+                                try
+                                {
+                                    liveMgr45.DrawDynamicThings();
+                                }
+                                finally
+                                {
+                                    DebugViewSettings.singleThreadedDrawing = prevSingleThread45j;
+                                }
+                                preDrawCorpseOk = corpseNeedsPre &&
+                                                  preInst45.SawEnsureInit &&
+                                                  preInst45.SawParallelPreDraw &&
+                                                  preInst45.SawDraw;
+                            }
+
+                            // singleThreadedDrawing == true fallback to vanilla
+                            bool prevSt45 = DebugViewSettings.singleThreadedDrawing;
+                            long framesBeforeSt45 = SpatialChunkIndex.DiagChunkDrawFrames;
+                            DebugViewSettings.singleThreadedDrawing = true;
+                            try
+                            {
+                                liveMgr45.DrawDynamicThings();
+                            }
+                            finally
+                            {
+                                DebugViewSettings.singleThreadedDrawing = prevSt45;
+                            }
+                            singleThreadFallbackOk = SpatialChunkIndex.DiagChunkDrawFrames == framesBeforeSt45;
+
+                            // External Harmony patch on Thing.get_DrawSize triggers HasExternalDrawPatch vanilla fallback!
+                            const string extDrawSizeId45 = "test.rimturbo.ext.drawsize45";
+                            var extDrawSizeH45 = new Harmony(extDrawSizeId45);
+                            _extDrawSizeHits45 = 0;
+                            try
+                            {
+                                extDrawSizeH45.Patch(AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.DrawSize)),
+                                    prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtDrawSizePrefix45)));
+                                ModCompatibility.RefreshAllExternalPatchFlags();
+                                bool flagOn = SpatialChunkIndex.HasExternalDrawPatch;
+                                long framesBeforeExtSz = SpatialChunkIndex.DiagChunkDrawFrames;
+                                liveMgr45.DrawDynamicThings();
+                                long framesAfterExtSz = SpatialChunkIndex.DiagChunkDrawFrames;
+                                extDrawSizeOk = flagOn && _extDrawSizeHits45 > 0 && framesAfterExtSz == framesBeforeExtSz;
+                            }
+                            finally
+                            {
+                                extDrawSizeH45.UnpatchAll(extDrawSizeId45);
+                                ModCompatibility.RefreshAllExternalPatchFlags();
+                            }
+
+                            drawRotEdgePreDrawExtSizeOk = rotEdgeOk && preDrawCorpseOk && singleThreadFallbackOk && extDrawSizeOk;
+                            if (!drawRotEdgePreDrawExtSizeOk)
+                            {
+                                drawDiag45 += $" RotPreExt(rot={rotEdgeOk},pre={preDrawCorpseOk}[corpse={corpseNeedsPre},init={preInst45?.SawEnsureInit},par={preInst45?.SawParallelPreDraw},draw={preInst45?.SawDraw}],st={singleThreadFallbackOk},extSz={extDrawSizeOk}[hits={_extDrawSizeHits45}])";
+                            }
+                        }
+                        finally
+                        {
+                            if (rotBld45 != null && !rotBld45.Destroyed) rotBld45.Destroy();
+                            if (rotDef45 != null) rotDef45.graphicData.drawSize = prevRotDrawSize45;
+                            if (preDrawStatic45 != null && !preDrawStatic45.Destroyed) preDrawStatic45.Destroy();
+                            SpatialChunkIndex.RemoveMap(map);
+                        }
+                    }
                 }
                 finally
                 {
@@ -8440,8 +8713,10 @@ public static class BenchmarkRunner
                 drawMultiFloorBypassOk &&
                 drawExtHarmonyBypassOk &&
                 drawDeinitCleanupOk &&
-                draw15kParityOk,
-                $"Rects={drawRectsParityOk}, PawnBoundary={drawPawnBoundaryOk}, StaticSpawnMoveDespawn={drawSpawnMoveDespawnOk}, OffscreenOversized={drawOffscreenOversizedOk}, MultiFloorBypass={drawMultiFloorBypassOk}, ExtHarmonyBypass={drawExtHarmonyBypassOk}, DeinitCleanup={drawDeinitCleanupOk}, 15kParity={draw15kParityOk}, Micro=[{drawMicro45}], Diag={drawDiag45}, ErrorsDelta={_errorCount - errBefore45}");
+                draw15kParityOk &&
+                drawReentrantDupOobOk &&
+                drawRotEdgePreDrawExtSizeOk,
+                $"Rects={drawRectsParityOk}, PawnBoundary={drawPawnBoundaryOk}, StaticSpawnMoveDespawn={drawSpawnMoveDespawnOk}, OffscreenOversized={drawOffscreenOversizedOk}, MultiFloorBypass={drawMultiFloorBypassOk}, ExtHarmonyBypass={drawExtHarmonyBypassOk}, DeinitCleanup={drawDeinitCleanupOk}, 15kParity={draw15kParityOk}, ReentDupOob={drawReentrantDupOobOk}, RotPreExtSz={drawRotEdgePreDrawExtSizeOk}, Micro=[{drawMicro45}], Diag={drawDiag45}, ErrorsDelta={_errorCount - errBefore45}");
 
             // Test 46: Stage 4 — 16x16 Spatial Chunk GenClosest Parity, Edge Cases & Dense-Map Micro-Benchmark
             int errBefore46 = _errorCount;
@@ -8451,6 +8726,9 @@ public static class BenchmarkRunner
             bool genClosestMultiFloorBypassOk = false;
             bool genClosestExtHarmonyBypassOk = false;
             bool genClosestDeinitCleanupOk = false;
+            bool genClosestHaulSourceOk = false;
+            bool genClosestRegionAndRelocOk = false;
+            bool genClosestApproxFloatRingOk = false;
             string genClosestDiag46 = "";
             string genClosestMicro46 = "";
             {
@@ -8795,6 +9073,338 @@ public static class BenchmarkRunner
                             double spdPrio = optPrioMs > 0.0001 ? vanPrioMs / optPrioMs : 0.0;
                             genClosestMicro46 = $"N={denseList46.Count},NoPrio160x({vanNoPrioMs:F2}ms->{optNoPrioMs:F2}ms={spdNoPrio:F2}x),BoundedPrio30f160x({vanPrioMs:F2}ms->{optPrioMs:F2}ms={spdPrio:F2}x)";
                         }
+
+                        // 46g. Populated IHaulSource (lookInHaulSources / canLookInHaulableSources, stale HasAnyHaulSource, HaulSourceEnabled colonist vs non-colonist, LAST-item tie-break, & ClosestThingReachable IsInHaulableInventory!)
+                        {
+                            TestHaulSource46 testHs46 = null;
+                            Thing heldH0 = null;
+                            Thing heldH1 = null;
+                            MapSpatialCache.MapData mData46g = MapSpatialCache.GetOrCreate(map);
+                            bool prevHasHaulSrc46g = mData46g != null && mData46g.HasAnyHaulSource;
+                            bool hsOk = true;
+                            try
+                            {
+                                IntVec3 hsPos = searchPawn46.Position;
+                                testHs46 = new TestHaulSource46 { def = ThingDefOf.Steel, stackCount = 1 };
+                                ThingIDMaker.GiveIDTo(testHs46);
+                                GenSpawn.Spawn(testHs46, hsPos, map, WipeMode.Vanish);
+
+                                heldH0 = ThingMaker.MakeThing(ThingDefOf.Steel);
+                                heldH0.stackCount = 1;
+                                heldH1 = ThingMaker.MakeThing(ThingDefOf.Steel);
+                                heldH1.stackCount = 1;
+                                testHs46.Inner.TryAdd(heldH0, canMergeWithExistingStacks: false);
+                                testHs46.Inner.TryAdd(heldH1, canMergeWithExistingStacks: false);
+
+                                // Deliberately force stale HasAnyHaulSource = false to verify live IHaulSource parity!
+                                if (mData46g != null) mData46g.HasAnyHaulSource = false;
+
+                                List<Thing> allMap46g = map.listerThings.AllThings;
+                                var hsSmallList = new List<Thing>(32) { testHs46 };
+                                var hsLargeList = new List<Thing>(600) { testHs46 };
+                                for (int i = 0; i < allMap46g.Count && hsLargeList.Count < 580; i++)
+                                {
+                                    Thing mt = allMap46g[i];
+                                    if (mt != null && mt.Spawned && !ReferenceEquals(mt, testHs46))
+                                    {
+                                        if (hsSmallList.Count < 20) hsSmallList.Add(mt);
+                                        hsLargeList.Add(mt);
+                                    }
+                                }
+
+                                Predicate<Thing> matchAll3 = t => ReferenceEquals(t, testHs46) || ReferenceEquals(t, heldH0) || ReferenceEquals(t, heldH1);
+                                Predicate<Thing> matchHeldOnly = t => ReferenceEquals(t, heldH0) || ReferenceEquals(t, heldH1);
+                                Func<Thing, float> equalPrio = _ => 5.0f;
+                                Func<Thing, float> held1WinsPrio = t => ReferenceEquals(t, heldH1) ? 9.0f : 5.0f;
+                                TraverseParms nonColonistTp46 = TraverseParms.For(TraverseMode.PassDoors, Danger.Deadly);
+
+                                List<Thing>[] hsLists = { hsSmallList, hsLargeList };
+                                Predicate<Thing>[] hsVals = { matchAll3, matchHeldOnly };
+                                Func<Thing, float>[] hsPrios = { null, equalPrio, held1WinsPrio };
+                                bool[] hsEnabledStates = { true, false };
+                                TraverseParms[] hsTps = { tp46, nonColonistTp46 };
+
+                                foreach (List<Thing> l in hsLists)
+                                {
+                                    foreach (Predicate<Thing> v in hsVals)
+                                    {
+                                        foreach (Func<Thing, float> pr in hsPrios)
+                                        {
+                                            float maxD = pr != null ? 25f : 9999f;
+                                            testHs46.Enabled = true;
+                                            RimTurboMod.Settings.enableOptimizations = false;
+                                            Thing vanG = GenClosest.ClosestThing_Global(hsPos, l, maxD, v, pr, lookInHaulSources: true);
+                                            RimTurboMod.Settings.enableOptimizations = true;
+                                            Thing optG = GenClosest.ClosestThing_Global(hsPos, l, maxD, v, pr, lookInHaulSources: true);
+                                            genClosestCompared46++;
+                                            if (!ReferenceEquals(vanG, optG))
+                                            {
+                                                hsOk = false;
+                                                genClosestMismatches46++;
+                                                genClosestDiag46 += $" HsGlobal(n={l.Count},prio={pr != null}:van={vanG},opt={optG})";
+                                            }
+                                            if (pr == null && !ReferenceEquals(optG, heldH1))
+                                            {
+                                                hsOk = false;
+                                                genClosestDiag46 += $" HsGlobalLastWin(n={l.Count},got={optG})";
+                                            }
+
+                                            foreach (bool en in hsEnabledStates)
+                                            {
+                                                testHs46.Enabled = en;
+                                                foreach (TraverseParms curTp in hsTps)
+                                                {
+                                                    RimTurboMod.Settings.enableOptimizations = false;
+                                                    Thing vanGR = GenClosest.ClosestThing_Global_Reachable(hsPos, map, l, PathEndMode.Touch, curTp, maxD, v, pr, canLookInHaulableSources: true);
+                                                    RimTurboMod.Settings.enableOptimizations = true;
+                                                    Thing optGR = GenClosest.ClosestThing_Global_Reachable(hsPos, map, l, PathEndMode.Touch, curTp, maxD, v, pr, canLookInHaulableSources: true);
+                                                    genClosestCompared46++;
+                                                    if (!ReferenceEquals(vanGR, optGR))
+                                                    {
+                                                        hsOk = false;
+                                                        genClosestMismatches46++;
+                                                        genClosestDiag46 += $" HsGlobalReach(n={l.Count},en={en},col={curTp.pawn != null},prio={pr != null}:van={vanGR},opt={optGR})";
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // ClosestThingReachable with unspawned item inside IHaulSource (IsInHaulableInventory == true) in BOTH small (<512) & large (>=512) HashSet<Thing>!
+                                testHs46.Enabled = true;
+                                var invSmallSet = new HashSet<Thing>(hsSmallList) { heldH0 };
+                                var invLargeSet = new HashSet<Thing>(hsLargeList) { heldH0 };
+                                Predicate<Thing> matchH0Only = t => ReferenceEquals(t, heldH0);
+
+                                RimTurboMod.Settings.enableOptimizations = false;
+                                Thing vanInvS = GenClosest.ClosestThingReachable(hsPos, map, ThingRequest.ForUndefined(), PathEndMode.ClosestTouch, tp46, 9999f, matchH0Only, invSmallSet);
+                                Thing vanInvL = GenClosest.ClosestThingReachable(hsPos, map, ThingRequest.ForUndefined(), PathEndMode.ClosestTouch, tp46, 9999f, matchH0Only, invLargeSet);
+                                RimTurboMod.Settings.enableOptimizations = true;
+                                Thing optInvS = GenClosest.ClosestThingReachable(hsPos, map, ThingRequest.ForUndefined(), PathEndMode.ClosestTouch, tp46, 9999f, matchH0Only, invSmallSet);
+                                Thing optInvL = GenClosest.ClosestThingReachable(hsPos, map, ThingRequest.ForUndefined(), PathEndMode.ClosestTouch, tp46, 9999f, matchH0Only, invLargeSet);
+                                genClosestCompared46 += 2;
+                                if (!ReferenceEquals(vanInvS, optInvS) || !ReferenceEquals(optInvS, heldH0) ||
+                                    !ReferenceEquals(vanInvL, optInvL) || !ReferenceEquals(optInvL, heldH0))
+                                {
+                                    hsOk = false;
+                                    genClosestMismatches46++;
+                                    genClosestDiag46 += $" InvHaul(s={ReferenceEquals(optInvS, heldH0)}/{ReferenceEquals(vanInvS, optInvS)},l={ReferenceEquals(optInvL, heldH0)}/{ReferenceEquals(vanInvL, optInvL)})";
+                                }
+
+                                genClosestHaulSourceOk = hsOk;
+                            }
+                            finally
+                            {
+                                if (mData46g != null) mData46g.HasAnyHaulSource = prevHasHaulSrc46g;
+                                if (testHs46 != null)
+                                {
+                                    testHs46.Inner.ClearAndDestroyContents();
+                                    if (!testHs46.Destroyed) testHs46.Destroy();
+                                }
+                                if (heldH0 != null && !heldH0.Destroyed) heldH0.Destroy();
+                                if (heldH1 != null && !heldH1.Destroyed) heldH1.Destroy();
+                            }
+                        }
+
+                        // 46h. Region-searchable thingReq + customGlobalSearchSet precedence AND custom List<Thing> DeSpawn+intervening-dereg+Respawn CSR invalidation!
+                        {
+                            Thing regSteel46h = null;
+                            Thing relocX46h = null;
+                            Thing decoyY46h = null;
+                            bool regCustomOk = false;
+                            bool customRelocOk = false;
+                            try
+                            {
+                                IntVec3 probe46h = searchPawn46.Position;
+                                regSteel46h = ThingMaker.MakeThing(ThingDefOf.Steel);
+                                regSteel46h.stackCount = 1;
+                                GenSpawn.Spawn(regSteel46h, probe46h, map, WipeMode.Vanish);
+
+                                // Build >= 512 customGlobalSearchSet of Plants (contains ZERO HaulableEver items)
+                                var plantsOnly600 = new List<Thing>(600);
+                                List<Thing> mapPlants = map.listerThings.ThingsInGroup(ThingRequestGroup.Plant);
+                                for (int i = 0; i < mapPlants.Count && plantsOnly600.Count < 600; i++)
+                                {
+                                    plantsOnly600.Add(mapPlants[i]);
+                                }
+                                if (plantsOnly600.Count >= SpatialChunkIndex.MinChunkSearchNoPrioCount)
+                                {
+                                    RimTurboMod.Settings.enableOptimizations = false;
+                                    Thing vanRegCust = GenClosest.ClosestThingReachable(probe46h, map, ThingRequest.ForGroup(ThingRequestGroup.HaulableEver), PathEndMode.Touch, tp46, 9999f, null, plantsOnly600);
+                                    RimTurboMod.Settings.enableOptimizations = true;
+                                    Thing optRegCust = GenClosest.ClosestThingReachable(probe46h, map, ThingRequest.ForGroup(ThingRequestGroup.HaulableEver), PathEndMode.Touch, tp46, 9999f, null, plantsOnly600);
+                                    genClosestCompared46++;
+                                    regCustomOk = ReferenceEquals(vanRegCust, optRegCust) && vanRegCust != null && vanRegCust.def.EverHaulable;
+                                    if (!regCustomOk)
+                                    {
+                                        genClosestMismatches46++;
+                                        genClosestDiag46 += $" RegCustom(van={vanRegCust},opt={optRegCust})";
+                                    }
+                                }
+                                else
+                                {
+                                    regCustomOk = true;
+                                }
+
+                                // Custom List<Thing> (>= 512) where relocX despawns, decoyY despawns (overwriting _lastDeregStaticThing), then relocX respawns far away WITHOUT mutating custom list!
+                                relocX46h = ThingMaker.MakeThing(ThingDefOf.Steel);
+                                relocX46h.stackCount = 1;
+                                GenSpawn.Spawn(relocX46h, probe46h, map, WipeMode.Vanish);
+
+                                var customRelocList = new List<Thing>(600) { relocX46h };
+                                List<Thing> all46h = map.listerThings.AllThings;
+                                for (int i = 0; i < all46h.Count && customRelocList.Count < 580; i++)
+                                {
+                                    Thing mt = all46h[i];
+                                    if (mt != null && mt.Spawned && !ReferenceEquals(mt, relocX46h)) customRelocList.Add(mt);
+                                }
+
+                                RimTurboMod.Settings.enableOptimizations = true;
+                                Thing hitBeforeReloc = GenClosest.ClosestThing_Global_Reachable(probe46h, map, customRelocList, PathEndMode.Touch, tp46, 10f, t => ReferenceEquals(t, relocX46h));
+
+                                IntVec3 farCell46h = new IntVec3(probe46h.x > 60 ? 12 : map.Size.x - 12, 0, probe46h.z > 60 ? 12 : map.Size.z - 12);
+                                relocX46h.DeSpawn();
+                                decoyY46h = ThingMaker.MakeThing(ThingDefOf.WoodLog);
+                                decoyY46h.stackCount = 1;
+                                GenSpawn.Spawn(decoyY46h, probe46h, map, WipeMode.Vanish);
+                                decoyY46h.DeSpawn();
+                                GenSpawn.Spawn(relocX46h, farCell46h, map, WipeMode.Vanish);
+
+                                Thing oldSpotAfterReloc = GenClosest.ClosestThing_Global_Reachable(probe46h, map, customRelocList, PathEndMode.Touch, tp46, 15f, t => ReferenceEquals(t, relocX46h));
+                                Thing newSpotAfterReloc = GenClosest.ClosestThing_Global_Reachable(farCell46h, map, customRelocList, PathEndMode.Touch, tp46, 5f, t => ReferenceEquals(t, relocX46h));
+                                customRelocOk = ReferenceEquals(hitBeforeReloc, relocX46h) && oldSpotAfterReloc == null && ReferenceEquals(newSpotAfterReloc, relocX46h);
+                                if (!customRelocOk)
+                                {
+                                    genClosestMismatches46++;
+                                    genClosestDiag46 += $" CustomReloc(before={hitBeforeReloc != null},oldNull={oldSpotAfterReloc == null},newHit={ReferenceEquals(newSpotAfterReloc, relocX46h)})";
+                                }
+
+                                genClosestRegionAndRelocOk = regCustomOk && customRelocOk;
+                            }
+                            finally
+                            {
+                                if (regSteel46h != null && !regSteel46h.Destroyed) regSteel46h.Destroy();
+                                if (relocX46h != null && !relocX46h.Destroyed) relocX46h.Destroy();
+                                if (decoyY46h != null && !decoyY46h.Destroyed) decoyY46h.Destroy();
+                            }
+                        }
+
+                        // 46i. Non-transitive Mathf.Approximately chain across chunks, exact float Sqrt(50) boundary, and single-ring >300 EnsureRingScratch growth!
+                        {
+                            Thing chainA = null, chainB = null, chainC = null, edge50 = null, ringTarget = null, ringFiller = null;
+                            bool approxChainOk = false;
+                            bool floatEdgeOk = false;
+                            bool ringGrowOk = false;
+                            try
+                            {
+                                IntVec3 c46i = new IntVec3(47, 0, 47); // Corner of chunk (2, 2)
+                                chainA = ThingMaker.MakeThing(ThingDefOf.Steel); chainA.stackCount = 1;
+                                chainB = ThingMaker.MakeThing(ThingDefOf.Steel); chainB.stackCount = 1;
+                                chainC = ThingMaker.MakeThing(ThingDefOf.Steel); chainC.stackCount = 1;
+                                GenSpawn.Spawn(chainA, new IntVec3(48, 0, 48), map, WipeMode.Vanish); // chunk (3, 3), dSq = 2
+                                GenSpawn.Spawn(chainB, new IntVec3(46, 0, 46), map, WipeMode.Vanish); // chunk (2, 2), dSq = 2
+                                GenSpawn.Spawn(chainC, new IntVec3(46, 0, 56), map, WipeMode.Vanish); // chunk (2, 3), dSq = 82
+
+                                var chainList = new List<Thing>(128) { chainA, chainB, chainC };
+                                List<Thing> all46i = map.listerThings.AllThings;
+                                for (int i = 0; i < all46i.Count && chainList.Count < 100; i++)
+                                {
+                                    Thing mt = all46i[i];
+                                    if (mt != null && mt.Spawned && !ReferenceEquals(mt, chainA) && !ReferenceEquals(mt, chainB) && !ReferenceEquals(mt, chainC))
+                                    {
+                                        chainList.Add(mt);
+                                    }
+                                }
+
+                                Func<Thing, float> chainPrio = t =>
+                                    ReferenceEquals(t, chainA) ? 10.000000f :
+                                    ReferenceEquals(t, chainB) ? 10.000006f :
+                                    ReferenceEquals(t, chainC) ? 10.000012f : -100f;
+                                Predicate<Thing> chainVal = t => ReferenceEquals(t, chainA) || ReferenceEquals(t, chainB) || ReferenceEquals(t, chainC);
+
+                                RimTurboMod.Settings.enableOptimizations = false;
+                                Thing vanChainG = GenClosest.ClosestThing_Global(c46i, chainList, 30f, chainVal, chainPrio);
+                                Thing vanChainGR = GenClosest.ClosestThing_Global_Reachable(c46i, map, chainList, PathEndMode.Touch, TraverseParms.For(TraverseMode.PassAllDestroyableThings), 30f, chainVal, chainPrio);
+                                RimTurboMod.Settings.enableOptimizations = true;
+                                Thing optChainG = GenClosest.ClosestThing_Global(c46i, chainList, 30f, chainVal, chainPrio);
+                                Thing optChainGR = GenClosest.ClosestThing_Global_Reachable(c46i, map, chainList, PathEndMode.Touch, TraverseParms.For(TraverseMode.PassAllDestroyableThings), 30f, chainVal, chainPrio);
+                                genClosestCompared46 += 2;
+                                approxChainOk = ReferenceEquals(vanChainG, optChainG) && ReferenceEquals(vanChainG, chainC) &&
+                                                ReferenceEquals(vanChainGR, optChainGR);
+                                if (!approxChainOk)
+                                {
+                                    genClosestMismatches46++;
+                                    genClosestDiag46 += $" ApproxChain(g={vanChainG?.ThingID}/{optChainG?.ThingID},gr={vanChainGR?.ThingID}/{optChainGR?.ThingID})";
+                                }
+
+                                // Exact float boundary: maxDistance = Mathf.Sqrt(50f) with item at dSq == 50 ((47+5, 47+5) = (52, 52))
+                                edge50 = ThingMaker.MakeThing(ThingDefOf.Steel); edge50.stackCount = 1;
+                                GenSpawn.Spawn(edge50, new IntVec3(52, 0, 52), map, WipeMode.Vanish);
+                                var edgeList600 = new List<Thing>(600) { edge50 };
+                                for (int i = 0; i < all46i.Count && edgeList600.Count < 580; i++)
+                                {
+                                    Thing mt = all46i[i];
+                                    if (mt != null && mt.Spawned && !ReferenceEquals(mt, edge50)) edgeList600.Add(mt);
+                                }
+                                float sqrt50 = Mathf.Sqrt(50f);
+                                Predicate<Thing> matchEdge50 = t => ReferenceEquals(t, edge50);
+                                Func<Thing, float> edgePrio = _ => 1f;
+                                RimTurboMod.Settings.enableOptimizations = false;
+                                Thing vanEdgeNoP = GenClosest.ClosestThing_Global(c46i, edgeList600, sqrt50, matchEdge50, null);
+                                Thing vanEdgeP = GenClosest.ClosestThing_Global(c46i, edgeList600, sqrt50, matchEdge50, edgePrio);
+                                RimTurboMod.Settings.enableOptimizations = true;
+                                Thing optEdgeNoP = GenClosest.ClosestThing_Global(c46i, edgeList600, sqrt50, matchEdge50, null);
+                                Thing optEdgeP = GenClosest.ClosestThing_Global(c46i, edgeList600, sqrt50, matchEdge50, edgePrio);
+                                genClosestCompared46 += 2;
+                                floatEdgeOk = ReferenceEquals(vanEdgeNoP, optEdgeNoP) && ReferenceEquals(optEdgeNoP, edge50) &&
+                                              ReferenceEquals(vanEdgeP, optEdgeP) && ReferenceEquals(optEdgeP, edge50);
+                                if (!floatEdgeOk)
+                                {
+                                    genClosestMismatches46++;
+                                    genClosestDiag46 += $" FloatEdge50(noP={ReferenceEquals(optEdgeNoP, edge50)},p={ReferenceEquals(optEdgeP, edge50)})";
+                                }
+
+                                // Single-ring > 300-item EnsureRingScratch mid-ring growth preserving item from very first chunk of ring 1!
+                                ringTarget = ThingMaker.MakeThing(ThingDefOf.Steel); ringTarget.stackCount = 1;
+                                ringFiller = ThingMaker.MakeThing(ThingDefOf.Steel); ringFiller.stackCount = 1;
+                                GenSpawn.Spawn(ringTarget, new IntVec3(24, 0, 24), map, WipeMode.Vanish); // chunk (1, 1): first chunk visited in ring 1 around (47, 47)
+                                GenSpawn.Spawn(ringFiller, new IntVec3(48, 0, 48), map, WipeMode.Vanish); // chunk (3, 3): later chunk in ring 1
+                                var ringList600 = new List<Thing>(620) { ringTarget };
+                                for (int k = 0; k < 320; k++) ringList600.Add(ringFiller);
+                                for (int i = 0; i < all46i.Count && ringList600.Count < 600; i++)
+                                {
+                                    Thing mt = all46i[i];
+                                    if (mt != null && mt.Spawned && !ReferenceEquals(mt, ringTarget) && !ReferenceEquals(mt, ringFiller))
+                                    {
+                                        ringList600.Add(mt);
+                                    }
+                                }
+                                Predicate<Thing> matchRingTarg = t => ReferenceEquals(t, ringTarget);
+                                RimTurboMod.Settings.enableOptimizations = false;
+                                Thing vanRingGrow = GenClosest.ClosestThing_Global(c46i, ringList600, 9999f, matchRingTarg);
+                                RimTurboMod.Settings.enableOptimizations = true;
+                                Thing optRingGrow = GenClosest.ClosestThing_Global(c46i, ringList600, 9999f, matchRingTarg);
+                                genClosestCompared46++;
+                                ringGrowOk = ReferenceEquals(vanRingGrow, optRingGrow) && ReferenceEquals(optRingGrow, ringTarget);
+                                if (!ringGrowOk)
+                                {
+                                    genClosestMismatches46++;
+                                    genClosestDiag46 += $" RingGrow320(van={vanRingGrow != null},opt={optRingGrow != null})";
+                                }
+
+                                genClosestApproxFloatRingOk = approxChainOk && floatEdgeOk && ringGrowOk;
+                            }
+                            finally
+                            {
+                                if (chainA != null && !chainA.Destroyed) chainA.Destroy();
+                                if (chainB != null && !chainB.Destroyed) chainB.Destroy();
+                                if (chainC != null && !chainC.Destroyed) chainC.Destroy();
+                                if (edge50 != null && !edge50.Destroyed) edge50.Destroy();
+                                if (ringTarget != null && !ringTarget.Destroyed) ringTarget.Destroy();
+                                if (ringFiller != null && !ringFiller.Destroyed) ringFiller.Destroy();
+                            }
+                        }
                     }
                 }
                 finally
@@ -8811,8 +9421,11 @@ public static class BenchmarkRunner
                 genClosestDynSpawnMoveOk &&
                 genClosestMultiFloorBypassOk &&
                 genClosestExtHarmonyBypassOk &&
-                genClosestDeinitCleanupOk,
-                $"Compared={genClosestCompared46}, Mismatches={genClosestMismatches46}, DynSpawnMove={genClosestDynSpawnMoveOk}, MultiFloorBypass={genClosestMultiFloorBypassOk}, ExtHarmonyBypass={genClosestExtHarmonyBypassOk}, DeinitCleanup={genClosestDeinitCleanupOk}, Micro=[{genClosestMicro46}], Diag={genClosestDiag46}, ErrorsDelta={_errorCount - errBefore46}");
+                genClosestDeinitCleanupOk &&
+                genClosestHaulSourceOk &&
+                genClosestRegionAndRelocOk &&
+                genClosestApproxFloatRingOk,
+                $"Compared={genClosestCompared46}, Mismatches={genClosestMismatches46}, DynSpawnMove={genClosestDynSpawnMoveOk}, MultiFloorBypass={genClosestMultiFloorBypassOk}, ExtHarmonyBypass={genClosestExtHarmonyBypassOk}, DeinitCleanup={genClosestDeinitCleanupOk}, HaulSrc={genClosestHaulSourceOk}, RegReloc={genClosestRegionAndRelocOk}, ApproxFloatRing={genClosestApproxFloatRingOk}, Micro=[{genClosestMicro46}], Diag={genClosestDiag46}, ErrorsDelta={_errorCount - errBefore46}");
 
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
@@ -9676,6 +10289,59 @@ public static class BenchmarkRunner
         public override bool QuestPartReserves(Pawn p) => p != null && ReferenceEquals(p, ReservedPawn);
     }
 
+    private sealed class TestReentrantDrawThing45 : Thing
+    {
+        public DynamicDrawManager TargetManager;
+        public Thing ToRegister;
+        public Thing ToDeregister;
+        public int DrawCalls;
+
+        protected override void DrawAt(Vector3 drawLoc, bool flip = false)
+        {
+            DrawCalls++;
+            if (TargetManager != null)
+            {
+                if (ToRegister != null) TargetManager.RegisterDrawable(ToRegister);
+                if (ToDeregister != null) TargetManager.DeRegisterDrawable(ToDeregister);
+            }
+        }
+    }
+
+    private sealed class TestPreDrawThing45 : ThingWithComps
+    {
+        public bool SawEnsureInit;
+        public bool SawParallelPreDraw;
+        public bool SawDraw;
+
+        public override void DynamicDrawPhaseAt(DrawPhase phase, Vector3 drawLoc, bool flip = false)
+        {
+            if (phase == DrawPhase.EnsureInitialized) SawEnsureInit = true;
+            else if (phase == DrawPhase.ParallelPreDraw) SawParallelPreDraw = true;
+            else if (phase == DrawPhase.Draw) SawDraw = true;
+        }
+    }
+
+    private sealed class TestHaulSource46 : ThingWithComps, IHaulSource
+    {
+        public readonly ThingOwner<Thing> Inner;
+        public readonly StorageSettings Settings;
+        public bool Enabled = true;
+
+        public TestHaulSource46()
+        {
+            Inner = new ThingOwner<Thing>(this);
+            Settings = new StorageSettings(this);
+        }
+
+        public bool HaulSourceEnabled => Enabled;
+        public bool StorageTabVisible => false;
+        public StorageSettings GetStoreSettings() => Settings;
+        public StorageSettings GetParentStoreSettings() => Settings;
+        public void Notify_SettingsChanged() { }
+        public void GetChildHolders(List<IThingHolder> outChildren) => ThingOwnerUtility.AppendThingHoldersFromThings(outChildren, GetDirectlyHeldThings());
+        public ThingOwner GetDirectlyHeldThings() => Inner;
+    }
+
     private static int _extHediffHasHits43;
     private static int _extGeneActiveHits43;
     private static int _extGenesListHits43;
@@ -9684,6 +10350,7 @@ public static class BenchmarkRunner
     private static int _extQuestReservesHits44;
     private static int _extQuestGenWasGenHits44;
     private static int _extComputeCulledHits45;
+    private static int _extDrawSizeHits45;
     private static int _extClosestGlobalReachHits46;
     private static int _extClosestReachHits46;
     private static int _extClosestGlobalHits46;
@@ -9697,6 +10364,7 @@ public static class BenchmarkRunner
     private static void ExtQuestReservesPrefix44() => _extQuestReservesHits44++;
     private static void ExtQuestGenWasGenPrefix44() => _extQuestGenWasGenHits44++;
     private static void ExtComputeCulledPrefix45() => _extComputeCulledHits45++;
+    private static void ExtDrawSizePrefix45() => _extDrawSizeHits45++;
     private static void ExtClosestGlobalReachPrefix46() => _extClosestGlobalReachHits46++;
     private static void ExtClosestReachPrefix46() => _extClosestReachHits46++;
     private static void ExtClosestGlobalPrefix46() => _extClosestGlobalHits46++;
