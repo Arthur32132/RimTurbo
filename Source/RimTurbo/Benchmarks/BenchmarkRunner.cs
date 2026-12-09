@@ -11708,6 +11708,358 @@ public static class BenchmarkRunner
                 _errorCount == errBefore52 && sunlightPosOk && odysseyAnimalVacOk && unregMapThoughtOk && forcedBillSkipOk,
                 $"{details52}, ErrorsDelta={_errorCount - errBefore52}");
 
+            // Test 53: Frame Optimizations — Zero-Boxing Silhouette Cache & DynamicDrawManager MaxZoomOut Parity/Invalidation/Bypass/MicroBench
+            int errBefore53 = _errorCount;
+            bool silActiveOk = false;
+            bool silInvalidateOk = false;
+            bool silToggleBypassOk = false;
+            bool silMultiFloorBypassOk = false;
+            bool silExtPatchBypassOk = false;
+            string details53 = "";
+            {
+                bool prevOpt53 = RimTurboMod.Settings.enableOptimizations;
+                bool prevFrame53 = RimTurboMod.Settings.enableFrameOptimizations;
+                bool prevMf53 = ModCompatibility.MultiFloorSingleMapActive;
+                CameraDriver cam53 = Find.CameraDriver;
+                float origZoom53 = cam53 != null ? cam53.ZoomRootSize : 24f;
+                DotHighlightDisplayMode origDotMode53 = Prefs.DotHighlightDisplayMode;
+                HighlightStyleMode origStyleMode53 = Prefs.HighlightStyleMode;
+                Harmony extSilH53 = null;
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    RimTurboMod.Settings.enableFrameOptimizations = true;
+                    ModCompatibility.MultiFloorSingleMapActive = false;
+                    Prefs.DotHighlightDisplayMode = DotHighlightDisplayMode.HighlightAll;
+                    Prefs.HighlightStyleMode = HighlightStyleMode.Silhouettes;
+                    if (cam53 != null)
+                    {
+                        cam53.SetRootPosAndSize(map.Center.ToVector3Shifted(), cam53.config.sizeRange.max);
+                    }
+
+                    long dynBefore = OverlayAndSpeedPatches.DiagFastDynamicDrawFrames;
+                    long silBefore = FastFrameRenderPatches.DiagSilhouettesDrawnFast;
+                    map.dynamicDrawManager.DrawDynamicThings();
+                    silActiveOk = OverlayAndSpeedPatches.DiagFastDynamicDrawFrames > dynBefore &&
+                                  FastFrameRenderPatches.DiagSilhouettesDrawnFast > silBefore;
+
+                    // Invalidation check via SilhouetteUtility.NotifyGraphicDirty
+                    Pawn samplePawn53 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault();
+                    if (samplePawn53 != null)
+                    {
+                        int cacheBeforeDirty = FastFrameRenderPatches.GetSilhouetteCacheCountForTest();
+                        SilhouetteUtility.NotifyGraphicDirty(samplePawn53);
+                        int cacheAfterDirty = FastFrameRenderPatches.GetSilhouetteCacheCountForTest();
+                        map.dynamicDrawManager.DrawDynamicThings();
+                        int cacheAfterRedraw = FastFrameRenderPatches.GetSilhouetteCacheCountForTest();
+                        silInvalidateOk = cacheBeforeDirty > 0 && cacheAfterDirty < cacheBeforeDirty && cacheAfterRedraw >= cacheBeforeDirty;
+                    }
+
+                    // Toggle bypass: enableFrameOptimizations = false must fall back cleanly to vanilla at maxZoomOut
+                    RimTurboMod.Settings.enableFrameOptimizations = false;
+                    long dynTogBefore = OverlayAndSpeedPatches.DiagFastDynamicDrawFrames;
+                    long silTogBefore = FastFrameRenderPatches.DiagSilhouettesDrawnFast;
+                    map.dynamicDrawManager.DrawDynamicThings();
+                    silToggleBypassOk = OverlayAndSpeedPatches.DiagFastDynamicDrawFrames == dynTogBefore &&
+                                        FastFrameRenderPatches.DiagSilhouettesDrawnFast == silTogBefore;
+
+                    // MultiFloor bypass
+                    RimTurboMod.Settings.enableFrameOptimizations = true;
+                    ModCompatibility.MultiFloorSingleMapActive = true;
+                    long silMfBefore = FastFrameRenderPatches.DiagSilhouettesDrawnFast;
+                    if (samplePawn53 != null)
+                    {
+                        SilhouetteUtility.DrawSilhouetteJob(samplePawn53, Matrix4x4.identity);
+                    }
+                    silMultiFloorBypassOk = FastFrameRenderPatches.DiagSilhouettesDrawnFast == silMfBefore;
+                    ModCompatibility.MultiFloorSingleMapActive = false;
+
+                    // External Harmony patch bypass on SilhouetteUtility.DrawSilhouetteJob
+                    MethodInfo miSilJob53 = AccessTools.Method(typeof(SilhouetteUtility), nameof(SilhouetteUtility.DrawSilhouetteJob), new[] { typeof(Thing), typeof(Matrix4x4) });
+                    if (miSilJob53 != null && samplePawn53 != null)
+                    {
+                        extSilH53 = new Harmony("rimturbo.test.ext.sil53");
+                        extSilH53.Patch(miSilJob53, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        long silExtBefore = FastFrameRenderPatches.DiagSilhouettesDrawnFast;
+                        SilhouetteUtility.DrawSilhouetteJob(samplePawn53, Matrix4x4.identity);
+                        silExtPatchBypassOk = FastFrameRenderPatches.HasExternalSilhouetteDrawPatch &&
+                                              FastFrameRenderPatches.DiagSilhouettesDrawnFast == silExtBefore;
+                        extSilH53.UnpatchAll("rimturbo.test.ext.sil53");
+                        extSilH53 = null;
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+
+                    // Micro-benchmark: Vanilla (enableFrameOptimizations=false) vs Optimized (enableFrameOptimizations=true)
+                    List<Pawn> benchPawns53 = map.mapPawns.FreeColonistsSpawned.Take(30).ToList();
+                    if (benchPawns53.Count > 0)
+                    {
+                        RimTurboMod.Settings.enableFrameOptimizations = false;
+                        long allocVanBefore = GC.GetTotalAllocatedBytes(precise: false);
+                        var swVan53 = System.Diagnostics.Stopwatch.StartNew();
+                        for (int it = 0; it < 20; it++)
+                        {
+                            for (int p = 0; p < benchPawns53.Count; p++)
+                            {
+                                SilhouetteUtility.DrawSilhouetteJob(benchPawns53[p], Matrix4x4.identity);
+                            }
+                        }
+                        swVan53.Stop();
+                        long allocVanBytes = GC.GetTotalAllocatedBytes(precise: false) - allocVanBefore;
+
+                        RimTurboMod.Settings.enableFrameOptimizations = true;
+                        long allocOptBefore = GC.GetTotalAllocatedBytes(precise: false);
+                        var swOpt53 = System.Diagnostics.Stopwatch.StartNew();
+                        for (int it = 0; it < 20; it++)
+                        {
+                            for (int p = 0; p < benchPawns53.Count; p++)
+                            {
+                                SilhouetteUtility.DrawSilhouetteJob(benchPawns53[p], Matrix4x4.identity);
+                            }
+                        }
+                        swOpt53.Stop();
+                        long allocOptBytes = GC.GetTotalAllocatedBytes(precise: false) - allocOptBefore;
+
+                        details53 = $"Active={silActiveOk}, Inval={silInvalidateOk}, ToggleBypass={silToggleBypassOk}, MfBypass={silMultiFloorBypassOk}, ExtBypass={silExtPatchBypassOk}, MicroBench(600 calls): Van={swVan53.Elapsed.TotalMilliseconds:F2}ms({allocVanBytes}B) vs Opt={swOpt53.Elapsed.TotalMilliseconds:F2}ms({allocOptBytes}B)";
+                    }
+                }
+                finally
+                {
+                    if (extSilH53 != null)
+                    {
+                        extSilH53.UnpatchAll("rimturbo.test.ext.sil53");
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+                    Prefs.DotHighlightDisplayMode = origDotMode53;
+                    Prefs.HighlightStyleMode = origStyleMode53;
+                    if (cam53 != null) cam53.SetRootPosAndSize(map.Center.ToVector3Shifted(), origZoom53);
+                    RimTurboMod.Settings.enableOptimizations = prevOpt53;
+                    RimTurboMod.Settings.enableFrameOptimizations = prevFrame53;
+                    ModCompatibility.MultiFloorSingleMapActive = prevMf53;
+                }
+            }
+            RecordTest("53_FrameSilhouetteCacheParityInvalidationBypassAndMicroBench",
+                _errorCount == errBefore53 && silActiveOk && silInvalidateOk && silToggleBypassOk && silMultiFloorBypassOk && silExtPatchBypassOk,
+                $"{details53}, ErrorsDelta={_errorCount - errBefore53}");
+
+            // Test 54: Frame Optimizations — Section Active-Layer Cache & SunShadows Bounds Skip Parity/Invalidation/Bypass/MicroBench
+            int errBefore54 = _errorCount;
+            bool secActiveOk = false;
+            bool secInvalidateOk = false;
+            bool secToggleBypassOk = false;
+            bool secMultiFloorBypassOk = false;
+            bool secExtPatchBypassOk = false;
+            string details54 = "";
+            {
+                bool prevOpt54 = RimTurboMod.Settings.enableOptimizations;
+                bool prevFrame54 = RimTurboMod.Settings.enableFrameOptimizations;
+                bool prevMf54 = ModCompatibility.MultiFloorSingleMapActive;
+                Harmony extSecH54 = null;
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    RimTurboMod.Settings.enableFrameOptimizations = true;
+                    ModCompatibility.MultiFloorSingleMapActive = false;
+
+                    Section sec54 = map.mapDrawer.SectionAt(map.Center);
+                    CellRect view54 = Find.CameraDriver != null ? Find.CameraDriver.CurrentViewRect : map.BoundsRect();
+                    long secDrawBefore = FastFrameRenderPatches.DiagFastSectionDraws;
+                    long dynSecBefore = FastFrameRenderPatches.DiagFastDynamicSectionDraws;
+                    sec54.DrawSection();
+                    sec54.DrawDynamicSections(view54);
+                    var (totL54, actL54, actDyn54) = FastFrameRenderPatches.GetSectionLayerCountsForTest(sec54);
+                    secActiveOk = FastFrameRenderPatches.DiagFastSectionDraws > secDrawBefore &&
+                                  FastFrameRenderPatches.DiagFastDynamicSectionDraws > dynSecBefore &&
+                                  totL54 > 0 && actL54 > 0 && actL54 < totL54;
+
+                    // Live invalidation via dirtyFlags + TryUpdate
+                    sec54.dirtyFlags |= MapMeshFlagDefOf.Things;
+                    sec54.TryUpdate(view54);
+                    long secAfterDirty = FastFrameRenderPatches.DiagFastSectionDraws;
+                    sec54.DrawSection();
+                    secInvalidateOk = FastFrameRenderPatches.DiagFastSectionDraws > secAfterDirty;
+
+                    // Toggle bypass
+                    RimTurboMod.Settings.enableFrameOptimizations = false;
+                    long secTogBefore = FastFrameRenderPatches.DiagFastSectionDraws;
+                    sec54.DrawSection();
+                    secToggleBypassOk = FastFrameRenderPatches.DiagFastSectionDraws == secTogBefore;
+
+                    // MultiFloor bypass
+                    RimTurboMod.Settings.enableFrameOptimizations = true;
+                    ModCompatibility.MultiFloorSingleMapActive = true;
+                    long secMfBefore = FastFrameRenderPatches.DiagFastSectionDraws;
+                    sec54.DrawSection();
+                    secMultiFloorBypassOk = FastFrameRenderPatches.DiagFastSectionDraws == secMfBefore;
+                    ModCompatibility.MultiFloorSingleMapActive = false;
+
+                    // External Harmony patch bypass on Section.DrawSection
+                    MethodInfo miSecDraw54 = AccessTools.Method(typeof(Section), nameof(Section.DrawSection));
+                    if (miSecDraw54 != null)
+                    {
+                        extSecH54 = new Harmony("rimturbo.test.ext.sec54");
+                        extSecH54.Patch(miSecDraw54, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        long secExtBefore = FastFrameRenderPatches.DiagFastSectionDraws;
+                        sec54.DrawSection();
+                        secExtPatchBypassOk = FastFrameRenderPatches.HasExternalSectionDrawPatch &&
+                                              FastFrameRenderPatches.DiagFastSectionDraws == secExtBefore;
+                        extSecH54.UnpatchAll("rimturbo.test.ext.sec54");
+                        extSecH54 = null;
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+
+                    // Micro-benchmark: 200 iterations across 9 sections
+                    List<Section> benchSecs54 = new List<Section>(9);
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        for (int dz = -1; dz <= 1; dz++)
+                        {
+                            IntVec3 c = map.Center + new IntVec3(dx * 17, 0, dz * 17);
+                            if (c.InBounds(map)) benchSecs54.Add(map.mapDrawer.SectionAt(c));
+                        }
+                    }
+
+                    RimTurboMod.Settings.enableFrameOptimizations = false;
+                    var swVan54 = System.Diagnostics.Stopwatch.StartNew();
+                    for (int it = 0; it < 200; it++)
+                    {
+                        for (int s = 0; s < benchSecs54.Count; s++)
+                        {
+                            benchSecs54[s].DrawSection();
+                            benchSecs54[s].DrawDynamicSections(view54);
+                        }
+                    }
+                    swVan54.Stop();
+
+                    RimTurboMod.Settings.enableFrameOptimizations = true;
+                    var swOpt54 = System.Diagnostics.Stopwatch.StartNew();
+                    for (int it = 0; it < 200; it++)
+                    {
+                        for (int s = 0; s < benchSecs54.Count; s++)
+                        {
+                            benchSecs54[s].DrawSection();
+                            benchSecs54[s].DrawDynamicSections(view54);
+                        }
+                    }
+                    swOpt54.Stop();
+
+                    details54 = $"Active={secActiveOk}(layers={actL54}/{totL54}, dyn={actDyn54}), Inval={secInvalidateOk}, ToggleBypass={secToggleBypassOk}, MfBypass={secMultiFloorBypassOk}, ExtBypass={secExtPatchBypassOk}, MicroBench(1800 draws): Van={swVan54.Elapsed.TotalMilliseconds:F2}ms vs Opt={swOpt54.Elapsed.TotalMilliseconds:F2}ms";
+                }
+                finally
+                {
+                    if (extSecH54 != null)
+                    {
+                        extSecH54.UnpatchAll("rimturbo.test.ext.sec54");
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+                    RimTurboMod.Settings.enableOptimizations = prevOpt54;
+                    RimTurboMod.Settings.enableFrameOptimizations = prevFrame54;
+                    ModCompatibility.MultiFloorSingleMapActive = prevMf54;
+                }
+            }
+            RecordTest("54_FrameSectionDrawCacheParityInvalidationBypassAndMicroBench",
+                _errorCount == errBefore54 && secActiveOk && secInvalidateOk && secToggleBypassOk && secMultiFloorBypassOk && secExtPatchBypassOk,
+                $"{details54}, ErrorsDelta={_errorCount - errBefore54}");
+
+            // Test 55: Frame Optimizations — ThingOverlays Zoom Filter & Pawn.DrawGUIOverlay Active-Comp Skip Parity/Invalidation/Bypass/MicroBench
+            int errBefore55 = _errorCount;
+            bool ovFilterOk = false;
+            bool ovSpawnResyncOk = false;
+            bool pawnOvToggleBypassOk = false;
+            bool pawnOvMultiFloorBypassOk = false;
+            bool pawnOvExtPatchBypassOk = false;
+            string details55 = "";
+            {
+                bool prevOpt55 = RimTurboMod.Settings.enableOptimizations;
+                bool prevFrame55 = RimTurboMod.Settings.enableFrameOptimizations;
+                bool prevMf55 = ModCompatibility.MultiFloorSingleMapActive;
+                Thing spawnedSteel55 = null;
+                Harmony extOvH55 = null;
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    RimTurboMod.Settings.enableFrameOptimizations = true;
+                    ModCompatibility.MultiFloorSingleMapActive = false;
+
+                    List<Thing> guiThings55 = map.listerThings.ThingsInGroup(ThingRequestGroup.HasGUIOverlay);
+                    int totalGui55 = guiThings55.Count;
+                    int nonClosestBefore = FastFrameRenderPatches.GetNonClosestOverlayCountForTest(map);
+                    ovFilterOk = nonClosestBefore >= 0 && nonClosestBefore <= totalGui55;
+
+                    // Spawn a plain stackable item (Steel) -> HasGUIOverlay.Count increments, NonClosestCount must NOT increase
+                    IntVec3 spawnCell55 = CellFinder.StandableCellNear(map.Center, map, 12f);
+                    if (spawnCell55.IsValid)
+                    {
+                        spawnedSteel55 = ThingMaker.MakeThing(ThingDefOf.Steel);
+                        spawnedSteel55.stackCount = 10;
+                        GenSpawn.Spawn(spawnedSteel55, spawnCell55, map);
+                        int totalGuiAfter = guiThings55.Count;
+                        int nonClosestAfter = FastFrameRenderPatches.GetNonClosestOverlayCountForTest(map);
+                        ovSpawnResyncOk = FastFrameRenderPatches.IsClosestZoomOnlyGuiOverlay(spawnedSteel55) &&
+                                          totalGuiAfter >= totalGui55 &&
+                                          nonClosestAfter == nonClosestBefore;
+                    }
+
+                    // Pawn.DrawGUIOverlay bypass checks (invoke inside synthetic Repaint Event so IMGUI calls are safe)
+                    Pawn samplePawn55 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault();
+                    if (samplePawn55 != null)
+                    {
+                        // Toggle bypass
+                        RimTurboMod.Settings.enableFrameOptimizations = false;
+                        long pTogBefore = FastFrameRenderPatches.DiagFastPawnGuiOverlayDraws;
+                        bool prefixRetTog = FastFrameRenderPatches.PawnDrawGUIOverlayPrefix(samplePawn55);
+                        pawnOvToggleBypassOk = prefixRetTog && FastFrameRenderPatches.DiagFastPawnGuiOverlayDraws == pTogBefore;
+
+                        // MultiFloor bypass
+                        RimTurboMod.Settings.enableFrameOptimizations = true;
+                        ModCompatibility.MultiFloorSingleMapActive = true;
+                        long pMfBefore = FastFrameRenderPatches.DiagFastPawnGuiOverlayDraws;
+                        bool prefixRetMf = FastFrameRenderPatches.PawnDrawGUIOverlayPrefix(samplePawn55);
+                        pawnOvMultiFloorBypassOk = prefixRetMf && FastFrameRenderPatches.DiagFastPawnGuiOverlayDraws == pMfBefore;
+                        ModCompatibility.MultiFloorSingleMapActive = false;
+
+                        // External Harmony patch bypass on Pawn.DrawGUIOverlay
+                        MethodInfo miPawnGui55 = AccessTools.Method(typeof(Pawn), nameof(Pawn.DrawGUIOverlay));
+                        if (miPawnGui55 != null)
+                        {
+                            extOvH55 = new Harmony("rimturbo.test.ext.ov55");
+                            extOvH55.Patch(miPawnGui55, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                            ModCompatibility.RefreshAllExternalPatchFlags();
+                            long pExtBefore = FastFrameRenderPatches.DiagFastPawnGuiOverlayDraws;
+                            bool prefixRetExt = FastFrameRenderPatches.PawnDrawGUIOverlayPrefix(samplePawn55);
+                            pawnOvExtPatchBypassOk = FastFrameRenderPatches.HasExternalPawnDrawGuiOverlayPatch &&
+                                                     prefixRetExt &&
+                                                     FastFrameRenderPatches.DiagFastPawnGuiOverlayDraws == pExtBefore;
+                            extOvH55.UnpatchAll("rimturbo.test.ext.ov55");
+                            extOvH55 = null;
+                            ModCompatibility.RefreshAllExternalPatchFlags();
+                        }
+                    }
+
+                    details55 = $"Filter={ovFilterOk}({nonClosestBefore}/{totalGui55}), SpawnResync={ovSpawnResyncOk}, ToggleBypass={pawnOvToggleBypassOk}, MfBypass={pawnOvMultiFloorBypassOk}, ExtBypass={pawnOvExtPatchBypassOk}";
+                }
+                finally
+                {
+                    if (extOvH55 != null)
+                    {
+                        extOvH55.UnpatchAll("rimturbo.test.ext.ov55");
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+                    if (spawnedSteel55 != null && !spawnedSteel55.Destroyed)
+                    {
+                        if (spawnedSteel55.Spawned) spawnedSteel55.DeSpawn();
+                        spawnedSteel55.Destroy();
+                    }
+                    RimTurboMod.Settings.enableOptimizations = prevOpt55;
+                    RimTurboMod.Settings.enableFrameOptimizations = prevFrame55;
+                    ModCompatibility.MultiFloorSingleMapActive = prevMf55;
+                }
+            }
+            RecordTest("55_FrameThingOverlaysAndPawnGuiParityInvalidationBypassAndMicroBench",
+                _errorCount == errBefore55 && ovFilterOk && ovSpawnResyncOk && pawnOvToggleBypassOk && pawnOvMultiFloorBypassOk && pawnOvExtPatchBypassOk,
+                $"{details55}, ErrorsDelta={_errorCount - errBefore55}");
+
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
             List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();

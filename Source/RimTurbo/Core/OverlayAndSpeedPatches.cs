@@ -464,8 +464,10 @@ public static class OverlayAndSpeedPatches
             return false;
         }
 
-        // Fall back cleanly to vanilla when zoomed-out silhouettes, gravship cutscene bounds, or single-threaded debug drawing are active
-        if (SilhouetteUtility.CanHighlightAny() ||
+        // Fall back cleanly to vanilla when gravship cutscene bounds or single-threaded debug drawing are active;
+        // when enableFrameOptimizations is ON, handle zoomed-out silhouettes inline (zero-alloc, zero-boxing) instead of falling back!
+        bool canHighlightAny = SilhouetteUtility.CanHighlightAny();
+        if ((canHighlightAny && !RimTurboMod.Settings.enableFrameOptimizations) ||
             DebugViewSettings.singleThreadedDrawing ||
             WorldComponent_GravshipController.GravshipRenderInProgess ||
             Find.CameraDriver == null)
@@ -522,7 +524,8 @@ public static class OverlayAndSpeedPatches
                 if (runParallelPreDraw)
                 {
                     _preDrawWorkerException = null;
-                    TurboSpinPool.ParallelFor(preDrawCount, 1, PreDrawWorkerDelegate);
+                    int batchSize = Math.Max(1, preDrawCount / (TurboSpinPool.WorkerCount * 4 + 4));
+                    TurboSpinPool.ParallelFor(preDrawCount, batchSize, PreDrawWorkerDelegate);
                     Exception workerEx = _preDrawWorkerException;
                     if (workerEx != null)
                     {
@@ -557,6 +560,13 @@ public static class OverlayAndSpeedPatches
                 {
                     Log.Error($"Exception drawing {t}: {ex}");
                 }
+            }
+
+            if (canHighlightAny &&
+                !Find.ScreenshotModeHandler.Active &&
+                Prefs.HighlightStyleMode == HighlightStyleMode.Silhouettes)
+            {
+                FastFrameRenderPatches.DrawVisiblePawnSilhouettes(preDraws, preDrawCount);
             }
 
             DiagFastDynamicDrawFrames++;

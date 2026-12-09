@@ -957,6 +957,7 @@ public static class SpatialChunkIndex
 
         CellIndices indices = map.cellIndices;
         int mapSizeX = grid.MapSizeX;
+        int numCells = indices.NumGridCells;
         NativeBitArray fogGrid = FieldAccess.FogGridBits(map.fogGrid);
         bool hasFog = fogGrid.IsCreated;
         NativeArray<float> depthGrid = FieldAccess.SnowGridDepths(map.snowGrid);
@@ -1041,21 +1042,28 @@ public static class SpatialChunkIndex
                         Thing thing = bucket[i];
                         IntVec3 pos = thing.Position;
                         int cellIdx = pos.z * mapSizeX + pos.x;
-                        if (!indices.Contains(cellIdx)) continue;
+                        if ((uint)cellIdx >= (uint)numCells) continue;
 
                         ThingDef def = thing.def;
                         if (hasFog && !def.seeThroughFog && fogGrid.IsSet(cellIdx)) continue;
                         if (def.hideAtSnowOrSandDepth < 1f && hasDepthGrid && depthGrid[cellIdx] > def.hideAtSnowOrSandDepth) continue;
 
                         bool shouldDraw;
-                        GraphicData gd = def.graphicData;
-                        if (gd == null || (gd.drawSize.x > 0f && gd.drawSize.x <= 1f && gd.drawSize.y > 0f && gd.drawSize.y <= 1f))
+                        if (strictlyInside)
                         {
-                            shouldDraw = strictlyInside || (pos.x >= vMinX && pos.x <= vMaxX && pos.z >= vMinZ && pos.z <= vMaxZ);
+                            shouldDraw = true;
                         }
                         else
                         {
-                            shouldDraw = viewRect.Overlaps(thing.OccupiedDrawRect());
+                            GraphicData gd = def.graphicData;
+                            if (gd == null || (gd.drawSize.x > 0f && gd.drawSize.x <= 1f && gd.drawSize.y > 0f && gd.drawSize.y <= 1f))
+                            {
+                                shouldDraw = pos.x >= vMinX && pos.x <= vMaxX && pos.z >= vMinZ && pos.z <= vMaxZ;
+                            }
+                            else
+                            {
+                                shouldDraw = viewRect.Overlaps(thing.OccupiedDrawRect());
+                            }
                         }
 
                         if (shouldDraw)

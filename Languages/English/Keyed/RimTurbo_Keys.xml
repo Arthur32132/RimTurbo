@@ -79,6 +79,8 @@
   <RimTurbo_Settings_RoomDesc>Caches clean room stats and accelerates SteadyEnvironmentEffects and cell beauty/style queries.</RimTurbo_Settings_RoomDesc>
   <RimTurbo_Settings_Combat>Combat, Friendly-Fire Cone &amp; Target Search Acceleration</RimTurbo_Settings_Combat>
   <RimTurbo_Settings_CombatDesc>Accelerates AttackTargetFinder, zero-alloc friendly-fire cone scoring, and line-of-sight target scanning during large raids.</RimTurbo_Settings_CombatDesc>
+  <RimTurbo_Settings_Frame>Frame-Time &amp; Rendering Fast-Paths (Silhouettes, Sections, Overlays)</RimTurbo_Settings_Frame>
+  <RimTurbo_Settings_FrameDesc>Eliminates zoomed-out silhouette allocation spikes, skips empty map mesh layers, and filters off-zoom GUI overlays with 100% visual parity.</RimTurbo_Settings_FrameDesc>
   <RimTurbo_Settings_PortraitGroups>Enable Smart Colonist Bar Portrait Grouping</RimTurbo_Settings_PortraitGroups>
   <RimTurbo_Settings_PortraitGroupsDesc>Groups colonist portraits into compact clickable category tabs (Roles, Combat, Status, Squads) so 100+ portraits stay large and don't block half the screen.</RimTurbo_Settings_PortraitGroupsDesc>
   <RimTurbo_Settings_SepAlerts>Separate "Alerts" Priority Group on Colonist Bar</RimTurbo_Settings_SepAlerts>

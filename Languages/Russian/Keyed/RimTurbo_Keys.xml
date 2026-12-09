@@ -79,6 +79,8 @@
   <RimTurbo_Settings_RoomDesc>Ускоряет расчёты красоты/стиля клеток и погодные/температурные проверки карты.</RimTurbo_Settings_RoomDesc>
   <RimTurbo_Settings_Combat>Ускорение боя, расчёта дружественного огня и поиска целей в рейдах</RimTurbo_Settings_Combat>
   <RimTurbo_Settings_CombatDesc>Ускоряет AttackTargetFinder, конус дружественного огня без аллокаций и проверки линии огня в крупных сражениях.</RimTurbo_Settings_CombatDesc>
+  <RimTurbo_Settings_Frame>Ускорение FPS и рендера (силуэты, секции карты, оверлеи)</RimTurbo_Settings_Frame>
+  <RimTurbo_Settings_FrameDesc>Убирает всплески аллокаций силуэтов на отдалённой камере, пропускает пустые слои сетки карты и фильтрует GUI-оверлеи со 100% визуальной точностью.</RimTurbo_Settings_FrameDesc>
   <RimTurbo_Settings_PortraitGroups>Умная группировка портретов колонистов (верхняя панель)</RimTurbo_Settings_PortraitGroups>
   <RimTurbo_Settings_PortraitGroupsDesc>Группирует портреты 100+ колонистов в компактные сворачиваемые вкладки по ролям, бою, статусу или отрядам, чтобы портреты оставались крупными и не закрывали пол-экрана.</RimTurbo_Settings_PortraitGroupsDesc>
   <RimTurbo_Settings_SepAlerts>Выделять проблемных в группу «Тревога» на панели портретов</RimTurbo_Settings_SepAlerts>

@@ -63,6 +63,7 @@ public class RimTurboMod : Mod
         SafeInstall("FastWorkAndSearchPatches", () => FastWorkAndSearchPatches.Install(harmony));
         SafeInstall("ParallelPreTickEngine", () => ParallelPreTickEngine.Install(harmony));
         SafeInstall("OverlayAndSpeedPatches", () => OverlayAndSpeedPatches.Install(harmony));
+        SafeInstall("FastFrameRenderPatches", () => FastFrameRenderPatches.Install(harmony));
         SafeInstall("WorkAutoAssigner", () => WorkAutoAssigner.Install(harmony));
         SafeInstall("ColonistBarGrouping", () => ColonistBarGrouping.Install(harmony));
         Log.Message("[RimTurbo 1.7] Installed all multi-core, algorithmic, Work UI & ColonistBar Grouping patches.");

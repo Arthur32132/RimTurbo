@@ -139,6 +139,7 @@ public static class ModCompatibility
         FastColonyThoughtCache.RefreshExternalPatchFlags();
         ParallelPreTickEngine.RefreshExternalPatchFlags();
         OverlayAndSpeedPatches.RefreshExternalBarPatchFlags();
+        FastFrameRenderPatches.RefreshExternalPatchFlags();
         UI.ColonistBarGrouping.RefreshExternalPatchFlags();
     }
 

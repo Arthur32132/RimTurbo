@@ -15,6 +15,7 @@ public class RimTurboSettings : ModSettings
     public bool enableNeedsAndSocialFastPath = true;
     public bool enableRoomAndGlowFastPath = true;
     public bool enableCombatTargetCaching = true;
+    public bool enableFrameOptimizations = true;
     public bool enableColonistBarGrouping = true;
     public ColonistGroupMode colonistGroupMode = ColonistGroupMode.ByRole;
     public bool separateAlertGroup = true;
@@ -39,6 +40,7 @@ public class RimTurboSettings : ModSettings
         Scribe_Values.Look(ref enableNeedsAndSocialFastPath, "enableNeedsAndSocialFastPath", true);
         Scribe_Values.Look(ref enableRoomAndGlowFastPath, "enableRoomAndGlowFastPath", true);
         Scribe_Values.Look(ref enableCombatTargetCaching, "enableCombatTargetCaching", true);
+        Scribe_Values.Look(ref enableFrameOptimizations, "enableFrameOptimizations", true);
         Scribe_Values.Look(ref enableColonistBarGrouping, "enableColonistBarGrouping", true);
         Scribe_Values.Look(ref colonistGroupMode, "colonistGroupMode", ColonistGroupMode.ByRole);
         Scribe_Values.Look(ref separateAlertGroup, "separateAlertGroup", true);
@@ -105,6 +107,10 @@ public class RimTurboSettings : ModSettings
             WorkAutoAssigner.Tr("RimTurbo_Settings_Combat", "Combat, Friendly-Fire Cone & Target Search Acceleration"),
             ref enableCombatTargetCaching,
             WorkAutoAssigner.Tr("RimTurbo_Settings_CombatDesc", "Accelerates AttackTargetFinder, zero-alloc friendly-fire cone scoring, and line-of-sight target scanning during large raids."));
+        listing.CheckboxLabeled(
+            WorkAutoAssigner.Tr("RimTurbo_Settings_Frame", "Frame-Time & Rendering Fast-Paths (Silhouettes, Sections, Overlays)"),
+            ref enableFrameOptimizations,
+            WorkAutoAssigner.Tr("RimTurbo_Settings_FrameDesc", "Eliminates zoomed-out silhouette allocation spikes, skips empty map mesh layers, and filters off-zoom GUI overlays with 100% visual parity."));
         listing.GapLine();
 
         bool prevBarGroup = enableColonistBarGrouping;

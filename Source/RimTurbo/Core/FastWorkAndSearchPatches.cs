@@ -3504,6 +3504,7 @@ public static class FastWorkAndSearchPatches
     {
         MapSpatialCache.RemoveMap(map);
         SpatialChunkIndex.RemoveMap(map);
+        FastFrameRenderPatches.RemoveMap(map);
         FastMapAndWorldPatches.RemoveMap(map);
         FastColonyThoughtCache.RemoveMap(map);
         FastPawnTickPatches.OnMapDeinited();
@@ -3531,6 +3532,7 @@ public static class FastWorkAndSearchPatches
     {
         MapSpatialCache.ReindexSurvivingMaps();
         SpatialChunkIndex.ReindexSurvivingMaps();
+        FastFrameRenderPatches.ReindexSurvivingMaps();
         FastMapAndWorldPatches.ReindexSurvivingMaps();
         FastColonyThoughtCache.ReindexSurvivingMaps();
         OverlayAndSpeedPatches.OnMapDeinited();

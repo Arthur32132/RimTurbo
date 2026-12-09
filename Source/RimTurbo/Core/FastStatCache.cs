@@ -302,6 +302,7 @@ public static class FastStatCache
     {
         ResetAll();
         OverlayAndSpeedPatches.ResetAll();
+        FastFrameRenderPatches.ResetAll();
         FastPawnTickPatches.ResetAll();
         FastModdedLookupsPatches.ResetAll();
         FastColonyThoughtCache.ResetAll();
