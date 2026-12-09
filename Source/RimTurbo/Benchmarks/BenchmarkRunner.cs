@@ -11743,8 +11743,8 @@ public static class BenchmarkRunner
                     silActiveOk = OverlayAndSpeedPatches.DiagFastDynamicDrawFrames > dynBefore &&
                                   FastFrameRenderPatches.DiagSilhouettesDrawnFast > silBefore;
 
-                    // Invalidation check via SilhouetteUtility.NotifyGraphicDirty
-                    Pawn samplePawn53 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault();
+                    // Invalidation check via SilhouetteUtility.NotifyGraphicDirty (only use pawns whose SilhouetteGraphic was populated by DrawDynamicThings above)
+                    Pawn samplePawn53 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p?.Drawer?.renderer?.SilhouetteGraphic != null);
                     if (samplePawn53 != null)
                     {
                         int cacheBeforeDirty = FastFrameRenderPatches.GetSilhouetteCacheCountForTest();
@@ -11813,7 +11813,8 @@ public static class BenchmarkRunner
                     }
 
                     // Micro-benchmark: Vanilla (enableFrameOptimizations=false) vs Optimized (enableFrameOptimizations=true)
-                    List<Pawn> benchPawns53 = map.mapPawns.FreeColonistsSpawned.Take(30).ToList();
+                    // Vanilla SilhouetteUtility.GetCachedSilhouetteData requires pawn.Drawer.renderer.SilhouetteGraphic != null (only populated after RenderPawnAt)
+                    List<Pawn> benchPawns53 = map.mapPawns.FreeColonistsSpawned.Where(p => p?.Drawer?.renderer?.SilhouetteGraphic != null).Take(30).ToList();
                     if (benchPawns53.Count > 0)
                     {
                         RimTurboMod.Settings.enableFrameOptimizations = false;
@@ -11940,9 +11941,23 @@ public static class BenchmarkRunner
                                            FastFrameRenderPatches.DiagFastDynamicSectionDraws == dynExtBefore &&
                                            FastFrameRenderPatches.DiagFastSunShadowDraws == sunExtBefore;
                         extSecH54.UnpatchAll("rimturbo.test.ext.sec54");
+
+                        // LOW-2: External Harmony patch on SectionLayer_EdgeShadows.ShouldDrawDynamic must bypass DrawDynamicSections
+                        MethodInfo miEdgeShad54 = AccessTools.Method(typeof(SectionLayer_EdgeShadows), nameof(SectionLayer_Dynamic.ShouldDrawDynamic), new[] { typeof(CellRect) });
+                        bool edgeShadBypassOk = false;
+                        if (miEdgeShad54 != null)
+                        {
+                            extSecH54.Patch(miEdgeShad54, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                            ModCompatibility.RefreshAllExternalPatchFlags();
+                            long dynEdgeBefore = FastFrameRenderPatches.DiagFastDynamicSectionDraws;
+                            sec54.DrawDynamicSections(view54);
+                            edgeShadBypassOk = FastFrameRenderPatches.HasExternalSectionDynamicDrawPatch &&
+                                               FastFrameRenderPatches.DiagFastDynamicSectionDraws == dynEdgeBefore;
+                            extSecH54.UnpatchAll("rimturbo.test.ext.sec54");
+                        }
                         extSecH54 = null;
                         ModCompatibility.RefreshAllExternalPatchFlags();
-                        secExtPatchBypassOk = secBypassOk && sunBypassOk;
+                        secExtPatchBypassOk = secBypassOk && sunBypassOk && edgeShadBypassOk;
                     }
 
                     // Micro-benchmark: 200 iterations across 9 sections
@@ -12078,22 +12093,32 @@ public static class BenchmarkRunner
                         pawnOvMultiFloorBypassOk = ovMfBypassOk && prefixRetMf && FastFrameRenderPatches.DiagFastPawnGuiOverlayDraws == pMfBefore;
                         ModCompatibility.MultiFloorSingleMapActive = false;
 
-                        // External Harmony patch bypass on Pawn.DrawGUIOverlay
+                        // External Harmony patch bypass on Pawn.DrawGUIOverlay AND SilhouetteUtility.ShouldDrawPawnDotSilhouette (LOW-4)
                         MethodInfo miPawnGui55 = AccessTools.Method(typeof(Pawn), nameof(Pawn.DrawGUIOverlay));
-                        if (miPawnGui55 != null)
+                        MethodInfo miDotSil55 = AccessTools.Method(typeof(SilhouetteUtility), "ShouldDrawPawnDotSilhouette", new[] { typeof(Thing) });
+                        if (miPawnGui55 != null && miDotSil55 != null)
                         {
                             extOvH55 = new Harmony("rimturbo.test.ext.ov55");
                             extOvH55.Patch(miPawnGui55, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
                             ModCompatibility.RefreshAllExternalPatchFlags();
                             long pExtBefore = FastFrameRenderPatches.DiagFastPawnGuiOverlayDraws;
                             bool prefixRetExt = FastFrameRenderPatches.PawnDrawGUIOverlayPrefix(samplePawn55);
-                            pawnOvExtPatchBypassOk = ovExtBypassOk &&
-                                                     FastFrameRenderPatches.HasExternalPawnDrawGuiOverlayPatch &&
-                                                     prefixRetExt &&
-                                                     FastFrameRenderPatches.DiagFastPawnGuiOverlayDraws == pExtBefore;
+                            bool pawnGuiBypassOk = FastFrameRenderPatches.HasExternalPawnDrawGuiOverlayPatch &&
+                                                   prefixRetExt &&
+                                                   FastFrameRenderPatches.DiagFastPawnGuiOverlayDraws == pExtBefore;
+                            extOvH55.UnpatchAll("rimturbo.test.ext.ov55");
+
+                            extOvH55.Patch(miDotSil55, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                            ModCompatibility.RefreshAllExternalPatchFlags();
+                            long pDotBefore = FastFrameRenderPatches.DiagFastPawnGuiOverlayDraws;
+                            bool prefixRetDot = FastFrameRenderPatches.PawnDrawGUIOverlayPrefix(samplePawn55);
+                            bool dotSilBypassOk = FastFrameRenderPatches.HasExternalPawnDrawGuiOverlayPatch &&
+                                                  prefixRetDot &&
+                                                  FastFrameRenderPatches.DiagFastPawnGuiOverlayDraws == pDotBefore;
                             extOvH55.UnpatchAll("rimturbo.test.ext.ov55");
                             extOvH55 = null;
                             ModCompatibility.RefreshAllExternalPatchFlags();
+                            pawnOvExtPatchBypassOk = ovExtBypassOk && pawnGuiBypassOk && dotSilBypassOk;
                         }
 
                         // In-place comp replacement guard: mutating AllComps[0] = AllComps[0] increments _version and disables def.comps skip
@@ -12109,14 +12134,18 @@ public static class BenchmarkRunner
                         }
                     }
 
-                    // Lifecycle hygiene: RemoveMap + ReindexSurvivingMaps must leave zero stranded entries
+                    // Lifecycle hygiene: RemoveMap + ReindexSurvivingMaps and InvalidateMapForGravshipTransit (LOW-1) must leave zero stranded entries
                     FastFrameRenderPatches.RemoveMap(map);
                     FastFrameRenderPatches.ReindexSurvivingMaps();
                     var (secMapsAfterRm, ovMapsAfterRm) = FastFrameRenderPatches.GetCachedMapCountsForTest();
                     bool lifecycleOk = secMapsAfterRm == 0 && ovMapsAfterRm == 0;
-                    // Repopulate cleanly
+                    // Repopulate cleanly, then verify InvalidateMapForGravshipTransit also evicts FastFrameRenderPatches caches
                     int nonClosestRepop = FastFrameRenderPatches.GetNonClosestOverlayCountForTest(map);
-                    lifecycleOk = lifecycleOk && nonClosestRepop == nonClosestBefore;
+                    MapSpatialCache.InvalidateMapForGravshipTransit(map);
+                    var (secMapsAfterGrav, ovMapsAfterGrav) = FastFrameRenderPatches.GetCachedMapCountsForTest();
+                    lifecycleOk = lifecycleOk && nonClosestRepop == nonClosestBefore && secMapsAfterGrav == 0 && ovMapsAfterGrav == 0;
+                    // Repopulate once more for micro-benchmark below
+                    FastFrameRenderPatches.GetNonClosestOverlayCountForTest(map);
 
                     // Micro-benchmark: full HasGUIOverlay scan vs filtered NonClosestItems sync/scan (500 iters)
                     CellRect view55 = Find.CameraDriver != null ? Find.CameraDriver.CurrentViewRect : map.BoundsRect();
