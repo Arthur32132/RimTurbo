@@ -1,8 +1,9 @@
 param(
-    [ValidateSet("generate", "generate-multimap", "generate-scenario", "baseline", "profile", "optimized", "edgecases", "fps", "fps_baseline")]
+    [ValidateSet("generate", "generate-multimap", "generate-scenario", "generate-crashlanded", "baseline", "profile", "optimized", "edgecases", "fps", "fps_baseline")]
     [string]$Mode = "baseline",
     [string]$Save = "Bench100_Colony",
     [int]$Ticks = 2500,
+    [double]$DurationSeconds = 0,
     [int]$Frames = 1200,
     [int]$Warmup = 150,
     [switch]$Headless,
@@ -66,6 +67,17 @@ $modsConfigPath = Join-Path $configDir "ModsConfig.xml"
 
 # Write isolated silent Prefs.xml
 $prefsPath = Join-Path $configDir "Prefs.xml"
+$extraPrefsLines = @()
+if ($Windowed) {
+    $extraPrefsLines += "  <screenWidth>1920</screenWidth>"
+    $extraPrefsLines += "  <screenHeight>1080</screenHeight>"
+    $extraPrefsLines += "  <fullscreen>False</fullscreen>"
+}
+if ($DurationSeconds -gt 0) {
+    $extraPrefsLines += "  <automaticPauseMode>Never</automaticPauseMode>"
+    $extraPrefsLines += "  <autosaveIntervalDays>9999</autosaveIntervalDays>"
+}
+$extraPrefsXml = if ($extraPrefsLines.Count -gt 0) { "`r`n" + ($extraPrefsLines -join "`r`n") } else { "" }
 @"
 <?xml version="1.0" encoding="utf-8"?>
 <PrefsData>
@@ -75,7 +87,7 @@ $prefsPath = Join-Path $configDir "Prefs.xml"
   <runInBackground>True</runInBackground>
   <adaptiveTrainingEnabled>False</adaptiveTrainingEnabled>
   <pauseOnLoad>False</pauseOnLoad>
-  <devMode>False</devMode>
+  <devMode>False</devMode>$extraPrefsXml
 </PrefsData>
 "@ | Set-Content -Path $prefsPath -Encoding UTF8
 
@@ -106,6 +118,11 @@ $argList = @(
 
 if ($isFpsMode) {
     $argList += "`"-rimturbo-frames=$Frames`""
+}
+
+if ($DurationSeconds -gt 0) {
+    $durStr = $DurationSeconds.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+    $argList += "`"-rimturbo-duration=$durStr`""
 }
 
 if ($Headless) {
@@ -149,18 +166,20 @@ if ($BarGroup) {
     $argList += "`"-rimturbo-bargroup=$BarGroup`""
 }
 
+$timeoutMs = if ($DurationSeconds -gt 0) { [int]([math]::Ceiling($DurationSeconds + 180) * 1000) } else { 120000 }
+$timeoutSec = [int]($timeoutMs / 1000)
 Write-Host "Launching RimWorld 1.7 [$Mode | $Save | $renderTag]..."
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $proc = Start-Process -FilePath $exePath -ArgumentList ($argList -join " ") -WorkingDirectory $rimworldRoot -PassThru
 try { $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
-if (-not $proc.WaitForExit(120000)) {
-    Write-Warning "RimWorld process $($proc.Id) exceeded 120s timeout; terminating and retrying once..."
+if (-not $proc.WaitForExit($timeoutMs)) {
+    Write-Warning "RimWorld process $($proc.Id) exceeded ${timeoutSec}s timeout; terminating and retrying once..."
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2
     $sw.Restart()
     $proc = Start-Process -FilePath $exePath -ArgumentList ($argList -join " ") -WorkingDirectory $rimworldRoot -PassThru
     try { $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
-    $proc.WaitForExit(120000) | Out-Null
+    $proc.WaitForExit($timeoutMs) | Out-Null
 }
 $sw.Stop()
 if ($createdHarmonyJunction -and (Test-Path $tempHarmonyJunction)) {

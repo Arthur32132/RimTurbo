@@ -53,6 +53,14 @@ public static class BenchmarkRunner
     private static string _outputPath;
     private static int _warmupTicks = 150;
     private static int _targetMeasureTicks = 2500;
+    private static double _durationSeconds;
+    private static long _durationTargetStopwatchTicks;
+    private static bool IsDurationMode => _durationSeconds > 0.0;
+    private static Vector3 _labCameraCenter;
+    private static int _forcedUnpauseCount;
+    private static int _autoClosedPauseDialogs;
+    private static int _blockedSlowdownSignals;
+    private static float _measuredTickRateMultiplier;
     private static bool _isFpsMode;
     private static int _targetMeasureFrames = 1200;
     private static int _fpsWarmupFrames = 60;
@@ -318,6 +326,13 @@ public static class BenchmarkRunner
         {
             _targetMeasureTicks = parsedTicks;
         }
+        if (GenCommandLine.TryGetCommandLineArg("rimturbo-duration", out string durationArg) &&
+            double.TryParse(durationArg, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedDuration) &&
+            parsedDuration > 0.0)
+        {
+            _durationSeconds = parsedDuration;
+            _durationTargetStopwatchTicks = (long)Math.Round(parsedDuration * Stopwatch.Frequency);
+        }
         if (GenCommandLine.TryGetCommandLineArg("rimturbo-frames", out string framesArg) && int.TryParse(framesArg, out int parsedFrames) && parsedFrames > 0)
         {
             _targetMeasureFrames = parsedFrames;
@@ -402,6 +417,43 @@ public static class BenchmarkRunner
 
         harmony.Patch(AccessTools.Method(typeof(Log), nameof(Log.Error), new[] { typeof(string) }),
             prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnLogError)));
+
+        if (IsDurationMode)
+        {
+            MethodInfo sigNorm = AccessTools.Method(typeof(TimeSlower), nameof(TimeSlower.SignalForceNormalSpeed));
+            if (sigNorm != null)
+            {
+                harmony.Patch(sigNorm, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnBlockForceNormalSpeedPrefix)) { priority = Priority.First });
+            }
+            MethodInfo sigShort = AccessTools.Method(typeof(TimeSlower), nameof(TimeSlower.SignalForceNormalSpeedShort));
+            if (sigShort != null)
+            {
+                harmony.Patch(sigShort, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnBlockForceNormalSpeedPrefix)) { priority = Priority.First });
+            }
+            MethodInfo autosaveTick = AccessTools.Method(typeof(Autosaver), nameof(Autosaver.AutosaverTick));
+            if (autosaveTick != null)
+            {
+                harmony.Patch(autosaveTick, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(OnBlockAutosaverTickPrefix)) { priority = Priority.First });
+            }
+        }
+    }
+
+    public static bool OnBlockForceNormalSpeedPrefix()
+    {
+        if (IsDurationMode && (_stage == Stage.Warmup || _stage == Stage.Measuring))
+        {
+            if (_stage == Stage.Measuring)
+            {
+                _blockedSlowdownSignals++;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    public static bool OnBlockAutosaverTickPrefix()
+    {
+        return !IsDurationMode;
     }
 
     private static int _startupErrorCount;
@@ -440,6 +492,11 @@ public static class BenchmarkRunner
         Prefs.DevMode = false;
         Prefs.PauseOnLoad = false;
         Prefs.AdaptiveTrainingEnabled = false;
+        if (IsDurationMode)
+        {
+            Prefs.AutomaticPauseMode = AutomaticPauseMode.Never;
+            Prefs.AutosaveIntervalDays = 9999f;
+        }
 
         _stage = Stage.LoadingOrGenerating;
 
@@ -532,6 +589,49 @@ public static class BenchmarkRunner
                 }
             }, "Play", "GeneratingMap", doAsynchronously: true, null);
         }
+        else if (_mode == "generate-crashlanded")
+        {
+            _genStartTimestamp = Stopwatch.GetTimestamp();
+            int seedHash = GenText.StableStringHash(_worldSeedArg);
+            Log.Message($"[RimTurbo Bench] Generating fresh vanilla Crashlanded world (Seed='{_worldSeedArg}', TileFilter='{_tileFilterArg}', Save='{_saveName}')...");
+            LongEventHandler.QueueLongEvent(delegate
+            {
+                Rand.PushState(seedHash);
+                try
+                {
+                    Current.ProgramState = ProgramState.Entry;
+                    Game.ClearCaches();
+                    DifficultyDef diff = DifficultyDefOf.Rough;
+                    Current.Game = new Game
+                    {
+                        InitData = new GameInitData(),
+                        Scenario = ScenarioDefOf.Crashlanded.scenario.CopyForEditing(),
+                        storyteller = new Storyteller(StorytellerDefOf.Cassandra, diff)
+                    };
+                    Find.Scenario.PreConfigure();
+                    Current.Game.World = WorldGenerator.GenerateWorld(
+                        0.30f,
+                        _worldSeedArg,
+                        OverallRainfall.Normal,
+                        OverallTemperature.Normal,
+                        OverallPopulation.Normal,
+                        LandmarkDensity.Normal);
+                    if (!ModsConfig.IdeologyActive || Faction.OfPlayer?.ideos?.PrimaryIdeo != null)
+                    {
+                        Find.GameInitData.startedFromEntry = true;
+                    }
+                    SelectStartingTileByFilter(_tileFilterArg);
+                    Find.GameInitData.mapSize = 250;
+                    Find.Scenario.PostIdeoChosen();
+                    Find.GameInitData.PrepForMapGen();
+                    Find.Scenario.PreMapGenerate();
+                }
+                finally
+                {
+                    Rand.PopState();
+                }
+            }, "Play", "GeneratingMap", doAsynchronously: true, null);
+        }
         else
         {
             string savePath = GenFilePaths.FilePathForSavedGame(_saveName);
@@ -596,6 +696,15 @@ public static class BenchmarkRunner
                 return;
             }
 
+            if (_mode == "generate-crashlanded")
+            {
+                _stage = Stage.GeneratingSaves;
+                GenerateAndSaveCrashlandedWorld();
+                _stage = Stage.Done;
+                Root.Shutdown();
+                return;
+            }
+
             if (_mode == "edgecases")
             {
                 _stage = Stage.RunningEdgeCases;
@@ -649,13 +758,21 @@ public static class BenchmarkRunner
                 _fpsWarmupElapsedFrames = 0;
                 Log.Message($"[RimTurbo Bench] Map loaded for FPS benchmark (Speed={_targetTimeSpeed}, TargetFrames={_targetMeasureFrames}, Center=({_fpsColonyCenter.x:F1},{_fpsColonyCenter.z:F1})). Running {_fpsWarmupFrames} warmup frames...");
             }
-            else if (_warmupTicks <= 0)
-            {
-                StartMeasurement();
-            }
             else
             {
-                Log.Message($"[RimTurbo Bench] Map loaded (tick {_warmupStartTick}). Running exact {_warmupTicks} warmup ticks...");
+                if (IsDurationMode)
+                {
+                    _labCameraCenter = ComputeColonyCenter(Find.CurrentMap);
+                    ApplyLabFixedCamera();
+                }
+                if (_warmupTicks <= 0)
+                {
+                    StartMeasurement();
+                }
+                else
+                {
+                    Log.Message($"[RimTurbo Bench] Map loaded (tick {_warmupStartTick}). Running exact {_warmupTicks} warmup ticks...");
+                }
             }
             return;
         }
@@ -707,7 +824,16 @@ public static class BenchmarkRunner
         }
         else if (_stage == Stage.Measuring)
         {
-            if (TickDurationsMs.Count >= _targetMeasureTicks || Find.TickManager.TicksGame - _measureStartTick >= _targetMeasureTicks)
+            if (IsDurationMode)
+            {
+                long now = Stopwatch.GetTimestamp();
+                if (now - _measureStartTimestamp >= _durationTargetStopwatchTicks)
+                {
+                    _measureEndTimestamp = now;
+                    FinishMeasurementAndShutdown();
+                }
+            }
+            else if (TickDurationsMs.Count >= _targetMeasureTicks || Find.TickManager.TicksGame - _measureStartTick >= _targetMeasureTicks)
             {
                 FinishMeasurementAndShutdown();
             }
@@ -793,6 +919,17 @@ public static class BenchmarkRunner
                 if (bName == "AridShrubland")
                 {
                     score = (tile.hilliness == Hilliness.SmallHills || tile.hilliness == Hilliness.LargeHills ? 20 : 12) + (hasRiver ? 3 : 0);
+                }
+            }
+            else if (filter == "desert")
+            {
+                if (bName == "Desert")
+                {
+                    score = (tile.hilliness == Hilliness.SmallHills || tile.hilliness == Hilliness.LargeHills ? 20 : 12) + (hasRiver ? 3 : 0);
+                }
+                else if (bName == "AridShrubland")
+                {
+                    score = 5;
                 }
             }
             else if (filter == "boreal")
@@ -962,10 +1099,109 @@ public static class BenchmarkRunner
         Log.Message($"[RimTurbo Bench] Scenario World Generated in {genWallSec:F2}s! Biome={biomeName}/{hillinessName}/River={hasRiver}, Tick0Colonists={colonistsTick0}, Tick0Meals={mealsMapTick0} (+{mealsInvTick0} inv), Saved '{arrivalSave}.rws' & '{campSave}.rws', Errors={totalErrors}");
     }
 
+    private static void GenerateAndSaveCrashlandedWorld()
+    {
+        double genWallSec = _genStartTimestamp != 0L
+            ? (Stopwatch.GetTimestamp() - _genStartTimestamp) / (double)Stopwatch.Frequency
+            : 0.0;
+
+        Map map = Find.CurrentMap;
+        Tile tileInfo = map.TileInfo;
+        bool hasRiver = tileInfo is SurfaceTile st && st.Rivers != null && st.Rivers.Count > 0;
+        string biomeName = map.Biome?.defName ?? "unknown";
+        string hillinessName = tileInfo?.hilliness.ToString() ?? "unknown";
+
+        // Advance cleanly until all 3 crashlanded colonists have exited drop pods and settled on the map
+        Find.TickManager.CurTimeSpeed = TimeSpeed.Normal;
+        int settleTicks = 0;
+        int landedAtTick = -1;
+        const int MinTotalTicks = 300;
+        const int PostLandSettleTicks = 100;
+        const int MaxTotalTicks = 800;
+        while (settleTicks < MaxTotalTicks)
+        {
+            DismissBlockingWindows();
+            Find.TickManager.DoSingleTick();
+            settleTicks++;
+            if (landedAtTick < 0 && map.mapPawns.FreeColonistsSpawnedCount >= 3)
+            {
+                landedAtTick = settleTicks;
+            }
+            if (landedAtTick >= 0 && settleTicks >= MinTotalTicks && settleTicks - landedAtTick >= PostLandSettleTicks)
+            {
+                break;
+            }
+        }
+
+        Find.TickManager.Pause();
+        GameDataSaveLoader.SaveGame(_saveName);
+
+        int startTick = Find.TickManager.TicksGame;
+        int colonistsSpawned = map.mapPawns.FreeColonistsSpawnedCount;
+        int totalPawnsSpawned = map.mapPawns.AllPawnsSpawnedCount;
+        int wildAnimalsSpawned = map.mapPawns.AllPawnsSpawned.Count(p => p.RaceProps.Animal && !p.Dead);
+        int thingsSpawned = map.listerThings.AllThings.Count;
+        int totalErrors = _startupErrorCount + _errorCount;
+        var allErrors = new List<string>(StartupErrors);
+        allErrors.AddRange(FirstErrors);
+
+        string outBase = _outputPath ?? Path.Combine(GenFilePaths.SaveDataFolderPath, $"gencrash_{_saveName}");
+        if (outBase.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            outBase = outBase.Substring(0, outBase.Length - 5);
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(outBase));
+
+        var reportObj = new Dictionary<string, object>
+        {
+            ["timestampUtc"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+            ["rimworldVersion"] = VersionControl.CurrentVersionStringWithRev,
+            ["mode"] = "generate-crashlanded",
+            ["saveName"] = _saveName,
+            ["worldName"] = Find.World?.info?.name ?? _saveName,
+            ["scenarioDef"] = Current.Game?.Scenario?.name ?? "Crashlanded",
+            ["storyteller"] = Current.Game?.storyteller?.def?.defName ?? "Cassandra",
+            ["difficulty"] = Current.Game?.storyteller?.difficultyDef?.defName ?? "Rough",
+            ["optimizationsActiveDuringGen"] = RimTurboMod.OptimizationsActive,
+            ["worldSeed"] = _worldSeedArg,
+            ["tileFilter"] = _tileFilterArg,
+            ["planetTileId"] = map.Tile.tileId,
+            ["biome"] = biomeName,
+            ["hilliness"] = hillinessName,
+            ["hasRiver"] = hasRiver,
+            ["mapSize"] = $"{map.Size.x}x{map.Size.z}",
+            ["worldAndMapGenSeconds"] = Math.Round(genWallSec, 3),
+            ["landedAtTick"] = landedAtTick,
+            ["settleTicks"] = settleTicks,
+            ["startTick"] = startTick,
+            ["colonistsSpawned"] = colonistsSpawned,
+            ["totalPawnsSpawned"] = totalPawnsSpawned,
+            ["wildAnimalsSpawned"] = wildAnimalsSpawned,
+            ["thingsSpawnedTotal"] = thingsSpawned,
+            ["errorCount"] = totalErrors,
+            ["firstErrors"] = allErrors
+        };
+
+        File.WriteAllText(outBase + ".json", JsonSerializer.Serialize(reportObj, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+        Log.Message($"[RimTurbo Bench] Crashlanded World Generated in {genWallSec:F2}s! Save='{_saveName}.rws', Biome={biomeName}/{hillinessName}/River={hasRiver}, Tile={map.Tile.tileId}, Size={map.Size.x}x{map.Size.z}, StartTick={startTick}, Colonists={colonistsSpawned}, AllPawns={totalPawnsSpawned}, Errors={totalErrors}");
+    }
+
+    private static void ApplyLabFixedCamera()
+    {
+        CameraDriver cam = Find.CameraDriver;
+        if (cam == null) return;
+        float clamped = Mathf.Clamp(30f, cam.config.sizeRange.min, cam.config.sizeRange.max);
+        cam.SetRootPosAndSize(_labCameraCenter, clamped);
+    }
+
     private static void ConfigureBenchmarkSpeed()
     {
         TickManager tm = Find.TickManager;
         if (tm == null) return;
+        if (IsDurationMode && Prefs.AutomaticPauseMode != AutomaticPauseMode.Never)
+        {
+            Prefs.AutomaticPauseMode = AutomaticPauseMode.Never;
+        }
         _ultraSpeedBoostField?.SetValue(null, _useUltraSpeedBoost);
         if (tm.slower != null && _forceNormalSpeedUntilField != null)
         {
@@ -973,6 +1209,10 @@ public static class BenchmarkRunner
         }
         if (tm.CurTimeSpeed != _targetTimeSpeed)
         {
+            if (IsDurationMode && _stage == Stage.Measuring)
+            {
+                _forcedUnpauseCount++;
+            }
             tm.CurTimeSpeed = _targetTimeSpeed;
         }
     }
@@ -983,11 +1223,33 @@ public static class BenchmarkRunner
         if (ws == null) return;
         for (int i = ws.Count - 1; i >= 0; i--)
         {
+            if (i >= ws.Count) continue;
             Window w = ws[i];
             if (w == _liveCfgPage || w == _liveSettingsWin) continue;
             if (w != null && (w.forcePause || w is Dialog_MessageBox || w is Dialog_NodeTree))
             {
-                ws.TryRemove(w, doCloseSound: false);
+                if (IsDurationMode && w is Dialog_GiveName)
+                {
+                    if (Faction.OfPlayer != null && !Faction.OfPlayer.HasName)
+                    {
+                        NamePlayerFactionDialogUtility.Named("LabColony");
+                    }
+                    if (Find.WorldObjects?.Settlements != null)
+                    {
+                        foreach (Settlement s in Find.WorldObjects.Settlements)
+                        {
+                            if (s != null && s.Faction == Faction.OfPlayer && !s.namedByPlayer)
+                            {
+                                NamePlayerSettlementDialogUtility.Named(s, "LabBase");
+                            }
+                        }
+                    }
+                }
+                if (IsDurationMode && _stage == Stage.Measuring && w.forcePause)
+                {
+                    _autoClosedPauseDialogs++;
+                }
+                w.Close(doCloseSound: false);
             }
         }
         if (Find.MainTabsRoot?.OpenTab == MainButtonDefOf.Menu)
@@ -998,15 +1260,29 @@ public static class BenchmarkRunner
 
     private static void StartMeasurement()
     {
+        if (IsDurationMode)
+        {
+            ApplyLabFixedCamera();
+        }
+
+        TickDurationsMs.Clear();
+        if (IsDurationMode && TickDurationsMs.Capacity < 1_048_576)
+        {
+            TickDurationsMs.Capacity = 1_048_576;
+        }
+
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         GC.WaitForPendingFinalizers();
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
 
-        TickDurationsMs.Clear();
         _errorCount = _startupErrorCount;
         FirstErrors.Clear();
         FirstErrors.AddRange(StartupErrors);
+        _forcedUnpauseCount = 0;
+        _autoClosedPauseDialogs = 0;
+        _blockedSlowdownSignals = 0;
         _snapshotStart = CaptureSnapshot(Find.CurrentMap);
+        _measuredTickRateMultiplier = Find.TickManager?.TickRateMultiplier ?? 0f;
 
         _gen0Start = GC.CollectionCount(0);
         _gen1Start = GC.CollectionCount(1);
@@ -1016,6 +1292,7 @@ public static class BenchmarkRunner
         _measureStartTick = Find.TickManager.TicksGame;
         _measureStartFrame = Time.frameCount;
         _measureStartTimestamp = Stopwatch.GetTimestamp();
+        _measureEndTimestamp = 0L;
         _stage = Stage.Measuring;
 
         if (RimTurboMod.ProfileActive)
@@ -1023,7 +1300,14 @@ public static class BenchmarkRunner
             DeepTickProfiler.BeginRecording();
         }
 
-        Log.Message($"[RimTurbo Bench] Measuring {_targetMeasureTicks} ticks on '{_saveName}' (Mode={_mode}, Optimizations={RimTurboMod.OptimizationsActive})...");
+        if (IsDurationMode)
+        {
+            Log.Message($"[RimTurbo Bench] Measuring {_durationSeconds:F1}s wall-clock on '{_saveName}' (StartTick={_measureStartTick}, Speed={_targetTimeSpeed}, Mult={_measuredTickRateMultiplier:F0}, Mode={_mode}, Optimizations={RimTurboMod.OptimizationsActive})...");
+        }
+        else
+        {
+            Log.Message($"[RimTurbo Bench] Measuring {_targetMeasureTicks} ticks on '{_saveName}' (Mode={_mode}, Optimizations={RimTurboMod.OptimizationsActive})...");
+        }
     }
 
     private static Vector3 ComputeColonyCenter(Map map)
@@ -1336,7 +1620,16 @@ public static class BenchmarkRunner
             long elapsed = now - _currentTickStartTimestamp;
             TickDurationsMs.Add(elapsed * 1000.0 / Stopwatch.Frequency);
 
-            if (TickDurationsMs.Count >= _targetMeasureTicks)
+            if (IsDurationMode)
+            {
+                if (now - _measureStartTimestamp >= _durationTargetStopwatchTicks)
+                {
+                    _measureEndTimestamp = now;
+                    _stage = Stage.Finishing;
+                    Find.TickManager?.Pause();
+                }
+            }
+            else if (TickDurationsMs.Count >= _targetMeasureTicks)
             {
                 _measureEndTimestamp = now;
                 _stage = Stage.Finishing;
@@ -1356,9 +1649,14 @@ public static class BenchmarkRunner
         _stage = Stage.Done;
         _ultraSpeedBoostField?.SetValue(null, false);
 
-        int measuredTicks = TickDurationsMs.Count > 0 ? TickDurationsMs.Count : (Find.TickManager.TicksGame - _measureStartTick);
+        int endTick = Find.TickManager?.TicksGame ?? (_measureStartTick + TickDurationsMs.Count);
+        int measuredTicks = TickDurationsMs.Count > 0 ? TickDurationsMs.Count : Math.Max(0, endTick - _measureStartTick);
         int measuredFrames = Math.Max(1, Time.frameCount - _measureStartFrame);
         double wallSeconds = (endTimestamp - _measureStartTimestamp) / (double)Stopwatch.Frequency;
+        double inGameDaysElapsed = measuredTicks / 60000.0;
+        Map curMap = Find.CurrentMap;
+        bool noWindow = GenCommandLine.CommandLineArgPassed("NoWindow");
+        bool headless = GenCommandLine.CommandLineArgPassed("Headless");
 
         long gen0 = GC.CollectionCount(0) - _gen0Start;
         long gen1 = GC.CollectionCount(1) - _gen1Start;
@@ -1400,14 +1698,28 @@ public static class BenchmarkRunner
             ["optimizationsActive"] = RimTurboMod.OptimizationsActive,
             ["colonistBarGroupingActive"] = RimTurboMod.OptimizationsActive && (RimTurboMod.Settings?.enableColonistBarGrouping ?? false),
             ["colonistBarVisiblePortraits"] = Find.ColonistBar?.Entries?.Count ?? 0,
-            ["biome"] = Find.CurrentMap?.Biome?.defName ?? "unknown",
+            ["biome"] = curMap?.Biome?.defName ?? "unknown",
+            ["worldName"] = Find.World?.info?.name ?? _saveName,
+            ["worldSeed"] = Find.World?.info?.seedString ?? "",
+            ["planetTileId"] = curMap != null ? curMap.Tile.tileId : -1,
+            ["mapSize"] = curMap != null ? $"{curMap.Size.x}x{curMap.Size.z}" : "unknown",
             ["autoAssignPreset"] = _autoAssignArg ?? "none",
             ["autoAssignAvgActiveWorks"] = Math.Round(_autoAssignAppliedResult.AverageActiveWorksPerPawn, 2),
             ["saveName"] = _saveName,
-            ["headless"] = GenCommandLine.CommandLineArgPassed("Headless"),
-            ["noWindow"] = GenCommandLine.CommandLineArgPassed("NoWindow"),
+            ["headless"] = headless,
+            ["noWindow"] = noWindow,
+            ["windowed"] = !noWindow && !headless,
+            ["screenWidth"] = Screen.width,
+            ["screenHeight"] = Screen.height,
+            ["fullScreenMode"] = Screen.fullScreenMode.ToString(),
+            ["targetDurationSeconds"] = Math.Round(_durationSeconds, 2),
+            ["ultraSpeedBoost"] = _useUltraSpeedBoost,
+            ["tickRateMultiplier"] = Math.Round(_measuredTickRateMultiplier, 1),
             ["logicalProcessors"] = Environment.ProcessorCount,
+            ["startTick"] = _measureStartTick,
+            ["endTick"] = endTick,
             ["measuredTicks"] = measuredTicks,
+            ["inGameDaysElapsed"] = Math.Round(inGameDaysElapsed, 4),
             ["measuredFrames"] = measuredFrames,
             ["wallSeconds"] = Math.Round(wallSeconds, 4),
             ["endToEndTps"] = Math.Round(realTps, 2),
@@ -1424,6 +1736,13 @@ public static class BenchmarkRunner
             ["gcGen0"] = gen0,
             ["gcGen1"] = gen1,
             ["gcGen2"] = gen2,
+            ["startPawns"] = _snapshotStart.TotalPawnsAllMaps,
+            ["endPawns"] = _snapshotEnd.TotalPawnsAllMaps,
+            ["startColonists"] = _snapshotStart.ColonistsAlive,
+            ["endColonists"] = _snapshotEnd.ColonistsAlive,
+            ["forcedUnpauseCount"] = _forcedUnpauseCount,
+            ["autoClosedPauseDialogs"] = _autoClosedPauseDialogs,
+            ["blockedSlowdownSignals"] = _blockedSlowdownSignals,
             ["errorCount"] = _errorCount,
             ["firstErrors"] = FirstErrors,
             ["simulationParity"] = new Dictionary<string, object>

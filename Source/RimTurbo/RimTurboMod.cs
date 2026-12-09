@@ -27,8 +27,8 @@ public class RimTurboMod : Mod
             BenchMode = benchMode.Trim().ToLowerInvariant();
         }
 
-        bool forceOptOff = BenchMode == "generate" || BenchMode == "generate-multimap" || BenchMode == "baseline" ||
-                           BenchMode == "fps_baseline" || GenCommandLine.CommandLineArgPassed("rimturbo-optoff") ||
+        bool forceOptOff = BenchMode == "generate" || BenchMode == "generate-multimap" || BenchMode == "generate-crashlanded" ||
+                           BenchMode == "baseline" || BenchMode == "fps_baseline" || GenCommandLine.CommandLineArgPassed("rimturbo-optoff") ||
                            ((BenchMode == "profile" || BenchMode == "generate-scenario") && !GenCommandLine.CommandLineArgPassed("rimturbo-opt"));
 
         OptimizationsActive = !forceOptOff && Settings.enableOptimizations;
