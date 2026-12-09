@@ -202,12 +202,28 @@ public static class FastPawnTickPatches
     private static MethodInfo _miPawnTickInterval;
     private static MethodInfo _miUpdateAllMoodThoughts;
     private static MethodInfo _miTotalMoodOffset;
+    private static MethodInfo _miCheckCurrentToilEndOrFail;
+    private static MethodInfo _miThingOwnerDoTick;
+    private static MethodInfo _miCombinedDisabledWorkTags;
+    private static MethodInfo _miJobTrackerFinalizeTick;
+    private static MethodInfo _miTryInteractRandomly;
+    private static MethodInfo _miDetermineConstThinkTree;
+    private static MethodInfo _miCostToMoveIntoCell;
+    private static MethodInfo _miComfyTempRange;
 
     private static volatile bool _extPawnTickAnyPatch;
     private static volatile bool _extPawnTickTranspiler;
     private static volatile bool _extPawnTickIntervalTranspiler;
     private static volatile bool _extUpdateMoodTranspiler;
     private static volatile bool _extTotalMoodTranspiler;
+    private static volatile bool _extCheckCurrentToilEndOrFail;
+    private static volatile bool _extThingOwnerDoTick;
+    private static volatile bool _extCombinedDisabledWorkTags;
+    private static volatile bool _extJobTrackerFinalizeTick;
+    private static volatile bool _extTryInteractRandomly;
+    private static volatile bool _extDetermineConstThinkTree;
+    private static volatile bool _extCostToMoveIntoCell;
+    private static volatile bool _extComfyTempRange;
 
     // Per-tick sub-tracker external patch flags
     private static volatile bool _extPatherTick;
@@ -282,6 +298,14 @@ public static class FastPawnTickPatches
         _extPawnTickIntervalTranspiler = ModCompatibility.HasExternalTranspiler(_miPawnTickInterval);
         _extUpdateMoodTranspiler = ModCompatibility.HasExternalTranspiler(_miUpdateAllMoodThoughts);
         _extTotalMoodTranspiler = ModCompatibility.HasExternalTranspiler(_miTotalMoodOffset);
+        _extCheckCurrentToilEndOrFail = ModCompatibility.HasExternalHarmonyPatch(_miCheckCurrentToilEndOrFail);
+        _extThingOwnerDoTick = ModCompatibility.HasExternalHarmonyPatch(_miThingOwnerDoTick);
+        _extCombinedDisabledWorkTags = ModCompatibility.HasExternalHarmonyPatch(_miCombinedDisabledWorkTags);
+        _extJobTrackerFinalizeTick = ModCompatibility.HasExternalHarmonyPatch(_miJobTrackerFinalizeTick);
+        _extTryInteractRandomly = ModCompatibility.HasExternalHarmonyPatch(_miTryInteractRandomly);
+        _extDetermineConstThinkTree = ModCompatibility.HasExternalHarmonyPatch(_miDetermineConstThinkTree);
+        _extCostToMoveIntoCell = ModCompatibility.HasExternalHarmonyPatch(_miCostToMoveIntoCell);
+        _extComfyTempRange = ModCompatibility.HasExternalHarmonyPatch(_miComfyTempRange);
 
         _extPatherTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), nameof(Pawn_PathFollower.PatherTick)));
         _extVerbsTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(VerbTracker), nameof(VerbTracker.VerbsTick)));
@@ -478,17 +502,21 @@ public static class FastPawnTickPatches
             prefix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(PawnTickIntervalPrefix)) { priority = Priority.Last });
 
         // 2. JobDriver.CheckCurrentToilEndOrFail O(1) bypass when worker core already verified Ongoing this tick!
-        MethodInfo checkEndOrFail = AccessTools.Method(typeof(JobDriver), "CheckCurrentToilEndOrFail");
-        if (checkEndOrFail != null)
+        _miCheckCurrentToilEndOrFail = AccessTools.Method(typeof(JobDriver), "CheckCurrentToilEndOrFail");
+        if (_miCheckCurrentToilEndOrFail != null)
         {
-            harmony.Patch(checkEndOrFail,
+            harmony.Patch(_miCheckCurrentToilEndOrFail,
                 prefix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(CheckCurrentToilEndOrFailPrefix)) { priority = Priority.Last });
         }
 
         // 3. ThingOwner.DoTick fast-path (for non-pawn containers & fallback holders)
-        harmony.Patch(
-            AccessTools.Method(typeof(ThingOwner), nameof(ThingOwner.DoTick)),
-            prefix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(ThingOwnerDoTickPrefix)) { priority = Priority.Last });
+        _miThingOwnerDoTick = AccessTools.Method(typeof(ThingOwner), nameof(ThingOwner.DoTick));
+        if (_miThingOwnerDoTick != null)
+        {
+            harmony.Patch(
+                _miThingOwnerDoTick,
+                prefix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(ThingOwnerDoTickPrefix)) { priority = Priority.Last });
+        }
 
         // 4. VerbTracker.VerbsTick fast-path (still benefits turrets & non-pawn verb owners!)
         harmony.Patch(
@@ -496,19 +524,19 @@ public static class FastPawnTickPatches
             prefix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(VerbsTickPrefix)) { priority = Priority.Last });
 
         // 5. Pawn.CombinedDisabledWorkTags cache
-        MethodInfo workTagsGetter = AccessTools.PropertyGetter(typeof(Pawn), nameof(Pawn.CombinedDisabledWorkTags));
-        if (workTagsGetter != null)
+        _miCombinedDisabledWorkTags = AccessTools.PropertyGetter(typeof(Pawn), nameof(Pawn.CombinedDisabledWorkTags));
+        if (_miCombinedDisabledWorkTags != null)
         {
-            harmony.Patch(workTagsGetter,
+            harmony.Patch(_miCombinedDisabledWorkTags,
                 prefix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(CombinedDisabledWorkTagsPrefix)) { priority = Priority.Last },
                 postfix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(CombinedDisabledWorkTagsPostfix)) { priority = Priority.Last });
         }
 
         // 6. Pawn_JobTracker.FinalizeTick O(1) fast-path when no jobs given
-        MethodInfo finalizeTick = AccessTools.Method(typeof(Pawn_JobTracker), "FinalizeTick");
-        if (finalizeTick != null)
+        _miJobTrackerFinalizeTick = AccessTools.Method(typeof(Pawn_JobTracker), "FinalizeTick");
+        if (_miJobTrackerFinalizeTick != null)
         {
-            harmony.Patch(finalizeTick,
+            harmony.Patch(_miJobTrackerFinalizeTick,
                 prefix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(JobTrackerFinalizeTickPrefix)) { priority = Priority.Last });
         }
 
@@ -536,34 +564,34 @@ public static class FastPawnTickPatches
         }
 
         // 9. Fast 6-cell spatial pre-filter for Pawn_InteractionsTracker.TryInteractRandomly
-        MethodInfo tryInteractRand = AccessTools.Method(typeof(Pawn_InteractionsTracker), "TryInteractRandomly");
-        if (tryInteractRand != null)
+        _miTryInteractRandomly = AccessTools.Method(typeof(Pawn_InteractionsTracker), "TryInteractRandomly");
+        if (_miTryInteractRandomly != null)
         {
-            harmony.Patch(tryInteractRand,
+            harmony.Patch(_miTryInteractRandomly,
                 prefix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(TryInteractRandomlyPrefix)) { priority = Priority.Last });
         }
 
         // 10. O(1) ConstantThinkTree skip for unmodified HumanlikeConstant / AnimalConstant when all root conditions are provably false
-        MethodInfo detConst = AccessTools.Method(typeof(Pawn_JobTracker), "DetermineNextConstantThinkTreeJob");
-        if (detConst != null)
+        _miDetermineConstThinkTree = AccessTools.Method(typeof(Pawn_JobTracker), "DetermineNextConstantThinkTreeJob");
+        if (_miDetermineConstThinkTree != null)
         {
-            harmony.Patch(detConst,
+            harmony.Patch(_miDetermineConstThinkTree,
                 prefix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(DetermineNextConstantThinkTreeJobPrefix)) { priority = Priority.Last });
         }
 
         // 11. Fast inline Pawn_PathFollower.CostToMoveIntoCell(Pawn, IntVec3) for open/non-door cell transitions
-        MethodInfo costToMove = AccessTools.Method(typeof(Pawn_PathFollower), "CostToMoveIntoCell", new[] { typeof(Pawn), typeof(IntVec3) });
-        if (costToMove != null)
+        _miCostToMoveIntoCell = AccessTools.Method(typeof(Pawn_PathFollower), "CostToMoveIntoCell", new[] { typeof(Pawn), typeof(IntVec3) });
+        if (_miCostToMoveIntoCell != null)
         {
-            harmony.Patch(costToMove,
+            harmony.Patch(_miCostToMoveIntoCell,
                 prefix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(CostToMoveIntoCellPrefix)) { priority = Priority.Last });
         }
 
         // 12. Lock-free GenTemperature.ComfortableTemperatureRange(Pawn) cache (eliminates 8x StatWorker.GetValue calls per pawn every 60 ticks & NormalMaxDanger!)
-        MethodInfo comfyTemp = AccessTools.Method(typeof(GenTemperature), nameof(GenTemperature.ComfortableTemperatureRange), new[] { typeof(Pawn) });
-        if (comfyTemp != null)
+        _miComfyTempRange = AccessTools.Method(typeof(GenTemperature), nameof(GenTemperature.ComfortableTemperatureRange), new[] { typeof(Pawn) });
+        if (_miComfyTempRange != null)
         {
-            harmony.Patch(comfyTemp,
+            harmony.Patch(_miComfyTempRange,
                 prefix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(ComfortableTemperatureRangePrefix)) { priority = Priority.Last });
         }
 
@@ -572,7 +600,7 @@ public static class FastPawnTickPatches
 
     public static bool ComfortableTemperatureRangePrefix(Pawn p, ref FloatRange __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching || p == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching || _extComfyTempRange || p == null)
         {
             return true;
         }
@@ -623,6 +651,7 @@ public static class FastPawnTickPatches
     {
         if (!RimTurboMod.Settings.enableOptimizations ||
             ModCompatibility.MultiFloorSingleMapActive ||
+            _extCostToMoveIntoCell ||
             pawn == null ||
             !pawn.Spawned ||
             pawn.Flying ||
@@ -851,6 +880,10 @@ public static class FastPawnTickPatches
                     int maxDistSq = maxDist * maxDist;
                     MapSpatialCache.HostileEntry[] hArr = data.PlayerHostiles;
                     int hCount = data.PlayerHostileCount;
+                    if (hCount < 0)
+                    {
+                        return false;
+                    }
                     bool anyInRange = false;
                     for (int i = 0; i < hCount; i++)
                     {
@@ -898,7 +931,7 @@ public static class FastPawnTickPatches
 
     public static bool DetermineNextConstantThinkTreeJobPrefix(Pawn_JobTracker __instance, ref ThinkResult __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _extDetermineConstThinkTree || __instance == null) return true;
         Pawn pawn = JobTrackerPawn(__instance);
         if (pawn == null || !pawn.Spawned || pawn.Map == null || pawn.thinker == null) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
@@ -922,7 +955,7 @@ public static class FastPawnTickPatches
 
     public static bool TryInteractRandomlyPrefix(Pawn_InteractionsTracker __instance, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || ModCompatibility.MultiFloorSingleMapActive || __instance == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || ModCompatibility.MultiFloorSingleMapActive || _extTryInteractRandomly || __instance == null)
         {
             return true;
         }
@@ -1347,7 +1380,7 @@ public static class FastPawnTickPatches
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void SkillsTickIntervalInline(Pawn_SkillTracker tracker, Pawn pawn, int ticksGame, MapSpatialCache.MapData mapData)
+    internal static void SkillsTickIntervalInline(Pawn_SkillTracker tracker, Pawn pawn, int ticksGame, MapSpatialCache.MapData mapData)
     {
         if (!FieldAccess.CallSkillTrackerCanGainXp(tracker)) return;
 
@@ -1403,9 +1436,11 @@ public static class FastPawnTickPatches
                 {
                     sr.xpSinceLastLevel = sr.XpRequiredForLevelUp - 1f;
                 }
+                bool leveledDown = false;
                 while (sr.xpSinceLastLevel <= -1000f)
                 {
                     sr.levelInt--;
+                    leveledDown = true;
                     sr.xpSinceLastLevel += sr.XpRequiredForLevelUp;
                     if (sr.levelInt <= 0)
                     {
@@ -1413,6 +1448,10 @@ public static class FastPawnTickPatches
                         sr.xpSinceLastLevel = 0f;
                         break;
                     }
+                }
+                if (leveledDown)
+                {
+                    FastStatCache.BumpThingVersion(pawn);
                 }
             }
         }
@@ -1601,7 +1640,23 @@ public static class FastPawnTickPatches
         if (caller != null && FieldAccess.CallTrackerTicksToNext(caller) <= delta) return false;
 
         bool doSkills = pawn.skills != null && pawn.IsHashIntervalTick(200, delta);
-        if (doSkills && pawn.skills.GetType() != typeof(Pawn_SkillTracker)) return false;
+        if (doSkills)
+        {
+            if (pawn.skills.GetType() != typeof(Pawn_SkillTracker)) return false;
+            // CRITICAL-1: Preflight-reject worker execution if any level>=10 SkillRecord disable cache is uninitialized
+            // (SkillsTickIntervalInline only calls sr.TotallyDisabled on levelInt >= 10, and cached flags never invoke GetDisabledWorkTypes).
+            List<SkillRecord> skillsCheck = pawn.skills.skills;
+            for (int si = 0; si < skillsCheck.Count; si++)
+            {
+                SkillRecord srCheck = skillsCheck[si];
+                if (srCheck.levelInt >= 10 &&
+                    (FieldAccess.SkillRecordCachedTotallyDisabled(srCheck) == BoolUnknown.Unknown ||
+                     FieldAccess.SkillRecordCachedPermanentlyDisabled(srCheck) == BoolUnknown.Unknown))
+                {
+                    return false;
+                }
+            }
+        }
 
         AutoUndrafter touchUndrafter = null;
         if (pawn.drafter != null && isDrafted)
@@ -1724,7 +1779,19 @@ public static class FastPawnTickPatches
                 if (yearsFloat <= 11f) bioPerTick *= diff.childAgingRate;
                 else if (yearsFloat >= 20f) bioPerTick *= diff.adultAgingRate;
                 else bioPerTick *= Mathf.Lerp(diff.childAgingRate, diff.adultAgingRate, Mathf.InverseLerp(11f, 20f, yearsFloat));
-                if (pawn.genes != null) bioPerTick *= pawn.genes.BiologicalAgeTickFactor;
+                if (pawn.genes != null)
+                {
+                    // CRITICAL-1: Preflight-reject worker execution if BiologicalAgeTickFactor / cachedGenes lazy cache is uninitialized!
+                    if (ModLister.BiotechInstalled)
+                    {
+                        bool? aff = FieldAccess.GeneTrackerCachedGenesAffectAge(pawn.genes);
+                        if (!aff.HasValue || (aff.Value && FieldAccess.GeneTrackerCachedGenes(pawn.genes) == null))
+                        {
+                            return false;
+                        }
+                    }
+                    bioPerTick *= pawn.genes.BiologicalAgeTickFactor;
+                }
             }
             float prog = FieldAccess.AgeProgressToNextBioTick(age) + bioPerTick * delta;
             int addBio = Mathf.FloorToInt(prog);
@@ -3161,7 +3228,7 @@ public static class FastPawnTickPatches
 
     public static bool CheckCurrentToilEndOrFailPrefix(JobDriver __instance, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _extCheckCurrentToilEndOrFail || __instance == null) return true;
         Pawn pawn = __instance.pawn;
         if (pawn != null && ParallelPreTickEngine.WasEndCheckPassedThisTick(pawn))
         {
@@ -4541,7 +4608,7 @@ public static class FastPawnTickPatches
     // --- Harmony Prefixes for Non-Pawn Callers ---
     public static bool ThingOwnerDoTickPrefix(ThingOwner __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _extThingOwnerDoTick) return true;
         if (__instance.dontTickContents) return false;
         int count = __instance.Count;
         if (count == 0) return false;
@@ -4699,12 +4766,26 @@ public static class FastPawnTickPatches
     /// <summary>
     /// Returns 0 = pure ageTicks += delta, 1 = ageTicks += delta + HediffComp_Infecter countdown (ticksUntilInfect &gt; 30), 2 = full HealthTickInterval required.
     /// </summary>
-    private static byte ClassifyHediffInterval(Hediff h)
+    internal static byte ClassifyHediffInterval(Hediff h)
     {
         HediffDef def = h.def;
-        if (def.PossibleToDevelopImmunityNaturally() || def.taleOnVisible != null) return 2;
+        if (def.PossibleToDevelopImmunityNaturally() ||
+            def.taleOnVisible != null ||
+            (def.hediffGivers != null && def.hediffGivers.Count > 0))
+        {
+            return 2;
+        }
         HediffStage stage = h.CurStage;
-        if (stage != null && (stage.makeImmuneTo != null || stage.forgetMemoryThoughtMtbDays > 0f || stage.deathMtbDays > 0f || stage.tale != null || stage.destroyPart))
+        if (stage != null &&
+            (stage.makeImmuneTo != null ||
+             (stage.hediffGivers != null && stage.hediffGivers.Count > 0) ||
+             (stage.mentalStateGivers != null && stage.mentalStateGivers.Count > 0) ||
+             stage.mentalBreakMtbDays > 0f ||
+             stage.vomitMtbDays > 0f ||
+             stage.forgetMemoryThoughtMtbDays > 0f ||
+             stage.deathMtbDays > 0f ||
+             stage.tale != null ||
+             stage.destroyPart))
         {
             return 2;
         }
@@ -4713,9 +4794,14 @@ public static class FastPawnTickPatches
         if (ht == typeof(Hediff_Injury))
         {
             // Preserve exact BleedingStoppedDueToAge (90,000..180,000 ticks) Notify_HediffChanged transition!
-            if (h.ageTicks >= 89900 && h.ageTicks < 180000) return 2;
+            if (h.ageTicks >= 89800 && h.ageTicks < 180000) return 2;
         }
-        else if (ht != typeof(Hediff) && ht != typeof(HediffWithComps) && ht != typeof(Hediff_MissingPart) && ht != typeof(Hediff_Implant) && ht != typeof(Hediff_AddedPart))
+        else if (ht == typeof(Hediff_MissingPart))
+        {
+            // CRITICAL-3: Preserve exact Hediff_MissingPart TicksAfterNoLongerFreshPassed (90,000 ticks) Notify_HediffChanged transition!
+            if (h.ageTicks >= 89800 && h.ageTicks <= 90000) return 2;
+        }
+        else if (ht != typeof(Hediff) && ht != typeof(HediffWithComps) && ht != typeof(Hediff_Implant) && ht != typeof(Hediff_AddedPart))
         {
             bool overridesInterval = HediffOverridesTickInterval.GetOrAdd(ht, static type =>
             {
@@ -4763,7 +4849,7 @@ public static class FastPawnTickPatches
     public static bool CombinedDisabledWorkTagsPrefix(Pawn __instance, ref WorkTags __result, ref bool __state)
     {
         __state = false;
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || __instance == null)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extCombinedDisabledWorkTags || __instance == null)
         {
             return true;
         }
@@ -4812,7 +4898,7 @@ public static class FastPawnTickPatches
     // --- Pawn_JobTracker.FinalizeTick Fast-Path ---
     public static bool JobTrackerFinalizeTickPrefix(Pawn_JobTracker __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _extJobTrackerFinalizeTick) return true;
         int given = FieldAccess.JobsGivenThisTick(__instance);
         if (given != 0) return true;
 
@@ -4946,7 +5032,6 @@ public static class FastPawnTickPatches
         typeof(ThoughtWorker_DrugDesireSatisfied),
         typeof(ThoughtWorker_DrugDesireUnsatisfied),
         typeof(ThoughtWorker_AlwaysActive),
-        typeof(ThoughtWorker_PassionateWork),
         typeof(ThoughtWorker_KillThirst),
         typeof(ThoughtWorker_GeneticChemicalDependency),
         typeof(ThoughtWorker_DeathrestExhaustion),
@@ -4991,7 +5076,6 @@ public static class FastPawnTickPatches
         typeof(ThoughtWorker_Precept_ArtificialBlind),
         typeof(ThoughtWorker_Precept_NonBlind),
         typeof(ThoughtWorker_Precept_IsBloodfeeder),
-        typeof(ThoughtWorker_Precept_SelfDislikedXenotype),
         typeof(ThoughtWorker_Precept_AlwaysActive),
         typeof(ThoughtWorker_Precept_NonImhumanized),
         typeof(ThoughtWorker_Precept_SlabBed_Preferred),

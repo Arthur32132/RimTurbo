@@ -396,12 +396,45 @@ public static class FastModdedLookupsPatches
             if (mExpose != null) harmony.Patch(mExpose, postfix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(OnHediffSetExposeData)));
         }
 
-        // 2. RimWorld.Pawn_GeneTracker O(1) lookup accelerators + invalidation hooks + worker lazy-init guard
+        // 2. RimWorld.Pawn_GeneTracker O(1) lookup accelerators + invalidation hooks + worker lazy-init guards (CRITICAL-1)
         _miGenesListForReading = AccessTools.PropertyGetter(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.GenesListForReading));
         if (_miGenesListForReading != null)
         {
-            // Prevent concurrent worker lazy initialization of Pawn_GeneTracker.cachedGenes (e.g. StatPart_OverseerStatOffset / StatWorker)!
+            // Prevent concurrent worker lazy initialization of Pawn_GeneTracker.cachedGenes!
             harmony.Patch(_miGenesListForReading, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(GenesListForReadingWorkerGuardPrefix)) { priority = Priority.First });
+        }
+
+        // CRITICAL-1: Guard ALL vanilla lazy-cache properties BEFORE they write non-null sentinels (false / 0 / empty List)
+        // and subsequently trigger GenesListForReadingWorkerGuardPrefix -> permanent cache corruption on Main Thread!
+        MethodInfo miBioAgeFactor = AccessTools.PropertyGetter(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.BiologicalAgeTickFactor));
+        if (miBioAgeFactor != null)
+        {
+            harmony.Patch(miBioAgeFactor, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(BiologicalAgeTickFactorWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miCustomXeno = AccessTools.PropertyGetter(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.CustomXenotype));
+        if (miCustomXeno != null)
+        {
+            harmony.Patch(miCustomXeno, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(CustomXenotypeWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miSkillAptitude = AccessTools.PropertyGetter(typeof(SkillRecord), nameof(SkillRecord.Aptitude));
+        if (miSkillAptitude != null)
+        {
+            harmony.Patch(miSkillAptitude, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(SkillAptitudeWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miSkillTotallyDisabled = AccessTools.PropertyGetter(typeof(SkillRecord), nameof(SkillRecord.TotallyDisabled));
+        if (miSkillTotallyDisabled != null)
+        {
+            harmony.Patch(miSkillTotallyDisabled, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(SkillTotallyDisabledWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miSkillPermDisabled = AccessTools.PropertyGetter(typeof(SkillRecord), nameof(SkillRecord.PermanentlyDisabled));
+        if (miSkillPermDisabled != null)
+        {
+            harmony.Patch(miSkillPermDisabled, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(SkillPermanentlyDisabledWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miGetDisabledWork = AccessTools.Method(typeof(Pawn), nameof(Pawn.GetDisabledWorkTypes), new[] { typeof(bool) });
+        if (miGetDisabledWork != null)
+        {
+            harmony.Patch(miGetDisabledWork, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(GetDisabledWorkTypesWorkerGuardPrefix)) { priority = Priority.First });
         }
 
         if (canReadGeneVer)
@@ -905,6 +938,74 @@ public static class FastModdedLookupsPatches
             FieldAccess.GeneTrackerCachedGenes(__instance) == null)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+    }
+
+    public static void BiologicalAgeTickFactorWorkerGuardPrefix(Pawn_GeneTracker __instance)
+    {
+        if (ParallelPreTickEngine.InParallelPhase && __instance != null && ModLister.BiotechInstalled)
+        {
+            bool? affectsAge = FieldAccess.GeneTrackerCachedGenesAffectAge(__instance);
+            if (!affectsAge.HasValue || (affectsAge.Value && FieldAccess.GeneTrackerCachedGenes(__instance) == null))
+            {
+                throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
+        }
+    }
+
+    public static void CustomXenotypeWorkerGuardPrefix(Pawn_GeneTracker __instance)
+    {
+        if (ParallelPreTickEngine.InParallelPhase && __instance != null)
+        {
+            if (!FieldAccess.GeneTrackerCachedHasCustomXenotype(__instance).HasValue ||
+                FieldAccess.GeneTrackerCachedGenes(__instance) == null)
+            {
+                throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
+        }
+    }
+
+    public static void SkillAptitudeWorkerGuardPrefix(SkillRecord __instance)
+    {
+        if (ParallelPreTickEngine.InParallelPhase &&
+            __instance != null &&
+            !FieldAccess.SkillRecordAptitudeCached(__instance).HasValue)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+    }
+
+    public static void SkillTotallyDisabledWorkerGuardPrefix(SkillRecord __instance)
+    {
+        if (ParallelPreTickEngine.InParallelPhase &&
+            __instance != null &&
+            (FieldAccess.SkillRecordCachedTotallyDisabled(__instance) == BoolUnknown.Unknown ||
+             FieldAccess.SkillRecordCachedPermanentlyDisabled(__instance) == BoolUnknown.Unknown))
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+    }
+
+    public static void SkillPermanentlyDisabledWorkerGuardPrefix(SkillRecord __instance)
+    {
+        if (ParallelPreTickEngine.InParallelPhase &&
+            __instance != null &&
+            FieldAccess.SkillRecordCachedPermanentlyDisabled(__instance) == BoolUnknown.Unknown)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+    }
+
+    public static void GetDisabledWorkTypesWorkerGuardPrefix(Pawn __instance, bool permanentOnly)
+    {
+        if (ParallelPreTickEngine.InParallelPhase && __instance != null)
+        {
+            if (permanentOnly
+                ? FieldAccess.PawnCachedDisabledWorkTypesPermanent(__instance) == null
+                : FieldAccess.PawnCachedDisabledWorkTypes(__instance) == null)
+            {
+                throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
         }
     }
 

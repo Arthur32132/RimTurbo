@@ -240,6 +240,16 @@ public static class OverlayAndSpeedPatches
         Array.Clear(LabelCache, 0, LabelCache.Length);
         Array.Clear(PortraitFastCache, 0, PortraitFastCache.Length);
         Array.Clear(WeaponIconCache, 0, WeaponIconCache.Length);
+        Array.Fill(MapCaravanLordCheckTick, -1);
+    }
+
+    internal static bool DiagCaravanCheckTicksCleared()
+    {
+        for (int i = 0; i < MapCaravanLordCheckTick.Length; i++)
+        {
+            if (MapCaravanLordCheckTick[i] != -1) return false;
+        }
+        return true;
     }
 
     public static void ResetAll()

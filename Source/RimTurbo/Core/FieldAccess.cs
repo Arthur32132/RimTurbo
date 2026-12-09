@@ -824,9 +824,76 @@ internal static class FieldAccess
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
     public static extern ref Pawn SkillTrackerPawn(Pawn_SkillTracker instance);
 
-    // Pawn_GeneTracker cachedGenes (lazy-populated by vanilla GenesListForReading)
+    // Pawn_GeneTracker lazy-cache fields (CRITICAL-1)
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedGenes")]
     public static extern ref List<Gene> GeneTrackerCachedGenes(Pawn_GeneTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedGenesAffectAge")]
+    public static extern ref bool? GeneTrackerCachedGenesAffectAge(Pawn_GeneTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedHasCustomXenotype")]
+    public static extern ref bool? GeneTrackerCachedHasCustomXenotype(Pawn_GeneTracker instance);
+
+    // SkillRecord & Pawn disabled-work lazy-cache fields (CRITICAL-1)
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "aptitudeCached")]
+    public static extern ref int? SkillRecordAptitudeCached(SkillRecord instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedTotallyDisabled")]
+    public static extern ref BoolUnknown SkillRecordCachedTotallyDisabled(SkillRecord instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedPermanentlyDisabled")]
+    public static extern ref BoolUnknown SkillRecordCachedPermanentlyDisabled(SkillRecord instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedDisabledWorkTypes")]
+    public static extern ref List<WorkTypeDef> PawnCachedDisabledWorkTypes(Pawn instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedDisabledWorkTypesPermanent")]
+    public static extern ref List<WorkTypeDef> PawnCachedDisabledWorkTypesPermanent(Pawn instance);
+
+    // District & Room lazy-cache fields (CRITICAL-4 / CRITICAL-5)
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedOpenRoofCount")]
+    public static extern ref int DistrictCachedOpenRoofCount(District instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedOpenRoofState")]
+    public static extern ref IEnumerator<IntVec3> DistrictCachedOpenRoofState(District instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedExposedCount")]
+    public static extern ref int DistrictCachedExposedCount(District instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedExposedState")]
+    public static extern ref IEnumerator<IntVec3> DistrictCachedExposedState(District instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedCellCount")]
+    public static extern ref int DistrictCachedCellCount(District instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedOpenRoofCount")]
+    public static extern ref int RoomCachedOpenRoofCount(Room instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedExposedCount")]
+    public static extern ref int RoomCachedExposedCount(Room instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedExposedThreshold")]
+    public static extern ref int RoomCachedExposedThreshold(Room instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedCellCount")]
+    public static extern ref int RoomCachedCellCount(Room instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "tmpRegions")]
+    public static extern ref List<Region> RoomTmpRegions(Room instance);
+
+    // IdeoStyleTracker & Ideo lazy-cache fields (CRITICAL-4 / HIGH-7)
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "styleForThingDef")]
+    public static extern ref Dictionary<ThingDef, StyleCategoryPair> IdeoStyleForThingDef(IdeoStyleTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedPreferredXenotypes")]
+    public static extern ref List<XenotypeDef> IdeoCachedPreferredXenotypes(Ideo instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedPreferredCustomXenotypes")]
+    public static extern ref List<CustomXenotype> IdeoCachedPreferredCustomXenotypes(Ideo instance);
+
+    // AttackTargetsCache.map (MEDIUM-1)
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
+    public static extern ref Map AttackTargetsCacheMap(AttackTargetsCache instance);
 
     // Official .NET 10 CLR monomorphic zero-UB direct field accessors for List<T>._version (single mov instruction, no __Canon lookup!)
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]

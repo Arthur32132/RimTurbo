@@ -30,6 +30,7 @@ internal static class WorkerThreadSafetyAuditor
     private static readonly OpCode[] TwoByteOpCodes = new OpCode[256];
 
     private static readonly ConcurrentDictionary<MethodBase, bool> SafeMethodCache = new();
+    private static readonly ConcurrentDictionary<MethodBase, bool> SafeToilPredicateMethodCache = new();
     private static readonly ConcurrentDictionary<MethodBase, string> RejectReasonCache = new();
 
     private static readonly MethodInfo MiRandValueAsync = typeof(Rand).GetMethod(nameof(Rand.ValueAsync), BindingFlags.Public | BindingFlags.Static);
@@ -50,6 +51,18 @@ internal static class WorkerThreadSafetyAuditor
         BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static,
         null,
         new[] { typeof(TrainabilityDef) },
+        null);
+    private static readonly MethodInfo MiGetFirstDirectRelationPawn = typeof(Pawn_RelationsTracker).GetMethod(
+        nameof(Pawn_RelationsTracker.GetFirstDirectRelationPawn),
+        BindingFlags.Public | BindingFlags.Instance,
+        null,
+        new[] { typeof(PawnRelationDef), typeof(Predicate<Pawn>) },
+        null);
+    private static readonly MethodInfo MiTryGetPawnOrCorpseStat = typeof(PawnOrCorpseStatUtility).GetMethod(
+        nameof(PawnOrCorpseStatUtility.TryGetPawnOrCorpseStat),
+        BindingFlags.Public | BindingFlags.Static,
+        null,
+        new[] { typeof(StatRequest), typeof(Func<Pawn, float>), typeof(Func<ThingDef, float>), typeof(float).MakeByRefType() },
         null);
     private static volatile bool _trainableDefsPrewarmed;
 
@@ -91,6 +104,7 @@ internal static class WorkerThreadSafetyAuditor
     public static void ClearCache()
     {
         SafeMethodCache.Clear();
+        SafeToilPredicateMethodCache.Clear();
         RejectReasonCache.Clear();
     }
 
@@ -99,7 +113,26 @@ internal static class WorkerThreadSafetyAuditor
         if (root == null) return false;
         return SafeMethodCache.GetOrAdd(root, static m =>
         {
-            bool ok = AnalyzeMethodGraph(m, MaxDepth, out string reason);
+            bool ok = AnalyzeMethodGraph(m, MaxDepth, allowRootToilClosureDelegateFields: false, out string reason);
+            if (!ok && reason != null)
+            {
+                RejectReasonCache[m] = reason;
+            }
+            return ok;
+        });
+    }
+
+    /// <summary>
+    /// Variant used strictly by ParallelPreTickEngine.IsWorkerSafePredicateSingle after it explicitly audits every
+    /// captured Delegate field on the closure object (e.g. ToilFailConditions.FailOn(Func&lt;bool&gt;) wrappers).
+    /// Unaudited delegate invokes anywhere else in the call graph remain strictly rejected!
+    /// </summary>
+    public static bool IsToilPredicateMethodGraphWorkerSafe(MethodBase root)
+    {
+        if (root == null) return false;
+        return SafeToilPredicateMethodCache.GetOrAdd(root, static m =>
+        {
+            bool ok = AnalyzeMethodGraph(m, MaxDepth, allowRootToilClosureDelegateFields: true, out string reason);
             if (!ok && reason != null)
             {
                 RejectReasonCache[m] = reason;
@@ -129,7 +162,7 @@ internal static class WorkerThreadSafetyAuditor
             rejectReason = "NullMethod";
             return false;
         }
-        bool ok = AnalyzeMethodGraph(root, MaxDepth, out rejectReason);
+        bool ok = AnalyzeMethodGraph(root, MaxDepth, allowRootToilClosureDelegateFields: false, out rejectReason);
         SafeMethodCache[root] = ok;
         if (!ok && rejectReason != null)
         {
@@ -145,7 +178,7 @@ internal static class WorkerThreadSafetyAuditor
             rejectReason = "NullMethod";
             return false;
         }
-        return AnalyzeMethodGraph(root, maxDepth, out rejectReason);
+        return AnalyzeMethodGraph(root, maxDepth, allowRootToilClosureDelegateFields: false, out rejectReason);
     }
 
     public static bool IsStatTypeWorkerSafe(Type statWorkerOrPartType, out string rejectReason)
@@ -283,11 +316,17 @@ internal static class WorkerThreadSafetyAuditor
         return true;
     }
 
-    private static bool AnalyzeMethodGraph(MethodBase root, int maxDepth, out string rejectReason)
+    private static bool AnalyzeMethodGraph(MethodBase root, int maxDepth, bool allowRootToilClosureDelegateFields, out string rejectReason)
     {
         rejectReason = null;
         try
         {
+            bool rootIsToilFailClosure = allowRootToilClosureDelegateFields &&
+                                         !root.IsStatic &&
+                                         root.DeclaringType != null &&
+                                         root.DeclaringType.IsSealed &&
+                                         root.DeclaringType.Assembly == VanillaAsm &&
+                                         root.DeclaringType.Name.StartsWith("<>c__DisplayClass", StringComparison.Ordinal);
             var visited = new HashSet<MethodBase>();
             var queue = new Queue<(MethodBase method, int depth)>();
             queue.Enqueue((root, 0));
@@ -339,6 +378,21 @@ internal static class WorkerThreadSafetyAuditor
                 Type[] methodGenArgs = (method is MethodInfo && method.IsGenericMethod)
                     ? method.GetGenericArguments()
                     : Type.EmptyTypes;
+                bool allowAuditedClosureInvokeHere = rootIsToilFailClosure && ReferenceEquals(method, root);
+                bool loadedRootClosureDelegateField = false;
+                bool methodHasDelegateParam = false;
+                ParameterInfo[] methodParams = method.GetParameters();
+                for (int pi = 0; pi < methodParams.Length; pi++)
+                {
+                    if (typeof(Delegate).IsAssignableFrom(methodParams[pi].ParameterType))
+                    {
+                        methodHasDelegateParam = true;
+                        break;
+                    }
+                }
+                bool sawLdftnInMethod = false;
+                bool sawNonCacheDelegateSource = false;
+                OpCode prevOp = OpCodes.Nop;
 
                 int offset = 0;
                 int len = il.Length;
@@ -411,6 +465,17 @@ internal static class WorkerThreadSafetyAuditor
                             offset += 4;
 
                             FieldInfo fi = module.ResolveField(token, typeGenArgs, methodGenArgs);
+                            if (fi != null && (op == OpCodes.Ldfld || op == OpCodes.Ldsfld) &&
+                                typeof(Delegate).IsAssignableFrom(fi.FieldType) &&
+                                !IsCompilerLambdaCacheField(fi))
+                            {
+                                sawNonCacheDelegateSource = true;
+                            }
+                            if (allowAuditedClosureInvokeHere && fi != null && !fi.IsStatic && op == OpCodes.Ldfld &&
+                                fi.DeclaringType == decl && typeof(Delegate).IsAssignableFrom(fi.FieldType))
+                            {
+                                loadedRootClosureDelegateField = true;
+                            }
                             if (fi != null && fi.IsStatic)
                             {
                                 if (IsForbiddenType(fi.DeclaringType, out rejectReason))
@@ -444,11 +509,49 @@ internal static class WorkerThreadSafetyAuditor
                             MethodBase callee = module.ResolveMethod(token, typeGenArgs, methodGenArgs);
                             if (callee == null) break;
 
-                            if (IsForbiddenMethod(callee, out rejectReason))
+                            if (op == OpCodes.Ldftn)
+                            {
+                                sawLdftnInMethod = true;
+                            }
+                            else if (callee is MethodInfo miRet && typeof(Delegate).IsAssignableFrom(miRet.ReturnType))
+                            {
+                                sawNonCacheDelegateSource = true;
+                            }
+
+                            bool isAuditedClosureDelegateInvoke =
+                                allowAuditedClosureInvokeHere &&
+                                loadedRootClosureDelegateField &&
+                                callee.DeclaringType != null &&
+                                typeof(Delegate).IsAssignableFrom(callee.DeclaringType) &&
+                                callee.Name == "Invoke";
+                            if (!isAuditedClosureDelegateInvoke && IsForbiddenMethod(callee, out rejectReason))
                             {
                                 rejectReason = $"{rejectReason} (in {decl.Name}.{method.Name})";
                                 return false;
                             }
+                            if (isAuditedClosureDelegateInvoke)
+                            {
+                                loadedRootClosureDelegateField = false;
+                            }
+
+                            // 1) Pawn_RelationsTracker.GetFirstDirectRelationPawn(def, null): when caller statically pushes ldnull
+                            //    for the optional Predicate<Pawn>, no delegate is invoked — only a read-only directRelations scan.
+                            bool isNullPredicateDirectRelationScan =
+                                callee == MiGetFirstDirectRelationPawn &&
+                                (op == OpCodes.Call || op == OpCodes.Callvirt) &&
+                                prevOp == OpCodes.Ldnull &&
+                                !ModCompatibility.HasExternalHarmonyPatch(callee);
+
+                            // 2) PawnOrCorpseStatUtility.TryGetPawnOrCorpseStat(req, pawnGetter, defGetter, out stat):
+                            //    when the vanilla caller constructs its Func<> delegates inline via ldftn (no Delegate params/fields/returns),
+                            //    every ldftn lambda target in this method is ALREADY enqueued & audited by this InlineMethod branch.
+                            bool isAuditedInlineStatDelegateHelper =
+                                callee == MiTryGetPawnOrCorpseStat &&
+                                (op == OpCodes.Call || op == OpCodes.Callvirt) &&
+                                sawLdftnInMethod &&
+                                !methodHasDelegateParam &&
+                                !sawNonCacheDelegateSource &&
+                                !ModCompatibility.HasExternalHarmonyPatch(callee);
 
                             Type calleeDecl = callee.DeclaringType;
                             if (calleeDecl != null && calleeDecl.Assembly == VanillaAsm)
@@ -462,7 +565,9 @@ internal static class WorkerThreadSafetyAuditor
                                     }
                                 }
 
-                                if (!IsAuditedSafeBoundary(callee))
+                                if (!isNullPredicateDirectRelationScan &&
+                                    !isAuditedInlineStatDelegateHelper &&
+                                    !IsAuditedSafeBoundary(callee))
                                 {
                                     if (visited.Add(callee))
                                     {
@@ -527,6 +632,8 @@ internal static class WorkerThreadSafetyAuditor
                             rejectReason = $"UnknownOperand:{op.Name}";
                             return false;
                     }
+
+                    prevOp = op;
                 }
             }
 
@@ -599,8 +706,12 @@ internal static class WorkerThreadSafetyAuditor
         // FastStatCache handles all thread-safe L1/L2 caching, locking, and DeferToMainThreadSignal for StatWorker.GetValue!
         if (decl == typeof(StatExtension) && method.Name == nameof(StatExtension.GetStatValue)) return true;
         if (decl == typeof(StatWorker) && method.Name == nameof(StatWorker.GetValue)) return true;
-        // FastPawnTickPatches caches ComfortableTemperatureRange safely!
-        if (decl == typeof(GenTemperature) && method.Name == nameof(GenTemperature.ComfortableTemperatureRange)) return true;
+        // FastPawnTickPatches caches ComfortableTemperatureRange safely (yield to Main Thread if externally Harmony-patched!).
+        if (decl == typeof(GenTemperature) && method.Name == nameof(GenTemperature.ComfortableTemperatureRange) &&
+            !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
         // TryRebuildDirtyRegionsPrefix defers cleanly if dirty; read-only when clean!
         if (decl == typeof(RegionAndRoomUpdater) && method.Name == nameof(RegionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms)) return true;
         // PawnCapacitiesHandler.GetLevel is synchronized under Monitor(instance) in FastStatCache during InParallelPhase!
@@ -656,15 +767,15 @@ internal static class WorkerThreadSafetyAuditor
             return true;
         }
 
-        // 2. Relations & Social helpers (use SimplePool<List<Pawn>>, static tmpSocialThoughts, non-concurrent caches).
-        // Note: Pure read-only Pawn_RelationsTracker.GetFirstDirectRelationPawn (used by StatPart_OverseerStatOffset / BodySize)
-        // is allowed via recursive IL inspection, while all graph/social/mutating Pawn_RelationsTracker methods are explicitly forbidden below!
+        // 2. Relations & Social helpers (use SimplePool<List<Pawn>>, static tmpSocialThoughts, non-concurrent caches),
+        //    plus cross-pawn StatPart_OverseerStatOffset (reads overseer pawn stats -> cross-worker race on overseer!).
         if (root == typeof(LovePartnerRelationUtility) ||
             root == typeof(SocialInteractionUtility) ||
             root == typeof(PawnRelationUtility) ||
-            root == typeof(PawnRelationWorker))
+            root == typeof(PawnRelationWorker) ||
+            root == typeof(StatPart_OverseerStatOffset))
         {
-            reason = $"RelationsSubsystem:{root.Name}";
+            reason = $"RelationsOrCrossPawn:{root.Name}";
             return true;
         }
 
@@ -710,14 +821,47 @@ internal static class WorkerThreadSafetyAuditor
             return true;
         }
 
-        // Room mutators / RoomStatWorker entry points
+        // Unaudited arbitrary Delegate / Func<> / Action invocations (e.g. Toil.activeSkill?.Invoke() in ThoughtWorker_PassionateWork)
+        if (typeof(Delegate).IsAssignableFrom(decl) && method.Name == "Invoke")
+        {
+            reason = $"UnauditedDelegateInvoke:{decl.Name}.{method.Name}";
+            return true;
+        }
+
+        // Room mutators / RoomStatWorker entry points / tmpRegions / Role lazy-init
         if (decl == typeof(Room) &&
             (method.Name == nameof(Room.GetStat) ||
              method.Name == "UpdateRoomStatsAndRole" ||
              method.Name == "get_ContainedAndAdjacentThings" ||
-             method.Name == nameof(Room.ThingCount)))
+             method.Name == nameof(Room.ThingCount) ||
+             method.Name == "get_Regions" ||
+             method.Name == "get_ExtentsClose" ||
+             method.Name == "get_Role"))
         {
-            reason = $"RoomStatAccess:{method.Name}";
+            reason = $"RoomStatOrMutatorAccess:{method.Name}";
+            return true;
+        }
+
+        // Non-thread-safe instance lazy caches / scratch buffers (TraitSet.tmpTraits, Pawn.cachedDisabledWorkTypes, Ideo lazy lists/dicts)
+        if (decl == typeof(TraitSet) && method.Name == "get_TraitsSorted")
+        {
+            reason = "TraitSetTmpTraitsRace";
+            return true;
+        }
+        if (decl == typeof(Pawn) && method.Name == nameof(Pawn.GetDisabledWorkTypes))
+        {
+            reason = "PawnDisabledWorkTypesLazyInit";
+            return true;
+        }
+        if (decl == typeof(Ideo) &&
+            (method.Name == "get_PreferredXenotypes" || method.Name == "get_PreferredCustomXenotypes"))
+        {
+            reason = $"IdeoLazyListRace:{method.Name}";
+            return true;
+        }
+        if (decl == typeof(IdeoStyleTracker) && method.Name == nameof(IdeoStyleTracker.StyleForThingDef))
+        {
+            reason = "IdeoStyleTrackerDictMutation";
             return true;
         }
 

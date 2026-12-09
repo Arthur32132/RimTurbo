@@ -138,12 +138,16 @@ public static class ParallelPreTickEngine
     private static readonly MethodInfo MiWorldPawnsShouldAutoTendTo = AccessTools.Method(typeof(WorldPawns), "ShouldAutoTendTo");
     private static readonly MethodInfo MiWorldPawnsDoMothball = AccessTools.Method(typeof(WorldPawns), "DoMothballProcessing");
     private static readonly MethodInfo MiWorldPawnsGetSituation = AccessTools.Method(typeof(WorldPawns), nameof(WorldPawns.GetSituation));
+    private static readonly MethodInfo MiCurrentInstantBeauty = AccessTools.Method(typeof(Need_Beauty), nameof(Need_Beauty.CurrentInstantBeauty));
+    private static volatile bool _hasExtCurrentInstantBeauty;
+
     private static volatile bool _hasExtWorldPawnsTick;
     private static volatile bool _hasExtWorldPawnsMothball;
 
     public static void RefreshExternalPatchFlags()
     {
         _hasExtMoteTick = ModCompatibility.HasExternalHarmonyPatch(MiMoteTick);
+        _hasExtCurrentInstantBeauty = ModCompatibility.HasExternalHarmonyPatch(MiCurrentInstantBeauty);
         _hasExtWorldPawnsTick =
             ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsTick) ||
             ModCompatibility.HasExternalHarmonyPatch(MiWorldPawnsShouldAutoTendTo) ||
@@ -168,6 +172,24 @@ public static class ParallelPreTickEngine
     internal static long DiagFullStepDone, DiagLightCommitDone, DiagFallbackEndFail, DiagFallbackStagger, DiagFallbackCatch;
     internal static long DiagPartitionSwTicks, DiagPostCommitSwTicks, DiagMainPawnSwTicks, DiagMainNonPawnSwTicks, DiagMainNonPawnCalls;
     internal static string DiagFirstCatchError;
+
+    public static void OnMapDeinited()
+    {
+        Array.Clear(EndCheckPassedTick, 0, EndCheckPassedTick.Length);
+        Array.Clear(EndCheckPawnId, 0, EndCheckPawnId.Length);
+        Array.Clear(ToilSafeCache, 0, ToilSafeCache.Length);
+        Array.Clear(_parallelItems, 0, _parallelItems.Length);
+        Array.Clear(_mainThreadThings, 0, _mainThreadThings.Length);
+    }
+
+    internal static bool DiagHasNoToilSafeCacheRefs()
+    {
+        for (int i = 0; i < ToilSafeCache.Length; i++)
+        {
+            if (ToilSafeCache[i].Driver != null || ToilSafeCache[i].CurToil != null) return false;
+        }
+        return true;
+    }
 
     public static void ResetAll()
     {
@@ -1179,7 +1201,7 @@ public static class ParallelPreTickEngine
             {
                 return false;
             }
-            return WorkerThreadSafetyAuditor.IsMethodGraphWorkerSafe(m);
+            return WorkerThreadSafetyAuditor.IsToilPredicateMethodGraphWorkerSafe(m);
         });
     }
 
@@ -1704,11 +1726,14 @@ public static class ParallelPreTickEngine
                         {
                             if (is150)
                             {
-                                if (pawn.needs?.beauty != null) stepWarm |= WarmFlags.Beauty;
-                                if (pawn.needs?.roomsize != null) stepWarm |= WarmFlags.RoomSize;
-                                if (pawn.needs?.mood?.thoughts?.situational != null) stepWarm |= WarmFlags.SituationalThoughts;
+                                if (!multiFloor && !MapSpatialCache.HasExternalBeautyPatch && !_hasExtCurrentInstantBeauty && pawn.needs?.beauty != null)
+                                    stepWarm |= WarmFlags.Beauty;
+                                if (!multiFloor && !FastColonyThoughtCache.HasExternalRoomSizePatch && pawn.needs?.roomsize != null)
+                                    stepWarm |= WarmFlags.RoomSize;
+                                if (pawn.needs?.mood?.thoughts?.situational != null)
+                                    stepWarm |= WarmFlags.SituationalThoughts;
                             }
-                            if (ModsConfig.IdeologyActive && pawn.Ideo != null && pawn.IsHashIntervalTick(900, nextDelta))
+                            if (!multiFloor && !MapSpatialCache.HasExternalStyleDominancePatch && ModsConfig.IdeologyActive && pawn.Ideo != null && pawn.IsHashIntervalTick(900, nextDelta))
                             {
                                 stepWarm |= WarmFlags.Style;
                             }
@@ -1786,11 +1811,11 @@ public static class ParallelPreTickEngine
             {
                 if (is150)
                 {
-                    if (!multiFloor && pawn.needs?.beauty != null)
+                    if (!multiFloor && !MapSpatialCache.HasExternalBeautyPatch && !_hasExtCurrentInstantBeauty && pawn.needs?.beauty != null)
                     {
                         flags |= WarmFlags.Beauty;
                     }
-                    if (!multiFloor && pawn.needs?.roomsize != null)
+                    if (!multiFloor && !FastColonyThoughtCache.HasExternalRoomSizePatch && pawn.needs?.roomsize != null)
                     {
                         flags |= WarmFlags.RoomSize;
                     }
@@ -1799,7 +1824,7 @@ public static class ParallelPreTickEngine
                         flags |= WarmFlags.SituationalThoughts;
                     }
                 }
-                if (!multiFloor && ModsConfig.IdeologyActive && pawn.Ideo != null && pawn.IsHashIntervalTick(900, nextDelta))
+                if (!multiFloor && !MapSpatialCache.HasExternalStyleDominancePatch && ModsConfig.IdeologyActive && pawn.Ideo != null && pawn.IsHashIntervalTick(900, nextDelta))
                 {
                     flags |= WarmFlags.Style;
                 }
@@ -1896,7 +1921,7 @@ public static class ParallelPreTickEngine
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WarmStatIfUncached(Pawn pawn, StatDef stat, int ticksGame)
     {
-        if (stat != null && !FastStatCache.IsThingStatCachedInL2(pawn, stat, ticksGame))
+        if (stat != null && RimTurboMod.Settings.enableStatCaching && !FastStatCache.IsThingStatCachedInL2(pawn, stat, ticksGame))
         {
             _ = pawn.GetStatValue(stat);
         }

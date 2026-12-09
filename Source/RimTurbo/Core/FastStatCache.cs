@@ -111,7 +111,7 @@ public static class FastStatCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool CanWarmStatOnWorker(StatDef stat)
     {
-        if (stat == null || _hasExternalStatWorkerPatch) return false;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching || stat == null || _hasExternalStatWorkerPatch) return false;
         if (!_metadataInitialized)
         {
             if (ParallelPreTickEngine.InParallelPhase) return false;
@@ -136,6 +136,15 @@ public static class FastStatCache
             return false;
         }
         return true;
+    }
+
+    internal static bool IsStatMarkedWorkerUnsafe(StatDef stat)
+    {
+        if (stat == null) return true;
+        EnsureMetadataInitialized();
+        int idx = stat.index;
+        bool[] notSafe = _statNotWorkerSafe;
+        return notSafe == null || (uint)idx >= (uint)notSafe.Length || notSafe[idx];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -357,7 +366,7 @@ public static class FastStatCache
                         {
                             externalPartOrWorker[idx] = true;
                         }
-                        else if (!notWorkerSafe[idx] && !WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(pt, out _))
+                        else if (part is StatPart_OverseerStatOffset || (!notWorkerSafe[idx] && !WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(pt, out _)))
                         {
                             notWorkerSafe[idx] = true;
                         }
@@ -995,14 +1004,24 @@ public static class FastStatCache
         out PendingStatMiss __state)
     {
         __state = default;
+        bool inParallel = ParallelPreTickEngine.InParallelPhase;
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching || thing == null)
         {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
-        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
 
         StatDef stat = FieldAccess.StatWorkerStat(__instance);
-        if (stat == null) return true;
+        if (stat == null)
+        {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
 
         Thing targetThing = thing;
         if (stat.minifiedThingInherits && targetThing is MinifiedThing mt && mt.InnerThing != null)
@@ -1010,10 +1029,16 @@ public static class FastStatCache
             targetThing = mt.InnerThing;
         }
 
-        if (!_metadataInitialized) EnsureMetadataInitialized();
-        int statIdx = stat.index;
-        if (_statUncacheable != null && (uint)statIdx < (uint)_statUncacheable.Length && _statUncacheable[statIdx])
+        if (!_metadataInitialized)
         {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            EnsureMetadataInitialized();
+        }
+        int statIdx = stat.index;
+        bool[] uncacheable = _statUncacheable;
+        if (uncacheable == null || (uint)statIdx >= (uint)uncacheable.Length || uncacheable[statIdx])
+        {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
         if (ModCompatibility.MultiFloorSingleMapActive &&
@@ -1021,6 +1046,7 @@ public static class FastStatCache
             (uint)statIdx < (uint)_statPosKind.Length &&
             _statPosKind[statIdx] != PosNone)
         {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 
@@ -1136,7 +1162,9 @@ public static class FastStatCache
         out PendingStatMiss __state)
     {
         __state = default;
-        if (_tBypassImmediateReqWorker != null &&
+        bool inParallel = ParallelPreTickEngine.InParallelPhase;
+        if (!inParallel &&
+            _tBypassImmediateReqWorker != null &&
             ReferenceEquals(_tBypassImmediateReqWorker, __instance) &&
             req.HasThing &&
             ReferenceEquals(req.Thing, _tBypassImmediateReqThing))
@@ -1148,17 +1176,32 @@ public static class FastStatCache
 
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching)
         {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
-        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
 
         StatDef stat = FieldAccess.StatWorkerStat(__instance);
-        if (stat == null || stat.immutable) return true;
-
-        if (!_metadataInitialized) EnsureMetadataInitialized();
-        int statIdx = stat.index;
-        if (_statUncacheable != null && (uint)statIdx < (uint)_statUncacheable.Length && _statUncacheable[statIdx])
+        if (stat == null || stat.immutable)
         {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return true;
+        }
+
+        if (!_metadataInitialized)
+        {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            EnsureMetadataInitialized();
+        }
+        int statIdx = stat.index;
+        bool[] uncacheable = _statUncacheable;
+        if (uncacheable == null || (uint)statIdx >= (uint)uncacheable.Length || uncacheable[statIdx])
+        {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
         if (ModCompatibility.MultiFloorSingleMapActive &&
@@ -1166,6 +1209,7 @@ public static class FastStatCache
             (uint)statIdx < (uint)_statPosKind.Length &&
             _statPosKind[statIdx] != PosNone)
         {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 
@@ -1200,6 +1244,7 @@ public static class FastStatCache
         }
         else
         {
+            if (inParallel) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
 

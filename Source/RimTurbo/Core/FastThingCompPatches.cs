@@ -133,7 +133,7 @@ public static class FastThingCompPatches
     private static extern int CallUpdateRateTickOffset(Thing instance);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsPawnCompIdleNow(ThingComp c, Pawn pawn, bool pawnSpawned)
+    internal static bool IsPawnCompIdleNow(ThingComp c, Pawn pawn, bool pawnSpawned)
     {
         if (c is CompAttachBase cab)
         {
@@ -169,7 +169,7 @@ public static class FastThingCompPatches
         }
         if (c is RimWorld.CompHasGatherableBodyResource gbr)
         {
-            return pawn.Faction == null || gbr.Fullness >= 1f || (c is RimWorld.CompMilkable && pawn.gender != Gender.Female);
+            return pawn.Faction == null || gbr.Fullness >= 1f || (c is RimWorld.CompMilkable milk && milk.Props.milkFemaleOnly && pawn.gender != Gender.Female);
         }
         return false;
     }

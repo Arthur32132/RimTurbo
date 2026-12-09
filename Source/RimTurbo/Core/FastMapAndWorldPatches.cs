@@ -218,12 +218,13 @@ public static class FastMapAndWorldPatches
     private static readonly ConcurrentDictionary<Type, bool> MapCompOverridesTickCache = new();
 
     // --- WorldObjectDef O(1) inert-without-map cache (indexed by def.index) ---
-    // Kind: 0 = unknown, 1 = non-inert, 2 = inert mapless (no FormCaravan), 3 = inert mapless (check FormCaravanComp at FormCaravanIdx)
+    // Kind: 0 = unknown, 1 = non-inert, 2 = inert mapless (no dynamic comp checks), 3 = inert mapless (check FormCaravanComp / TimedDetectionRaids)
     private struct WoDefInertInfo
     {
         public byte Kind;
         public byte ExpectedCompCount;
         public sbyte FormCaravanCompIdx;
+        public sbyte TimedDetectionIdx;
         public Type[] ExpectedCompTypes;
     }
 
@@ -284,6 +285,41 @@ public static class FastMapAndWorldPatches
             if (_mapCompCaches[i]?.Map == map)
             {
                 _mapCompCaches[i] = null;
+            }
+        }
+    }
+
+    public static void ReindexSurvivingMaps()
+    {
+        List<MapCompTickCache> survivors = null;
+        int maxIdx = -1;
+        for (int i = 0; i < _mapCompCaches.Length; i++)
+        {
+            MapCompTickCache c = _mapCompCaches[i];
+            if (c?.Map == null) continue;
+            int newIdx = c.Map.Index;
+            if (newIdx >= 0)
+            {
+                survivors ??= new List<MapCompTickCache>(4);
+                survivors.Add(c);
+                if (newIdx > maxIdx) maxIdx = newIdx;
+            }
+        }
+        if (maxIdx >= _mapCompCaches.Length)
+        {
+            Array.Resize(ref _mapCompCaches, Math.Max(maxIdx + 16, _mapCompCaches.Length * 2));
+        }
+        Array.Clear(_mapCompCaches, 0, _mapCompCaches.Length);
+        if (survivors != null)
+        {
+            for (int i = 0; i < survivors.Count; i++)
+            {
+                MapCompTickCache c = survivors[i];
+                int newIdx = c.Map.Index;
+                if ((uint)newIdx < (uint)_mapCompCaches.Length)
+                {
+                    _mapCompCaches[newIdx] = c;
+                }
             }
         }
     }
@@ -2028,19 +2064,20 @@ public static class FastMapAndWorldPatches
         });
     }
 
-    // Returns: 0 = non-inert / unknown, 1 = always inert without map, 2 = FormCaravanComp (check !anyActiveThreatLastTick)
+    // Returns: 0 = non-inert / unknown, 1 = always inert without map, 2 = FormCaravanComp (check !anyActiveThreatLastTick),
+    //          3 = TimedDetectionRaids (check !DetectionCountdownStarted && !NextRaidCountdownActiveAndVisible so ResetCountdown() runs once mapless!)
     private static byte GetInertWorldCompKind(Type compType)
     {
         return InertWorldCompKindCache.GetOrAdd(compType, static t =>
         {
             if (t == typeof(AbandonComp) ||
                 t == typeof(TradeRequestComp) ||
-                t == typeof(EnterCooldownComp) ||
-                t == typeof(TimedDetectionRaids))
+                t == typeof(EnterCooldownComp))
             {
                 return 1;
             }
             if (t == typeof(FormCaravanComp)) return 2;
+            if (t == typeof(TimedDetectionRaids)) return 3;
 
             MethodInfo mTick = t.GetMethod("CompTick", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
             MethodInfo mInterval = t.GetMethod("CompTickInterval", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(int) }, null);
@@ -2066,12 +2103,14 @@ public static class FastMapAndWorldPatches
 
         info.Kind = 1; // default: non-inert
         info.FormCaravanCompIdx = -1;
+        info.TimedDetectionIdx = -1;
         if (def.worldObjectClass != null && MapParentTypeIsInertWithoutMap(def.worldObjectClass))
         {
             List<WorldObjectCompProperties> defComps = def.comps;
             int compCount = defComps?.Count ?? 0;
             bool allInert = compCount <= 255;
             sbyte fcIdx = -1;
+            sbyte tdrIdx = -1;
             Type[] expectedTypes = compCount > 0 ? new Type[compCount] : Array.Empty<Type>();
             for (int i = 0; i < compCount && allInert; i++)
             {
@@ -2085,12 +2124,18 @@ public static class FastMapAndWorldPatches
                     if (fcIdx >= 0 || i > 127) { allInert = false; break; }
                     fcIdx = (sbyte)i;
                 }
+                else if (ck == 3)
+                {
+                    if (tdrIdx >= 0 || i > 127) { allInert = false; break; }
+                    tdrIdx = (sbyte)i;
+                }
             }
             if (allInert)
             {
-                info.Kind = fcIdx >= 0 ? (byte)3 : (byte)2;
+                info.Kind = (fcIdx >= 0 || tdrIdx >= 0) ? (byte)3 : (byte)2;
                 info.ExpectedCompCount = (byte)compCount;
                 info.FormCaravanCompIdx = fcIdx;
+                info.TimedDetectionIdx = tdrIdx;
                 info.ExpectedCompTypes = expectedTypes;
             }
         }
@@ -2099,7 +2144,7 @@ public static class FastMapAndWorldPatches
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsInertMaplessWorldObject(WorldObject wo)
+    internal static bool IsInertMaplessWorldObject(WorldObject wo)
     {
         if (wo == null || wo.def == null) return false;
         WoDefInertInfo info = GetWoDefInertInfo(wo.def);
@@ -2132,7 +2177,14 @@ public static class FastMapAndWorldPatches
 
         if (info.Kind == 3)
         {
-            if (comps[info.FormCaravanCompIdx] is not FormCaravanComp fcc || FieldAccess.FormCaravanAnyThreatLast(fcc))
+            if (info.FormCaravanCompIdx >= 0 &&
+                (comps[info.FormCaravanCompIdx] is not FormCaravanComp fcc || FieldAccess.FormCaravanAnyThreatLast(fcc)))
+            {
+                return false;
+            }
+            // HIGH-2: Never skip mapless TimedDetectionRaids while countdown is active so ResetCountdown() runs once!
+            if (info.TimedDetectionIdx >= 0 &&
+                (comps[info.TimedDetectionIdx] is not TimedDetectionRaids tdr || tdr.DetectionCountdownStarted || tdr.NextRaidCountdownActiveAndVisible))
             {
                 return false;
             }

@@ -75,6 +75,7 @@ public static class MapSpatialCache
         public int PlayerHostileCount;
         public int HostileMinX, HostileMaxX, HostileMinZ, HostileMaxZ;
         public HostileEntry[] PlayerHostiles = new HostileEntry[64];
+        public int HostileEpoch = 1;
         public int ObstacleEpoch = 1;
         public int ObserveEpoch = 1;
         public int MedicalCheckTick = -1;
@@ -132,6 +133,8 @@ public static class MapSpatialCache
     private static int _epochSeed = 1000;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<ThingDef, bool> DefHasRelicContainerCache = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<TerrainDef, bool> TerrainHasStyleDomCache = new();
+    private static System.Reflection.MethodInfo _miAverageBeauty;
+    private static System.Reflection.MethodInfo _miGetCameraUpdateRate;
     private static System.Reflection.MethodInfo _miGetStyleDomCells;
     private static System.Reflection.MethodInfo _miGetStyleDomThing;
     private static System.Reflection.MethodInfo _miSteadyTick;
@@ -150,16 +153,22 @@ public static class MapSpatialCache
     private static System.Reflection.MethodInfo _miStatGetValueUnfinalized;
     private static System.Reflection.MethodInfo _miStatFinalizeValue;
     private static System.Reflection.MethodInfo _miStatExtGetValue;
+    private static volatile bool _extAverageBeauty;
+    private static volatile bool _extCameraUpdateRate;
     private static volatile bool _extStyleDominance;
     private static volatile bool _extSteadyEnv;
     private static volatile bool _canSkipZeroEnvDeterioration;
     private static volatile bool _canSkipZeroBaseDeterioration;
     private static byte[] _defZeroBaseDeterCache; // 0 = unknown, 1 = guaranteed zero base deterioration (when Stuff == null), 2 = non-zero / dynamic
 
+    internal static bool HasExternalBeautyPatch => _extAverageBeauty;
     internal static bool HasExternalStyleDominancePatch => _extStyleDominance;
+    internal static Thing DiagLastDeregStaticThing => _lastDeregStaticThing;
 
     public static void RefreshExternalPatchFlags()
     {
+        _extAverageBeauty = ModCompatibility.HasExternalHarmonyPatch(_miAverageBeauty);
+        _extCameraUpdateRate = ModCompatibility.HasExternalHarmonyPatch(_miGetCameraUpdateRate);
         _extStyleDominance =
             ModCompatibility.HasExternalHarmonyPatch(_miGetStyleDomCells) ||
             ModCompatibility.HasExternalHarmonyPatch(_miGetStyleDomThing);
@@ -410,10 +419,8 @@ public static class MapSpatialCache
     public static void RemoveMap(Map map)
     {
         if (map == null) return;
-        if (_lastDeregStaticThing != null && _lastDeregStaticThing.Map == map)
-        {
-            _lastDeregStaticThing = null;
-        }
+        // MEDIUM-2: Despawned things already have Map == null during MapDeiniter.Deinit, so always release the strong ref!
+        _lastDeregStaticThing = null;
         lock (_byMapIndex)
         {
             for (int i = 0; i < _byMapIndex.Length; i++)
@@ -428,6 +435,80 @@ public static class MapSpatialCache
             {
                 _byMapIndex[idx] = null;
             }
+        }
+    }
+
+    public static void ReindexSurvivingMaps()
+    {
+        _lastDeregStaticThing = null;
+        lock (_byMapIndex)
+        {
+            MapData[] old = _byMapIndex;
+            List<MapData> survivors = null;
+            int maxIdx = -1;
+            for (int i = 0; i < old.Length; i++)
+            {
+                MapData d = old[i];
+                if (d?.Map == null) continue;
+                int newIdx = d.Map.Index;
+                if (newIdx >= 0)
+                {
+                    survivors ??= new List<MapData>(4);
+                    survivors.Add(d);
+                    if (newIdx > maxIdx) maxIdx = newIdx;
+                }
+            }
+            if (maxIdx >= _byMapIndex.Length)
+            {
+                Array.Resize(ref _byMapIndex, Math.Max(maxIdx + 16, _byMapIndex.Length * 2));
+            }
+            Array.Clear(_byMapIndex, 0, _byMapIndex.Length);
+            if (survivors != null)
+            {
+                for (int i = 0; i < survivors.Count; i++)
+                {
+                    MapData d = survivors[i];
+                    int newIdx = d.Map.Index;
+                    if ((uint)newIdx < (uint)_byMapIndex.Length)
+                    {
+                        _byMapIndex[newIdx] = d;
+                    }
+                }
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static MapData GetIfPresent(Map map)
+    {
+        if (map == null) return null;
+        int idx = map.Index;
+        MapData[] arr = _byMapIndex;
+        if ((uint)idx < (uint)arr.Length)
+        {
+            MapData d = arr[idx];
+            if (d != null && d.Map == map) return d;
+        }
+        return null;
+    }
+
+    internal static bool HasOnlyExpectedSurvivorSlots(Map expectedSurvivor, int expectedIdx)
+    {
+        lock (_byMapIndex)
+        {
+            for (int i = 0; i < _byMapIndex.Length; i++)
+            {
+                MapData d = _byMapIndex[i];
+                if (i == expectedIdx)
+                {
+                    if (d == null || d.Map != expectedSurvivor) return false;
+                }
+                else if (d != null && d.Map == expectedSurvivor)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 
@@ -860,9 +941,13 @@ public static class MapSpatialCache
         }
 
         // Replace BeautyUtility.AverageBeautyPerceptible with our thread-safe cell-cached implementation
-        harmony.Patch(
-            AccessTools.Method(typeof(BeautyUtility), nameof(BeautyUtility.AverageBeautyPerceptible)),
-            prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(AverageBeautyPerceptiblePrefix)) { priority = Priority.Last });
+        _miAverageBeauty = AccessTools.Method(typeof(BeautyUtility), nameof(BeautyUtility.AverageBeautyPerceptible));
+        if (_miAverageBeauty != null)
+        {
+            harmony.Patch(
+                _miAverageBeauty,
+                prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(AverageBeautyPerceptiblePrefix)) { priority = Priority.Last });
+        }
 
         // Replace IdeoUtility.GetStyleDominanceFromCellsCenteredOn with our fast room/sparse-index thread-safe implementation
         _miGetStyleDomCells = AccessTools.Method(typeof(IdeoUtility), nameof(IdeoUtility.GetStyleDominanceFromCellsCenteredOn));
@@ -879,11 +964,33 @@ public static class MapSpatialCache
         {
             harmony.Patch(setStyleDef, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnThingStyleChanged)));
         }
+        var setStylePrecept = AccessTools.Method(typeof(ThingStyleHelper), nameof(ThingStyleHelper.SetStyleSourcePrecept));
+        if (setStylePrecept != null)
+        {
+            harmony.Patch(setStylePrecept, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnThingStyleChanged)));
+        }
+        foreach (string ideoStyleMethod in new[]
+        {
+            nameof(IdeoStyleTracker.SetStyleForThingDef),
+            nameof(IdeoStyleTracker.ResetStylesForThingDef),
+            nameof(IdeoStyleTracker.ResetStyleForThing)
+        })
+        {
+            var mIdeoStyle = AccessTools.Method(typeof(IdeoStyleTracker), ideoStyleMethod);
+            if (mIdeoStyle != null)
+            {
+                harmony.Patch(mIdeoStyle, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(InvalidateAllMapsStyleCaches)));
+            }
+        }
 
         // Replace GenTicks.GetCameraUpdateRate with O(1) precomputed camera CellRect lookup
-        harmony.Patch(
-            AccessTools.Method(typeof(GenTicks), nameof(GenTicks.GetCameraUpdateRate)),
-            prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(GetCameraUpdateRatePrefix)) { priority = Priority.Last });
+        _miGetCameraUpdateRate = AccessTools.Method(typeof(GenTicks), nameof(GenTicks.GetCameraUpdateRate));
+        if (_miGetCameraUpdateRate != null)
+        {
+            harmony.Patch(
+                _miGetCameraUpdateRate,
+                prefix: new HarmonyMethod(typeof(MapSpatialCache), nameof(GetCameraUpdateRatePrefix)) { priority = Priority.Last });
+        }
 
         // Door open/close invalidation for line-of-sight & room caches
         var doorOpened = AccessTools.Method(typeof(MapEvents), nameof(MapEvents.Notify_DoorOpened));
@@ -1360,7 +1467,7 @@ public static class MapSpatialCache
 
     public static bool GetCameraUpdateRatePrefix(Thing thing, ref int __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || thing == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extCameraUpdateRate || thing == null) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         Map map = thing.Spawned ? thing.Map : thing.MapHeld;
@@ -1558,22 +1665,24 @@ public static class MapSpatialCache
 
     public static void OnThingStyleChanged(Thing thing)
     {
-        Map map = thing?.Map;
+        if (thing == null) return;
+        if (thing.ParentHolder is CompRelicContainer crc && crc.parent != null)
+        {
+            thing = crc.parent;
+        }
+        Map map = thing.Map ?? thing.MapHeld;
         if (map == null) return;
         MapData data = GetOrCreate(map);
         if (data != null)
         {
-            if (data.StyleIndexBuilt && !data.StyleIndexDirty)
+            if (data.StyleIndexBuilt && !data.StyleIndexDirty && thing.Spawned)
             {
-                if (thing.Spawned)
+                CellRect rect = thing.OccupiedRect();
+                for (int z = rect.minZ; z <= rect.maxZ; z++)
                 {
-                    CellRect rect = thing.OccupiedRect();
-                    for (int z = rect.minZ; z <= rect.maxZ; z++)
+                    for (int x = rect.minX; x <= rect.maxX; x++)
                     {
-                        for (int x = rect.minX; x <= rect.maxX; x++)
-                        {
-                            UpdateStyledCellIncremental(data, new IntVec3(x, 0, z));
-                        }
+                        UpdateStyledCellIncremental(data, new IntVec3(x, 0, z));
                     }
                 }
             }
@@ -1582,6 +1691,20 @@ public static class MapSpatialCache
                 data.StyleIndexDirty = true;
             }
             data.RoomStyleCache.Clear();
+            data.StyleEpoch = (data.StyleEpoch + 1) & 0xFFFFF;
+            if (data.StyleEpoch == 0) data.StyleEpoch = 1;
+        }
+    }
+
+    public static void InvalidateAllMapsStyleCaches()
+    {
+        MapData[] arr = _byMapIndex;
+        for (int i = 0; i < arr.Length; i++)
+        {
+            MapData data = arr[i];
+            if (data == null) continue;
+            data.RoomStyleCache.Clear();
+            data.StyleIndexDirty = true;
             data.StyleEpoch = (data.StyleEpoch + 1) & 0xFFFFF;
             if (data.StyleEpoch == 0) data.StyleEpoch = 1;
         }
@@ -1747,7 +1870,7 @@ public static class MapSpatialCache
 
     public static bool AverageBeautyPerceptiblePrefix(IntVec3 root, Map map, ref float __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || ModCompatibility.MultiFloorSingleMapActive)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || ModCompatibility.MultiFloorSingleMapActive || _extAverageBeauty)
         {
             return true;
         }
@@ -2097,6 +2220,31 @@ public static class MapSpatialCache
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryComputeRoomExtentsCloseReadOnly(Room room, out int minX, out int maxX, out int minZ, out int maxZ)
+    {
+        minX = int.MaxValue;
+        minZ = int.MaxValue;
+        maxX = int.MinValue;
+        maxZ = int.MinValue;
+        List<District> districts = room.Districts;
+        int dCount = districts.Count;
+        for (int i = 0; i < dCount; i++)
+        {
+            List<Region> regions = districts[i].Regions;
+            int rCount = regions.Count;
+            for (int j = 0; j < rCount; j++)
+            {
+                CellRect ext = regions[j].extentsClose;
+                if (ext.minX < minX) minX = ext.minX;
+                if (ext.minZ < minZ) minZ = ext.minZ;
+                if (ext.maxX > maxX) maxX = ext.maxX;
+                if (ext.maxZ > maxZ) maxZ = ext.maxZ;
+            }
+        }
+        return minX <= maxX;
+    }
+
     public static float ComputeStyleDominanceFast(IntVec3 center, IntVec3 rootCell, Map map, Ideo ideo, int ticksGame)
     {
         Region rootReg = map.regionGrid.GetValidRegionAt_NoRebuild(rootCell);
@@ -2117,11 +2265,12 @@ public static class MapSpatialCache
         }
 
         // Fast exact cache when single indoor room fits completely inside the 24.9-radius check circle!
-        if (data != null && !rootRoom.PsychologicallyOutdoors && !rootRoom.IsDoorway && rootRoom.CellCount <= 900)
+        // CRITICAL-4: Compute extents read-only directly via Districts->Regions (NEVER call Room.ExtentsClose / Room.tmpRegions!).
+        if (data != null && !rootRoom.PsychologicallyOutdoors && !rootRoom.IsDoorway && rootRoom.CellCount <= 900 &&
+            TryComputeRoomExtentsCloseReadOnly(rootRoom, out int rMinX, out int rMaxX, out int rMinZ, out int rMaxZ))
         {
-            CellRect ext = rootRoom.ExtentsClose;
-            int maxDx = Math.Max(Math.Abs(ext.minX - center.x), Math.Abs(ext.maxX - center.x));
-            int maxDz = Math.Max(Math.Abs(ext.minZ - center.z), Math.Abs(ext.maxZ - center.z));
+            int maxDx = Math.Max(Math.Abs(rMinX - center.x), Math.Abs(rMaxX - center.x));
+            int maxDz = Math.Max(Math.Abs(rMinZ - center.z), Math.Abs(rMaxZ - center.z));
             if (maxDx * maxDx + maxDz * maxDz <= 615) // <= 24.8^2, AND verify no joined rooms via open doors
             {
                 long cacheKey = ((long)rootRoom.ID << 32) | (uint)ideo.id;
@@ -2166,11 +2315,11 @@ public static class MapSpatialCache
                     score += EvalCellStyleCached(c, cellIdx, map, data, ideo);
                 }
             }
-            if (checkRooms.Count == 1 && !rootRoom.PsychologicallyOutdoors && !rootRoom.IsDoorway && rootRoom.CellCount <= 900)
+            if (checkRooms.Count == 1 && !rootRoom.PsychologicallyOutdoors && !rootRoom.IsDoorway && rootRoom.CellCount <= 900 &&
+                TryComputeRoomExtentsCloseReadOnly(rootRoom, out int sMinX, out int sMaxX, out int sMinZ, out int sMaxZ))
             {
-                CellRect ext = rootRoom.ExtentsClose;
-                int maxDx = Math.Max(Math.Abs(ext.minX - center.x), Math.Abs(ext.maxX - center.x));
-                int maxDz = Math.Max(Math.Abs(ext.minZ - center.z), Math.Abs(ext.maxZ - center.z));
+                int maxDx = Math.Max(Math.Abs(sMinX - center.x), Math.Abs(sMaxX - center.x));
+                int maxDz = Math.Max(Math.Abs(sMinZ - center.z), Math.Abs(sMaxZ - center.z));
                 if (maxDx * maxDx + maxDz * maxDz <= 615)
                 {
                     long cacheKey = ((long)rootRoom.ID << 32) | (uint)ideo.id;
@@ -2208,11 +2357,11 @@ public static class MapSpatialCache
                 }
             }
 
-            if (data != null && checkRooms.Count == 1 && !rootRoom.IsDoorway)
+            if (data != null && checkRooms.Count == 1 && !rootRoom.IsDoorway &&
+                TryComputeRoomExtentsCloseReadOnly(rootRoom, out int bMinX, out int bMaxX, out int bMinZ, out int bMaxZ))
             {
-                CellRect ext = rootRoom.ExtentsClose;
-                int maxDx = Math.Max(Math.Abs(ext.minX - center.x), Math.Abs(ext.maxX - center.x));
-                int maxDz = Math.Max(Math.Abs(ext.minZ - center.z), Math.Abs(ext.maxZ - center.z));
+                int maxDx = Math.Max(Math.Abs(bMinX - center.x), Math.Abs(bMaxX - center.x));
+                int maxDz = Math.Max(Math.Abs(bMinZ - center.z), Math.Abs(bMaxZ - center.z));
                 if (maxDx * maxDx + maxDz * maxDz <= 615)
                 {
                     long cacheKey = ((long)rootRoom.ID << 32) | (uint)ideo.id;
@@ -2266,7 +2415,24 @@ public static class MapSpatialCache
             if (styleDef != null)
             {
                 float statVal = t.GetStatValue(StatDefOf.StyleDominance);
-                return ideo.GetStyleFor(def) == styleDef ? statVal : (0f - statVal);
+                ThingStyleDef ideoStyle;
+                if (ParallelPreTickEngine.InParallelPhase)
+                {
+                    // CRITICAL-4: NEVER call ideo.GetStyleFor(def) on workers (mutates IdeoStyleTracker.styleForThingDef Dictionary!).
+                    IdeoStyleTracker tracker = ideo.style;
+                    if (tracker == null) return 0f - statVal;
+                    Dictionary<ThingDef, StyleCategoryPair> dict = FieldAccess.IdeoStyleForThingDef(tracker);
+                    if (dict == null || !dict.TryGetValue(def, out StyleCategoryPair pair))
+                    {
+                        throw ParallelPreTickEngine.DeferToMainThreadSignal;
+                    }
+                    ideoStyle = pair?.styleDef;
+                }
+                else
+                {
+                    ideoStyle = ideo.GetStyleFor(def);
+                }
+                return ideoStyle == styleDef ? statVal : (0f - statVal);
             }
         }
         if (!def.canGenerateDefaultDesignator)

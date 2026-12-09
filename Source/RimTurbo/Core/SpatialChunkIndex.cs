@@ -247,6 +247,98 @@ public static class SpatialChunkIndex
         }
     }
 
+    public static void ReindexSurvivingMaps()
+    {
+        lock (GridLock)
+        {
+            List<DrawChunkGrid> drawSurvivors = null;
+            int maxDrawIdx = -1;
+            for (int i = 0; i < _drawGrids.Length; i++)
+            {
+                DrawChunkGrid g = _drawGrids[i];
+                if (g?.Map == null) continue;
+                int newIdx = g.Map.Index;
+                if (newIdx >= 0)
+                {
+                    drawSurvivors ??= new List<DrawChunkGrid>(4);
+                    drawSurvivors.Add(g);
+                    if (newIdx > maxDrawIdx) maxDrawIdx = newIdx;
+                }
+            }
+            if (maxDrawIdx >= _drawGrids.Length)
+            {
+                Array.Resize(ref _drawGrids, Math.Max(maxDrawIdx + 16, _drawGrids.Length * 2));
+            }
+            Array.Clear(_drawGrids, 0, _drawGrids.Length);
+            if (drawSurvivors != null)
+            {
+                for (int i = 0; i < drawSurvivors.Count; i++)
+                {
+                    DrawChunkGrid g = drawSurvivors[i];
+                    int newIdx = g.Map.Index;
+                    if ((uint)newIdx < (uint)_drawGrids.Length)
+                    {
+                        _drawGrids[newIdx] = g;
+                    }
+                }
+            }
+
+            List<MapSearchCache> searchSurvivors = null;
+            int maxSearchIdx = -1;
+            for (int i = 0; i < _searchCaches.Length; i++)
+            {
+                MapSearchCache sc = _searchCaches[i];
+                if (sc?.Map == null) continue;
+                int newIdx = sc.Map.Index;
+                if (newIdx >= 0)
+                {
+                    searchSurvivors ??= new List<MapSearchCache>(4);
+                    searchSurvivors.Add(sc);
+                    if (newIdx > maxSearchIdx) maxSearchIdx = newIdx;
+                }
+            }
+            if (maxSearchIdx >= _searchCaches.Length)
+            {
+                Array.Resize(ref _searchCaches, Math.Max(maxSearchIdx + 16, _searchCaches.Length * 2));
+            }
+            Array.Clear(_searchCaches, 0, _searchCaches.Length);
+            if (searchSurvivors != null)
+            {
+                for (int i = 0; i < searchSurvivors.Count; i++)
+                {
+                    MapSearchCache sc = searchSurvivors[i];
+                    int newIdx = sc.Map.Index;
+                    if ((uint)newIdx < (uint)_searchCaches.Length)
+                    {
+                        _searchCaches[newIdx] = sc;
+                    }
+                }
+            }
+        }
+    }
+
+    internal static bool HasNoStrandedMapSlot(Map removedMap, Map survivingMap, int expectedSurvivingIdx)
+    {
+        lock (GridLock)
+        {
+            for (int i = 0; i < _drawGrids.Length; i++)
+            {
+                DrawChunkGrid g = _drawGrids[i];
+                if (g == null) continue;
+                if (g.Map == removedMap) return false;
+                if (g.Map == survivingMap && i != expectedSurvivingIdx) return false;
+            }
+            for (int i = 0; i < _searchCaches.Length; i++)
+            {
+                MapSearchCache sc = _searchCaches[i];
+                if (sc == null) continue;
+                if (sc.Map == removedMap) return false;
+                if (sc.Map == survivingMap && i != expectedSurvivingIdx) return false;
+            }
+            return true;
+        }
+    }
+
     /// <summary>
     /// Fast O(1) invalidation when a Thing starts/finishes a Gravship map swap (PreSwapMap / PostSwapMap).
     /// Marks existing grids unsynced &amp; bumps move epoch without allocating.
