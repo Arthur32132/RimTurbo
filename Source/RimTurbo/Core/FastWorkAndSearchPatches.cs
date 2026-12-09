@@ -2797,7 +2797,7 @@ public static class FastWorkAndSearchPatches
 
     public static bool GravshipTryGiveJobPrefix(Pawn pawn, ref Job __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _extGravship || pawn?.Map == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extGravship || pawn?.Map == null) return true;
         MapSpatialCache.MapData data = MapSpatialCache.GetOrCreate(pawn.Map);
         if (data != null && FieldAccess.TryGetPlayingTicks(out int ticksGame) && data.PreparedTick == ticksGame && !data.HasActiveGravEngineOrders)
         {
@@ -5194,7 +5194,15 @@ public static class FastWorkAndSearchPatches
 
     public static bool TryRebuildDirtyRegionsPrefix(RegionAndRoomUpdater __instance)
     {
-        if (__instance == null || ModCompatibility.MultiFloorSingleMapActive) return true;
+        if (__instance == null) return true;
+        if (ModCompatibility.MultiFloorSingleMapActive)
+        {
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
+            {
+                throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
+            return true;
+        }
         Map map = FieldAccess.RegionUpdaterMap(__instance);
         bool initialized = FieldAccess.RegionUpdaterInitialized(__instance);
         bool anyDirty = map != null && map.regionDirtyer.AnyDirty;

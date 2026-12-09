@@ -129,22 +129,45 @@ public static class FastPathFinderPatches
     private static MethodInfo _miDoorsBlockedExecute;
     private static MethodInfo _miPathFinderJobExecute;
     private static MethodInfo _miPathGridJobExecute;
+    private static Harmony _harmonyInstance;
+    private static bool _canPatchScheduleSingleGrid;
+    private static bool _scheduleSingleGridPatched;
     private static volatile bool _hasExternalPathFinderPatch;
+
+    internal static bool IsScheduleGridJobTranspilerInstalled => _scheduleSingleGridPatched;
 
     public static void RefreshExternalPatchFlags()
     {
+        bool extSingleGrid = ModCompatibility.HasExternalHarmonyPatch(_miScheduleSingleGridJob);
         _hasExternalPathFinderPatch =
             ModCompatibility.HasExternalHarmonyPatch(_miPathFinderTick) ||
             ModCompatibility.HasExternalHarmonyPatch(_miFindPathNow) ||
             ModCompatibility.HasExternalHarmonyPatch(_miRecycleGridJobData) ||
             ModCompatibility.HasExternalHarmonyPatch(_miMapGridRequestFor) ||
             ModCompatibility.HasExternalHarmonyPatch(_miScheduleGridJobs) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miScheduleSingleGridJob) ||
+            extSingleGrid ||
             ModCompatibility.HasExternalHarmonyPatch(_miScheduleBatchedPathJobs) ||
             ModCompatibility.HasExternalHarmonyPatch(_miForceCompleteScheduledJobs) ||
             ModCompatibility.HasExternalHarmonyPatch(_miDoorsBlockedExecute) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPathFinderJobExecute) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPathGridJobExecute);
+
+        if (_harmonyInstance != null && _canPatchScheduleSingleGrid && _miScheduleSingleGridJob != null)
+        {
+            bool shouldBePatched = !ModCompatibility.MultiFloorSingleMapActive && !extSingleGrid && !_hasExternalPathFinderPatch;
+            if (!shouldBePatched && _scheduleSingleGridPatched)
+            {
+                _harmonyInstance.Unpatch(_miScheduleSingleGridJob, HarmonyPatchType.All, ModCompatibility.RimTurboHarmonyId);
+                _scheduleSingleGridPatched = false;
+            }
+            else if (shouldBePatched && !_scheduleSingleGridPatched)
+            {
+                _harmonyInstance.Patch(_miScheduleSingleGridJob,
+                    transpiler: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobTranspiler)) { priority = Priority.Last },
+                    postfix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobPostfix)) { priority = Priority.Last });
+                _scheduleSingleGridPatched = true;
+            }
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -533,6 +556,7 @@ public static class FastPathFinderPatches
 
     public static void Install(Harmony harmony)
     {
+        _harmonyInstance = harmony;
         _bitPtrVerified = VerifyBitArrayLayout();
         _pqLayoutVerified = VerifyPriorityQueueLayout();
 
@@ -586,18 +610,20 @@ public static class FastPathFinderPatches
         _miPathGridJobExecute = AccessTools.Method(typeof(PathGridJob), nameof(PathGridJob.Execute));
         if (_bitPtrVerified && GridLookupContainsKey != null && StoreScheduledGridJob != null)
         {
+            _canPatchScheduleSingleGrid = _miScheduleSingleGridJob != null;
             if (_miScheduleGridJobs != null)
             {
                 harmony.Patch(_miScheduleGridJobs, prefix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobsPrefix)) { priority = Priority.Last });
             }
 
-            if (_miScheduleSingleGridJob != null &&
+            if (_canPatchScheduleSingleGrid &&
                 !ModCompatibility.MultiFloorSingleMapActive &&
                 !ModCompatibility.HasExternalHarmonyPatch(_miScheduleSingleGridJob))
             {
                 harmony.Patch(_miScheduleSingleGridJob,
-                    transpiler: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobTranspiler)),
-                    postfix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobPostfix)));
+                    transpiler: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobTranspiler)) { priority = Priority.Last },
+                    postfix: new HarmonyMethod(typeof(FastPathFinderPatches), nameof(ScheduleGridJobPostfix)) { priority = Priority.Last });
+                _scheduleSingleGridPatched = true;
             }
         }
 

@@ -330,24 +330,36 @@ public static class FastReservationCache
         return idx.ReservedTargets.Contains(target);
     }
 
-    public static bool IsReservedPrefix(ReservationManager __instance, LocalTargetInfo target, ref bool __result)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ShouldBypassReservationFastPath(bool hasExternalPatch, object instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extIsReserved || __instance == null)
+        bool shouldDefer = ParallelPreTickEngine.ShouldDeferToMainThread;
+        if (!RimTurboMod.Settings.enableOptimizations ||
+            !RimTurboMod.Settings.enableWorkGiverOptimizations ||
+            ModCompatibility.MultiFloorSingleMapActive ||
+            hasExternalPatch ||
+            instance == null)
         {
-            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             return true;
         }
+        if (!shouldDefer && !ParallelPreTickEngine.IsMainThreadFast)
+        {
+            return true;
+        }
+        return false;
+    }
+
+    public static bool IsReservedPrefix(ReservationManager __instance, LocalTargetInfo target, ref bool __result)
+    {
+        if (ShouldBypassReservationFastPath(_extIsReserved, __instance)) return true;
         __result = target.IsValid && HasAnyReservation(__instance, target);
         return false;
     }
 
     public static bool FirstRespectedReserverPrefix(ReservationManager __instance, LocalTargetInfo target, ref Pawn __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extFirstRespectedReserver || __instance == null)
-        {
-            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
-        }
+        if (ShouldBypassReservationFastPath(_extFirstRespectedReserver, __instance)) return true;
         if (!target.IsValid || !HasAnyReservation(__instance, target))
         {
             __result = null;
@@ -359,11 +371,7 @@ public static class FastReservationCache
     public static bool TryGetReserverPrefix(ReservationManager __instance, LocalTargetInfo target, out Pawn reserver, ref bool __result)
     {
         reserver = null;
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extTryGetReserver || __instance == null)
-        {
-            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
-        }
+        if (ShouldBypassReservationFastPath(_extTryGetReserver, __instance)) return true;
         if (!target.IsValid || !HasAnyReservation(__instance, target))
         {
             __result = false;
@@ -374,11 +382,7 @@ public static class FastReservationCache
 
     public static bool ReservedByPrefix(ReservationManager __instance, LocalTargetInfo target, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extReservedBy || __instance == null)
-        {
-            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
-        }
+        if (ShouldBypassReservationFastPath(_extReservedBy, __instance)) return true;
         if (!target.IsValid || !HasAnyReservation(__instance, target))
         {
             __result = false;
@@ -397,11 +401,7 @@ public static class FastReservationCache
         bool ignoreOtherReservations,
         ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extCanReserve || __instance == null)
-        {
-            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
-        }
+        if (ShouldBypassReservationFastPath(_extCanReserve, __instance)) return true;
         if (claimant == null) return true;
 
         Map map = GetResMap(__instance);
@@ -455,11 +455,7 @@ public static class FastReservationCache
 
     public static bool PhysFirstReserverPrefix(PhysicalInteractionReservationManager __instance, LocalTargetInfo target, ref Pawn __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPhysFirstReserver || __instance == null)
-        {
-            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
-        }
+        if (ShouldBypassReservationFastPath(_extPhysFirstReserver, __instance)) return true;
         if (!target.IsValid || !HasAnyPhysReservation(__instance, target))
         {
             __result = null;
@@ -470,11 +466,7 @@ public static class FastReservationCache
 
     public static bool PhysIsReservedByPrefix(PhysicalInteractionReservationManager __instance, LocalTargetInfo target, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPhysIsReservedBy || __instance == null)
-        {
-            if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
-        }
+        if (ShouldBypassReservationFastPath(_extPhysIsReservedBy, __instance)) return true;
         if (!target.IsValid || !HasAnyPhysReservation(__instance, target))
         {
             __result = false;

@@ -295,7 +295,6 @@ public static class FastStatCache
         Array.Clear(L2, 0, L2.Length);
         Array.Clear(ThingVersions, 0, ThingVersions.Length);
         Array.Clear(RoomVersions, 0, RoomVersions.Length);
-        _anyNonMainThreadCapacitySeen = false;
         RefreshExternalPatchFlags();
     }
 
@@ -570,9 +569,20 @@ public static class FastStatCache
             if (affecter == null) continue;
             Type at = affecter.GetType();
             bool isModded = at.Assembly != vanillaAsm;
-            bool extApplies = baseAffecterPatched ||
-                              ModCompatibility.HasExternalHarmonyPatch(
-                                  AccessTools.Method(at, nameof(ConditionalStatAffecter.Applies), new[] { typeof(StatRequest) }));
+            bool extApplies = baseAffecterPatched;
+            for (Type cur = at; !extApplies && cur != null && cur != typeof(ConditionalStatAffecter); cur = cur.BaseType)
+            {
+                MethodInfo miApplies = cur.GetMethod(
+                    nameof(ConditionalStatAffecter.Applies),
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly,
+                    null,
+                    new[] { typeof(StatRequest) },
+                    null);
+                if (miApplies != null && ModCompatibility.HasExternalHarmonyPatch(miApplies))
+                {
+                    extApplies = true;
+                }
+            }
             bool hasMutStatic = HasMutableStaticCollection(at);
 
             byte reqPos = PosNone;
@@ -729,8 +739,9 @@ public static class FastStatCache
                                 ? (ushort)(Volatile.Read(ref RoomVersions[roomId & VersionMask]) ^ _envEpoch)
                                 : _envEpoch;
                             uint glowBits = BitConverter.SingleToUInt32Bits(map.glowGrid.GroundGlowAt(pos));
-                            uint roofBit = map.roofGrid.Roofed(pos) ? 1u : 0u;
-                            locHash = 0x200000000UL | (((ulong)(uint)(roomId & 0xFFFFF) << 33) ^ ((ulong)roomVer << 48) ^ ((ulong)roofBit << 32) ^ glowBits);
+                            bool roofed = map.roofGrid.Roofed(pos);
+                            uint roofSunBits = (roofed ? 1u : 0u) | ((!roofed && map.skyManager != null && map.skyManager.CurSkyGlow > 0.1f) ? 2u : 0u);
+                            locHash = 0x200000000UL | (((ulong)(uint)(roomId & 0x7FFFF) << 34) ^ ((ulong)roomVer << 48) ^ ((ulong)roofSunBits << 32) ^ glowBits);
                         }
                     }
                     else
@@ -740,7 +751,9 @@ public static class FastStatCache
                             ? (ushort)(Volatile.Read(ref RoomVersions[roomId & VersionMask]) ^ _envEpoch)
                             : _envEpoch;
                         uint glowBits = BitConverter.SingleToUInt32Bits(map.glowGrid.GroundGlowAt(pos));
-                        locHash = (0x40000000UL | (uint)((pos.x & 0x1FF) | ((pos.z & 0x1FF) << 9) | ((map.Index & 0xFF) << 18))) ^
+                        bool roofed = map.roofGrid.Roofed(pos);
+                        uint roofSunBits = (roofed ? 1u : 0u) | ((!roofed && map.skyManager != null && map.skyManager.CurSkyGlow > 0.1f) ? 2u : 0u);
+                        locHash = (0x40000000UL | ((uint)((pos.x & 0x1FF) | ((pos.z & 0x1FF) << 9) | ((map.Index & 0xFF) << 18)) | (roofSunBits << 26))) ^
                                   ((ulong)roomVer << 32) ^
                                   ((ulong)glowBits << 16);
                     }
@@ -872,7 +885,21 @@ public static class FastStatCache
 
         // Exact state-change & game-lifecycle invalidation hooks
         TryPatchInvalidation(harmony, typeof(HediffSet), nameof(HediffSet.DirtyCache), nameof(OnHediffDirty));
-        TryPatchInvalidation(harmony, typeof(PawnCapacitiesHandler), nameof(PawnCapacitiesHandler.Notify_CapacityLevelsDirty), nameof(OnCapacitiesDirty));
+        MethodInfo capDirty = AccessTools.Method(typeof(PawnCapacitiesHandler), nameof(PawnCapacitiesHandler.Notify_CapacityLevelsDirty));
+        if (capDirty != null)
+        {
+            harmony.Patch(capDirty,
+                prefix: new HarmonyMethod(typeof(FastStatCache), nameof(PawnCapacitiesGetLevelPrefix)) { priority = Priority.First },
+                postfix: new HarmonyMethod(typeof(FastStatCache), nameof(OnCapacitiesDirty)),
+                finalizer: new HarmonyMethod(typeof(FastStatCache), nameof(PawnCapacitiesGetLevelFinalizer)));
+        }
+        MethodInfo capClear = AccessTools.Method(typeof(PawnCapacitiesHandler), nameof(PawnCapacitiesHandler.Clear));
+        if (capClear != null)
+        {
+            harmony.Patch(capClear,
+                prefix: new HarmonyMethod(typeof(FastStatCache), nameof(PawnCapacitiesGetLevelPrefix)) { priority = Priority.First },
+                finalizer: new HarmonyMethod(typeof(FastStatCache), nameof(PawnCapacitiesGetLevelFinalizer)));
+        }
         TryPatchInvalidation(harmony, typeof(Pawn_ApparelTracker), nameof(Pawn_ApparelTracker.Notify_ApparelChanged), nameof(OnApparelChanged));
         TryPatchInvalidation(harmony, typeof(Pawn_EquipmentTracker), nameof(Pawn_EquipmentTracker.Notify_EquipmentAdded), nameof(OnEquipmentChanged));
         TryPatchInvalidation(harmony, typeof(Pawn_EquipmentTracker), nameof(Pawn_EquipmentTracker.Notify_EquipmentRemoved), nameof(OnEquipmentChanged));
@@ -889,8 +916,29 @@ public static class FastStatCache
         TryPatchInvalidation(harmony, typeof(CompPowerTrader), nameof(CompPowerTrader.ResetPowerVars), nameof(OnCompParentStateChanged));
         TryPatchInvalidation(harmony, typeof(CompFlickable), nameof(CompFlickable.DoFlick), nameof(OnCompParentStateChanged));
 
-        TryPatchInvalidation(harmony, typeof(StatWorker), nameof(StatWorker.ClearCacheForThing), nameof(OnStatClearForThing));
-        TryPatchInvalidation(harmony, typeof(StatWorker), nameof(StatWorker.TryClearCache), nameof(OnStatTryClearAll));
+        MethodInfo statClearForThing = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.ClearCacheForThing));
+        if (statClearForThing != null)
+        {
+            harmony.Patch(statClearForThing,
+                prefix: new HarmonyMethod(typeof(FastStatCache), nameof(StatWorkerCacheLockPrefix)) { priority = Priority.First },
+                postfix: new HarmonyMethod(typeof(FastStatCache), nameof(OnStatClearForThing)),
+                finalizer: new HarmonyMethod(typeof(FastStatCache), nameof(StatWorkerCacheLockFinalizer)));
+        }
+        MethodInfo statTryClear = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.TryClearCache));
+        if (statTryClear != null)
+        {
+            harmony.Patch(statTryClear,
+                prefix: new HarmonyMethod(typeof(FastStatCache), nameof(StatWorkerCacheLockPrefix)) { priority = Priority.First },
+                postfix: new HarmonyMethod(typeof(FastStatCache), nameof(OnStatTryClearAll)),
+                finalizer: new HarmonyMethod(typeof(FastStatCache), nameof(StatWorkerCacheLockFinalizer)));
+        }
+        MethodInfo statDeleteCache = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.DeleteStatCache));
+        if (statDeleteCache != null)
+        {
+            harmony.Patch(statDeleteCache,
+                prefix: new HarmonyMethod(typeof(FastStatCache), nameof(StatWorkerCacheLockPrefix)) { priority = Priority.First },
+                finalizer: new HarmonyMethod(typeof(FastStatCache), nameof(StatWorkerCacheLockFinalizer)));
+        }
 
         MethodInfo setPowerOn = AccessTools.PropertySetter(typeof(CompPowerTrader), nameof(CompPowerTrader.PowerOn));
         if (setPowerOn != null)
@@ -987,27 +1035,34 @@ public static class FastStatCache
         RefreshExternalPatchFlags();
     }
 
-    private static volatile bool _anyNonMainThreadCapacitySeen;
-
     public static void PawnCapacitiesGetLevelPrefix(PawnCapacitiesHandler __instance, out bool __state)
     {
         __state = false;
-        if (__instance == null) return;
-        bool inPar = ParallelPreTickEngine.InParallelPhase;
-        if (inPar ||
-            _anyNonMainThreadCapacitySeen ||
-            !FastPathFinderPatches.IsFastPathFinderEnabled() ||
-            !ParallelPreTickEngine.IsMainThreadFast)
+        if (__instance != null)
         {
-            if (!inPar && !ParallelPreTickEngine.IsMainThreadFast)
-            {
-                _anyNonMainThreadCapacitySeen = true;
-            }
             Monitor.Enter(__instance, ref __state);
         }
     }
 
     public static Exception PawnCapacitiesGetLevelFinalizer(PawnCapacitiesHandler __instance, Exception __exception, bool __state)
+    {
+        if (__state)
+        {
+            Monitor.Exit(__instance);
+        }
+        return __exception;
+    }
+
+    public static void StatWorkerCacheLockPrefix(StatWorker __instance, out bool __state)
+    {
+        __state = false;
+        if (__instance != null)
+        {
+            Monitor.Enter(__instance, ref __state);
+        }
+    }
+
+    public static Exception StatWorkerCacheLockFinalizer(StatWorker __instance, Exception __exception, bool __state)
     {
         if (__state)
         {
@@ -1317,6 +1372,10 @@ public static class FastStatCache
         if (!_metadataInitialized)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (!ParallelPreTickEngine.IsMainThreadFast)
+            {
+                return FallbackGetValueThing(__instance, ref __state);
+            }
             EnsureMetadataInitialized();
         }
         int statIdx = stat.index;
@@ -1488,6 +1547,10 @@ public static class FastStatCache
         if (!_metadataInitialized)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            if (!ParallelPreTickEngine.IsMainThreadFast)
+            {
+                return true;
+            }
             EnsureMetadataInitialized();
         }
         int statIdx = stat.index;

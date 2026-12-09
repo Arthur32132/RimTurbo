@@ -117,7 +117,7 @@ public static class ModCompatibility
 
         if (MultiFloorSingleMapActive)
         {
-            Log.Message($"[RimTurbo 1.7] Multi-floor single-Map mod detected ('{DetectedMultiFloorModName}'): automatically enabling 3D/Z-level safe mode (flat 2D cell/path/LOS/culling caches bypassed; P-core pool, non-positional FastStatCache, Pawn/Comp/Reservation accelerators & UI remain active).");
+            Log.Message($"[RimTurbo 1.7] Multi-floor single-Map mod detected ('{DetectedMultiFloorModName}'): automatically enabling 3D/Z-level safe mode (Waylith door/barrier worker isolation active; 2D cell/path/tick/reservation caches yield to Z-level floor context; non-positional FastStatCache, O(1) Hediff/Gene/Skill/Need lookups & UI remain active).");
         }
     }
 

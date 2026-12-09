@@ -10707,6 +10707,57 @@ public static class BenchmarkRunner
                             ParallelPreTickEngine.InParallelPhase = false;
                         }
 
+                        // Phase 49b2: InParallelPhase = FALSE (Waylith workers running asynchronously across sequential TickList.Tick)
+                        // while Main Thread concurrently mutates PawnCapacitiesHandler.Clear() / Notify_CapacityLevelsDirty() and
+                        // StatWorker.ClearCacheForThing() / TryClearCache()!
+                        RimTurboMod.Settings.enableStatCaching = true;
+                        ModCompatibility.MultiFloorSingleMapActive = false;
+                        ParallelPreTickEngine.InParallelPhase = false;
+                        ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
+                        {
+                            var tasks49b2 = new System.Threading.Tasks.Task[4];
+                            for (int tIdx = 0; tIdx < tasks49b2.Length; tIdx++)
+                            {
+                                tasks49b2[tIdx] = System.Threading.Tasks.Task.Run(() =>
+                                {
+                                    for (int iter = 0; iter < 80; iter++)
+                                    {
+                                        try
+                                        {
+                                            float dSpd = door49.GetStatValue(StatDefOf.DoorOpenSpeed);
+                                            float cLvl = sampleCol49.health.capacities.GetLevel(PawnCapacityDefOf.Moving);
+                                            bool isRes = map.reservationManager.IsReserved(door49);
+                                            if (dSpd <= 0f || cLvl <= 0.05f || (isRes && !isRes))
+                                            {
+                                                System.Threading.Interlocked.Increment(ref bgBadValues);
+                                            }
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            if (ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal))
+                                                System.Threading.Interlocked.Increment(ref bgDeferSignals);
+                                            else
+                                                System.Threading.Interlocked.Increment(ref bgOtherExceptions);
+                                        }
+                                    }
+                                });
+                            }
+                            for (int mIter = 0; mIter < 80; mIter++)
+                            {
+                                if ((mIter & 3) == 0) sampleCol49.health.capacities.Clear();
+                                else if ((mIter & 3) == 2) sampleCol49.health.capacities.Notify_CapacityLevelsDirty();
+                                if ((mIter & 7) == 1) StatDefOf.DoorOpenSpeed.Worker.ClearCacheForThing(door49);
+                                else if ((mIter & 15) == 7) StatDefOf.DoorOpenSpeed.Worker.TryClearCache();
+                                float mCap = sampleCol49.health.capacities.GetLevel(PawnCapacityDefOf.Moving);
+                                float mDoor = door49.GetStatValue(StatDefOf.DoorOpenSpeed);
+                                if (mCap <= 0.05f || mDoor <= 0f)
+                                {
+                                    System.Threading.Interlocked.Increment(ref bgBadValues);
+                                }
+                            }
+                            System.Threading.Tasks.Task.WaitAll(tasks49b2);
+                        }
+
                         // Phase 49c: SimulateWorkerDeferForTest = true MUST still trigger DeferToMainThreadSignal!
                         bool simDeferTriggered = false;
                         ParallelPreTickEngine.InParallelPhase = true;
@@ -10843,7 +10894,8 @@ public static class BenchmarkRunner
                         // 5. FastThingCompPatches Building_Door & Fire + FastPathFinderPatches + FastMapAndWorldPatches / MapSpatialCache
                         bool doorFireNotSkipped = !FastThingCompPatches.TryFastSkipNonPawnNormalTick(door50) &&
                                                   !FastThingCompPatches.TryFastSkipNonPawnNormalTick(probeFire50);
-                        bool pfDisabled = !FastPathFinderPatches.IsFastPathFinderEnabled();
+                        bool pfDisabled = !FastPathFinderPatches.IsFastPathFinderEnabled() &&
+                                          !FastPathFinderPatches.IsScheduleGridJobTranspilerInstalled;
                         Plant anyPlant50 = map.listerThings.ThingsInGroup(ThingRequestGroup.Plant).OfType<Plant>().FirstOrDefault();
                         bool map2DYields =
                             FastMapAndWorldPatches.TempTerrainTickPrefix(map.tempTerrain) &&
@@ -10853,12 +10905,15 @@ public static class BenchmarkRunner
                             FastMapAndWorldPatches.WildAnimalSpawnerTickPrefix(map.wildAnimalSpawner) &&
                             MapSpatialCache.SteadyEnvironmentEffectsTickPrefix(map.steadyEnvironmentEffects);
 
-                        // 6. Also verify external Harmony patch guards when MultiFloorSingleMapActive == false!
+                        // 6. Also verify external Harmony patch guards (including dynamic ScheduleGridJobTranspiler unpatch) when MultiFloorSingleMapActive == false!
                         ModCompatibility.MultiFloorSingleMapActive = false;
                         ModCompatibility.RefreshAllExternalPatchFlags();
-                        bool pfEnabledNormal = FastPathFinderPatches.IsFastPathFinderEnabled();
+                        bool pfEnabledNormal = FastPathFinderPatches.IsFastPathFinderEnabled() &&
+                                               FastPathFinderPatches.IsScheduleGridJobTranspilerInstalled;
 
                         extH50.Patch(AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.IsReserved)),
+                            prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)) { priority = Priority.Last - 500 });
+                        extH50.Patch(AccessTools.Method(typeof(PathFinder), "ScheduleGridJob"),
                             prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)) { priority = Priority.Last - 500 });
                         extH50.Patch(AccessTools.Method(typeof(PathGridDoorsBlockedJob), nameof(PathGridDoorsBlockedJob.Execute)),
                             prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)) { priority = Priority.Last - 500 });
@@ -10871,6 +10926,7 @@ public static class BenchmarkRunner
                         bool extGuardsOk =
                             pfEnabledNormal &&
                             !FastPathFinderPatches.IsFastPathFinderEnabled() &&
+                            !FastPathFinderPatches.IsScheduleGridJobTranspilerInstalled &&
                             FastReservationCache.IsReservedPrefix(rm50, targ50, ref rBool) &&
                             !FastThingCompPatches.TryFastSkipNonPawnNormalTick(door50) &&
                             !FastThingCompPatches.TryFastSkipNonPawnNormalTick(probeFire50);
@@ -11037,8 +11093,22 @@ public static class BenchmarkRunner
                         {
                             IntVec3 origUvPos = uvPawn.Position;
                             Gene addedUvGene = null;
+                            var fiSkyGlow52 = AccessTools.Field(typeof(SkyManager), "curSkyGlowInt");
+                            float origSkyGlow52 = map.skyManager.CurSkyGlow;
+                            ConditionalStatAffecter tempGlowSunAffecter = null;
                             try
                             {
+                                // Temporarily attach a ConditionalStatAffecter_InSunlight modifier on WorkSpeedGlobal (which also has StatPart_Glow -> PosRoomGlowOutdoors, sunlightOnly == false)
+                                // and verify flipping CurSkyGlow across 0.1f WITHOUT changing GroundGlowAt(sunlitC) invalidates WorkSpeedGlobal in 0 ticks!
+                                uvGeneDef52.conditionalStatAffecters ??= new List<ConditionalStatAffecter>();
+                                tempGlowSunAffecter = new ConditionalStatAffecter_InSunlight
+                                {
+                                    statFactors = new List<StatModifier> { new StatModifier { stat = StatDefOf.WorkSpeedGlobal, value = 0.5f } }
+                                };
+                                uvGeneDef52.conditionalStatAffecters.Add(tempGlowSunAffecter);
+                                ModCompatibility.RefreshAllExternalPatchFlags();
+                                FastStatCache.EnsureMetadataInitialized();
+
                                 addedUvGene = uvPawn.genes.AddGene(uvGeneDef52, xenogene: true);
                                 uvPawn.Position = roofedC;
                                 float shadedVal = uvPawn.GetStatValue(uvTargetStat52);
@@ -11046,12 +11116,34 @@ public static class BenchmarkRunner
                                 float sunlitVal = uvPawn.GetStatValue(uvTargetStat52);
                                 uvPawn.Position = roofedC;
                                 float shadedAgainVal = uvPawn.GetStatValue(uvTargetStat52);
-                                liveSunlightTransitionOk = Math.Abs(shadedVal - sunlitVal) > 0.01f && Math.Abs(shadedVal - shadedAgainVal) < 1e-4f;
+
+                                bool combinedLampSunsetOk = true;
+                                if (fiSkyGlow52 != null)
+                                {
+                                    uvPawn.Position = sunlitC;
+                                    fiSkyGlow52.SetValue(map.skyManager, 0.85f);
+                                    float workInSunWithConstGlow = uvPawn.GetStatValue(StatDefOf.WorkSpeedGlobal);
+                                    fiSkyGlow52.SetValue(map.skyManager, 0.05f); // Sunset/Eclipse while GroundGlowAt(sunlitC) stays unchanged!
+                                    float workAtNightWithConstGlow = uvPawn.GetStatValue(StatDefOf.WorkSpeedGlobal);
+                                    fiSkyGlow52.SetValue(map.skyManager, origSkyGlow52);
+                                    combinedLampSunsetOk = workAtNightWithConstGlow > workInSunWithConstGlow * 1.5f;
+                                }
+
+                                liveSunlightTransitionOk = Math.Abs(shadedVal - sunlitVal) > 0.01f &&
+                                                           Math.Abs(shadedVal - shadedAgainVal) < 1e-4f &&
+                                                           combinedLampSunsetOk;
                             }
                             finally
                             {
+                                if (fiSkyGlow52 != null) fiSkyGlow52.SetValue(map.skyManager, origSkyGlow52);
                                 uvPawn.Position = origUvPos;
                                 if (addedUvGene != null) uvPawn.genes.RemoveGene(addedUvGene);
+                                if (tempGlowSunAffecter != null)
+                                {
+                                    uvGeneDef52.conditionalStatAffecters?.Remove(tempGlowSunAffecter);
+                                    ModCompatibility.RefreshAllExternalPatchFlags();
+                                    FastStatCache.EnsureMetadataInitialized();
+                                }
                             }
                         }
                     }
