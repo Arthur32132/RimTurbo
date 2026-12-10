@@ -86,6 +86,10 @@ $ruBbPath = Join-Path $ModRoot "Workshop\STEAM_DESCRIPTION_RU.bbcode"
 $zhBbPath = Join-Path $ModRoot "Workshop\STEAM_DESCRIPTION_ZH.bbcode"
 [xml]$aboutXml = Get-Content -LiteralPath (Join-Path $ModRoot "About\About.xml") -Raw -Encoding UTF8
 $modTitle = ([string]$aboutXml.ModMetaData.name).Trim()
+# Optional per-language Workshop title for the Simplified Chinese ('schinese') page
+$zhTitlePath = Join-Path $ModRoot "Workshop\STEAM_TITLE_ZH.txt"
+$zhTitle = if (Test-Path -LiteralPath $zhTitlePath) { ([System.IO.File]::ReadAllText($zhTitlePath, [System.Text.Encoding]::UTF8)).Trim() } else { "" }
+if ($zhTitle.Length -gt 128) { throw "Workshop\STEAM_TITLE_ZH.txt exceeds Steam's 128-character title limit." }
 
 $tmpDir = Join-Path $env:TEMP ("RimTurbo-UgcSync-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
@@ -139,6 +143,7 @@ class Program
         string changeNotePath = cfg[6];
         string previewUrlOutPath = cfg[7];
         string zhPath = cfg.Length > 8 ? cfg[8] : "";
+        string zhTitle = (cfg.Length > 9 && !string.IsNullOrWhiteSpace(cfg[9])) ? cfg[9].Trim() : title;
         string changeNote = File.Exists(changeNotePath) ? File.ReadAllText(changeNotePath, Encoding.UTF8) : "";
 
         string enDesc = File.ReadAllText(enPath, Encoding.UTF8);
@@ -180,7 +185,7 @@ class Program
                 Console.WriteLine("[SteamUGC] Submitting Pass 1b: language='schinese' (regional Simplified Chinese override)...");
                 UGCUpdateHandle_t hz = SteamUGC.StartItemUpdate(appId, pfid);
                 if (!SteamUGC.SetItemUpdateLanguage(hz, "schinese")) { Console.Error.WriteLine("SetItemUpdateLanguage(schinese) failed"); return 3; }
-                if (!SteamUGC.SetItemTitle(hz, title)) { Console.Error.WriteLine("SetItemTitle(schinese) failed"); return 3; }
+                if (!SteamUGC.SetItemTitle(hz, zhTitle)) { Console.Error.WriteLine("SetItemTitle(schinese) failed"); return 3; }
                 if (!SteamUGC.SetItemDescription(hz, zhDesc)) { Console.Error.WriteLine("SetItemDescription(schinese) failed"); return 3; }
 
                 if (!WaitSubmit(hz, "", out EResult rz, out bool legalz))
@@ -273,7 +278,8 @@ class Program
                 string summaryLine = lines.Length > 1 ? lines[1] : (lines.Length == 1 ? lines[0] : "(empty)");
                 string normActual = rawReturned.Replace("\r\n", "\n").Trim();
                 string expectedForLang = (queryLang == "russian") ? normRu : (queryLang == "schinese") ? normZh : normEn;
-                bool exactTitleMatch = string.Equals(actualTitle, title, StringComparison.Ordinal);
+                string expectedTitle = (queryLang == "schinese") ? zhTitle : title;
+                bool exactTitleMatch = string.Equals(actualTitle, expectedTitle, StringComparison.Ordinal);
                 bool exactDescMatch = string.Equals(normActual, expectedForLang, StringComparison.Ordinal);
 
                 bool hasHarmonyChild = false;
@@ -291,7 +297,7 @@ class Program
 
                 if (!exactTitleMatch)
                 {
-                    Console.Error.WriteLine($"[ERROR] Live '{queryLang}' Title ('{actualTitle}') != expected ('{title}').");
+                    Console.Error.WriteLine($"[ERROR] Live '{queryLang}' Title ('{actualTitle}') != expected ('{expectedTitle}').");
                     return 8;
                 }
                 if (det.m_nPreviewFileSize != expectedPreviewBytes)
@@ -369,7 +375,7 @@ class Program
         $cfgFile = Join-Path $tmpDir "sync-config.txt"
         $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
         [System.IO.File]::WriteAllText($noteFile, $ChangeNote, $utf8NoBom)
-        [System.IO.File]::WriteAllLines($cfgFile, [string[]]@("$pfid", $modTitle, $previewPath, $enBbPath, $ruBbPath, $contentArg, $noteFile, $previewUrlFile, $zhBbPath), $utf8NoBom)
+        [System.IO.File]::WriteAllLines($cfgFile, [string[]]@("$pfid", $modTitle, $previewPath, $enBbPath, $ruBbPath, $contentArg, $noteFile, $previewUrlFile, $zhBbPath, $zhTitle), $utf8NoBom)
         Push-Location $outDir
         try {
             & dotnet UgcSync.dll $cfgFile

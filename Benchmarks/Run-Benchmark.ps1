@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet("generate", "generate-multimap", "generate-scenario", "generate-crashlanded", "baseline", "profile", "optimized", "edgecases", "fps", "fps_baseline")]
     [string]$Mode = "baseline",
     [string]$Save = "Bench100_Colony",
@@ -16,7 +16,8 @@ param(
     [string]$WorldSeed = "",
     [string]$TileFilter = "",
     [string]$BarGroup = "",
-    [string]$Tag = ""
+    [string]$Tag = "",
+    [string]$Language = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -76,6 +77,10 @@ if ($Windowed) {
 if ($DurationSeconds -gt 0) {
     $extraPrefsLines += "  <automaticPauseMode>Never</automaticPauseMode>"
     $extraPrefsLines += "  <autosaveIntervalDays>9999</autosaveIntervalDays>"
+}
+if (-not [string]::IsNullOrWhiteSpace($Language)) {
+    # Full RimWorld language folder name, e.g. -Language "Russian (Russkiy)" -> use the exact folder name shown in Data\Core\Languages
+    $extraPrefsLines += "  <langFolderName>$([System.Security.SecurityElement]::Escape($Language))</langFolderName>"
 }
 $extraPrefsXml = if ($extraPrefsLines.Count -gt 0) { "`r`n" + ($extraPrefsLines -join "`r`n") } else { "" }
 @"

@@ -7,14 +7,14 @@
 **Многоядерный и алгоритмический оптимизатор симуляции для RimWorld 1.7 (`Waylith` / `.NET 8–10`), спроектированный под колонии на 100+ пешек без урезания игровой логики**
 
 [![Steam Workshop](https://img.shields.io/badge/Steam_Workshop-Subscribe_(3852321284)-1b2838?style=flat-square&logo=steam)](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284)
-[![Version](https://img.shields.io/badge/Version-v1.2.0-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.2.0)
+[![Version](https://img.shields.io/badge/Version-v1.3.0-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.3.0)
 [![RimWorld](https://img.shields.io/badge/RimWorld-1.7-d98b2b?style=flat-square)](https://rimworldgame.com/)
 [![Runtime](https://img.shields.io/badge/Runtime-Waylith_%2F_.NET_8--10-512bd4?style=flat-square)](docs/ARCHITECTURE.md)
 [![DLC](https://img.shields.io/badge/DLC-Core_%2B_All_5_DLCs-2ea043?style=flat-square)](docs/BENCHMARKS.md)
-[![Tests](https://img.shields.io/badge/Edge--Case_Tests-55%2F55_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
+[![Tests](https://img.shields.io/badge/Edge--Case_Tests-58%2F58_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.2.0`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**English README**](README.en.md) · [**Архитектура**](docs/ARCHITECTURE.md) · [**Бенчмарки `1.6` vs `1.7` vs `RimTurbo`**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
+[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.3.0`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**English README**](README.en.md) · [**Архитектура**](docs/ARCHITECTURE.md) · [**Бенчмарки `1.6` vs `1.7` vs `RimTurbo`**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
 
 </div>
 

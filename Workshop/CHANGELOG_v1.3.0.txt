@@ -1,0 +1,22 @@
+v1.3.0 — Письмо «Что нового» после обновлений, китайский язык и исправления многоядерного движка / "What's New" Letter, Simplified Chinese & Multi-Core Engine Fixes
+
+[RU]
+• Новое: после каждого обновления мода справа, в списке событий, появляется короткое письмо «Что нового» — без звука и паузы, ничего не пишет в сейв. Отключается в «Настройки модов → RimTurbo 1.7», там же кнопка «Открыть список изменений».
+• Новый язык: китайский упрощённый (简体中文) — весь интерфейс, настройки и сценарий «Экспедиция: 100 колонистов».
+• Исправлены редкие случаи, когда пешка или животное продолжали работу, цель которой в тот же тик уничтожили, съели или заняли (например, два животных пасутся на одной траве).
+• Повышена стабильность многоядерного движка в редких ситуациях с прицеливанием, дверями и прибытием в точку, улучшена совместимость с модами, патчащими проверку завершения работ.
+• 58/58 автотестов внутри движка (0 ошибок).
+
+[EN]
+• New: after each mod update a short "What's new" letter appears in the letter stack on the right — no sound, no pause, nothing written to your save. Can be turned off in Mod Settings → RimTurbo 1.7, which also has an "Open Changelog" button.
+• New language: Simplified Chinese (简体中文) — full UI, settings and the "Expedition: 100 Colonists" scenario.
+• Fixed rare cases where a pawn or animal kept doing a job whose target was destroyed, eaten or taken in the same tick (e.g. two animals grazing the same grass).
+• Multi-core engine stability improvements for rare aiming, door and arrival edge cases, plus better compatibility with mods that patch job end checks.
+• 58/58 in-engine automated tests passing (0 errors).
+
+[ZH]
+• 新增：每次模组更新后，右侧信件栏会出现一封简短的“更新内容”信件——无提示音、不暂停游戏，也不会写入存档。可在“模组设置 → RimTurbo 1.7”中关闭，那里还有“打开更新日志”按钮。
+• 新增语言：简体中文——涵盖全部界面、设置以及“远征：100 名殖民者”剧本。
+• 修复了少数情况下，角色或动物在目标于同一刻被摧毁、吃掉或占用后仍继续执行该工作的问题（例如两只动物啃食同一片草）。
+• 提升多核引擎在瞄准、开门和抵达目的地等少见情况下的稳定性，并改进与修改工作结束检查的模组的兼容性。
+• 58/58 项引擎内自动化测试全部通过（0 错误）。

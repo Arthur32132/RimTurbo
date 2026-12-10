@@ -35,6 +35,7 @@ public static class ChangelogNotifier
     // Newest first. Add a line here (plus RimTurbo_Changelog_X_Y_Z in both Keyed files) on every release.
     public static readonly Entry[] Entries =
     {
+        new Entry("1.3.0", "2026-12-10"),
         new Entry("1.2.0", "2026-12-09"),
         new Entry("1.1.0", "2026-12-09"),
         new Entry("1.0.3", "2026-12-08"),

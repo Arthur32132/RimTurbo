@@ -118,6 +118,7 @@
   <RimTurbo_Settings_ChangelogOpen>打开更新日志</RimTurbo_Settings_ChangelogOpen>
 
   <!-- Player-facing release notes (one key per version: RimTurbo_Changelog_X_Y_Z) -->
+  <RimTurbo_Changelog_1_3_0>• 新增：每次模组更新后都会出现一封像这样的简短“更新内容”信件（无提示音、不暂停，可在模组设置中关闭）。\n• 新增语言：简体中文。\n• 修复了少数情况下，角色或动物在目标于同一刻被摧毁、吃掉或占用后仍继续执行该工作的问题（例如两只动物啃食同一片草）。\n• 提升多核引擎在瞄准、开门和抵达目的地等少见情况下的稳定性。</RimTurbo_Changelog_1_3_0>
   <RimTurbo_Changelog_1_2_0>• 镜头拉到最远时 FPS 最高提升 23%，卡顿明显减少。\n• 地图渲染更快：远景下不再处理空的地图层和多余的标签。\n• 新增“帧时间与渲染快速路径”选项，可单独关闭。\n• 改进与 dd.Logical Floors 以及重力飞船（Odyssey）飞行的兼容性。</RimTurbo_Changelog_1_2_0>
   <RimTurbo_Changelog_1_1_0>• 大型袭击中 TPS 提升 15–20%，垃圾回收压力更小。\n• 在密集地图上，查找最近物品和剔除屏幕外物体的速度大幅提升。\n• 基因、植入体、技能和需求的查询速度提升 3.5–4.8 倍，模组越多越明显。\n• 植物生长、环境、世界和任务的刻处理更快。\n• dd.Logical Floors：修复下层的门和二楼屋顶边缘问题。\n• Odyssey：暴露在真空中的动物会重新寻找氧气。</RimTurbo_Changelog_1_1_0>
   <RimTurbo_Changelog_1_0_3>• Odyssey：重力飞船起飞或降落时，角色的属性和心情会立即更新。\n• 降落后角色不会再穿过船体墙壁和锁住的气闸门。\n• 带着 70+ 名殖民者降落后，殖民者栏不会再铺满半个屏幕。</RimTurbo_Changelog_1_0_3>

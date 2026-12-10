@@ -2,10 +2,16 @@
 
 All notable changes to **RimTurbo 1.7** are documented in this file.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-10
 
 ### Added
-- **Unobtrusive post-update "What's new" letter (`ChangelogNotifier`)**: after a mod update a single gold letter appears in the vanilla letter stack (no sound, no auto-pause, no Archive entry, no `UniqueIDsManager` ID consumed). Clicking it opens a compact `Dialog_RimTurboChangelog` with player-facing notes for all skipped versions (`NEW` tag, "Full history" toggle, Mod settings and Steam change-notes buttons). The letter is detached from `LetterStack.ExposeData` while saving, so nothing is written to `.rws`. Seen state is stored in mod settings (`lastSeenChangelogVersion`); versions without a `RimTurbo_Changelog_X_Y_Z` Keyed entry are marked seen silently. New settings toggle + "Open Changelog" button, EN/RU keys, disabled in all benchmark modes, Test `58` (`58/58` PASS).
+- **Simplified Chinese (`简体中文`) localization**: full `Keyed` (100% EN/RU/ZH parity) + `DefInjected` scenario translation, Chinese Steam Workshop description (`STEAM_DESCRIPTION_ZH.bbcode`) with a `schinese` regional pass and per-language title in `Sync-Workshop-Card.ps1`, and EN/RU/ZH parity validation in `Prepare-Workshop.ps1`.
+### Added
+- **Unobtrusive post-update "What's new" letter (`ChangelogNotifier`)**: after a mod update a single gold letter appears in the vanilla letter stack (no sound, no auto-pause, no Archive entry, no `UniqueIDsManager` ID consumed). Clicking it opens a compact `Dialog_RimTurboChangelog` with player-facing notes for all skipped versions (`NEW` tag, "Full history" toggle, Mod settings and Steam change-notes buttons). The letter is detached from `LetterStack.ExposeData` while saving, so nothing is written to `.rws`. Seen state is stored in mod settings (`lastSeenChangelogVersion`); versions without a `RimTurbo_Changelog_X_Y_Z` Keyed entry are marked seen silently. New settings toggle + "Open Changelog" button, EN/RU keys, disabled in all benchmark modes, Test `58` (`58/58` PASS, including active-language key & `DefInjected` checks; `Run-Benchmark.ps1 -Language` added).
+
+### Fixed
+- **Same-tick world mutation parity in the parallel engine (`ParallelPreTickEngine`)**: `VerifyEndOrFail` and parallel pawn steps are re-verified when a job target is destroyed, ingested, split off or reserved earlier in the same tick (dual grazing on one plant, destroyed targets), plus hardened `ToilJumpConditions`, `Stance_Warmup` sustainers, `PatherArrival` and external `CheckCurrentToilEndOrFail` Harmony yields (Test `57`).
+- **Benchmark lab harness**: anti-pause / auto-letter deadlock hardening, exact `startTick` parity and `TickDurationsMs` sizing (Test `56`).
 
 ## [1.2.0] - 2026-12-09
 

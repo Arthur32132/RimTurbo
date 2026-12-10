@@ -13435,7 +13435,7 @@ public static class BenchmarkRunner
 
             // Test 58: Post-Update Changelog Letter — version logic, bench guard, silent insert (no Archive) & .rws save exclusion
             int errBefore58 = _errorCount;
-            bool logic58 = false, notes58 = false, benchGuard58 = false, posted58 = false, saveExcluded58 = false, keptAfterSave58 = false, openSeen58 = false;
+            bool logic58 = false, notes58 = false, benchGuard58 = false, posted58 = false, saveExcluded58 = false, keptAfterSave58 = false, openSeen58 = false, lang58 = false, scenInj58 = false;
             string details58 = "";
             {
                 string prevSeen58 = RimTurboMod.Settings.lastSeenChangelogVersion;
@@ -13474,7 +13474,16 @@ public static class BenchmarkRunner
                     openSeen58 = letter58 != null && !stack58.Contains(letter58) &&
                                  RimTurboMod.Settings.lastSeenChangelogVersion == ChangelogNotifier.CurrentVersion &&
                                  Find.WindowStack.IsOpen<Dialog_RimTurboChangelog>();
-                    details58 = $"Logic={logic58}(fresh={pFresh58.Count},upd={pUpd58.Count}), Notes={notes58}, BenchGuard={benchGuard58}, Posted={posted58}, SaveExcluded={saveExcluded58}, KeptAfterSave={keptAfterSave58}, OpenSeen={openSeen58}";
+                    LoadedLanguage act58 = LanguageDatabase.activeLanguage;
+                    bool isEn58 = act58 == null || act58 == LanguageDatabase.defaultLanguage;
+                    lang58 = act58 != null &&
+                             act58.HaveTextForKey("RimTurbo_Changelog_LetterLabel") && act58.HaveTextForKey("RimTurbo_Changelog_Title") &&
+                             act58.HaveTextForKey("RimTurbo_Settings_ChangelogNotify") &&
+                             Array.TrueForAll(ChangelogNotifier.Entries, e => act58.HaveTextForKey(e.Key));
+                    ScenarioDef scen58 = DefDatabase<ScenarioDef>.GetNamedSilentFail("RimTurbo_Colony100");
+                    scenInj58 = scen58 != null && (isEn58 || scen58.label != "Expedition: 100 Colonists");
+                    string langName58 = act58?.folderName ?? "null";
+                    details58 = $"Lang={langName58}, LangKeys={lang58}, ScenInjected={scenInj58}(label={scen58?.label}), Logic={logic58}(fresh={pFresh58.Count},upd={pUpd58.Count}), Notes={notes58}, BenchGuard={benchGuard58}, Posted={posted58}, SaveExcluded={saveExcluded58}, KeptAfterSave={keptAfterSave58}, OpenSeen={openSeen58}, LetterLabel='{letter58?.Label}'";
                 }
                 finally
                 {
@@ -13487,7 +13496,7 @@ public static class BenchmarkRunner
                 }
             }
             RecordTest("58_ChangelogLetterVersionLogicBenchGuardAndSaveExclusion",
-                _errorCount == errBefore58 && logic58 && notes58 && benchGuard58 && posted58 && saveExcluded58 && keptAfterSave58 && openSeen58,
+                _errorCount == errBefore58 && logic58 && notes58 && benchGuard58 && posted58 && saveExcluded58 && keptAfterSave58 && openSeen58 && lang58 && scenInj58,
                 $"{details58}, ErrorsDelta={_errorCount - errBefore58}");
 
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
