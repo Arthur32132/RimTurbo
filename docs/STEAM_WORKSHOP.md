@@ -6,14 +6,16 @@
 
 ## 1. Что уже подготовлено в проекте
 
-- **`About/About.xml`** — валидный манифест для RimWorld `1.7` (`packageId = rimturbo.perf17`, `modVersion = 1.0.0`, зависимость от `Harmony` `2009463077`, порядок загрузки `loadAfter` после Core и всех 5 DLC, двуязычное встроенное описание `< 8 000` байт без «сырых» BBCode-тегов в меню модов).
-- **`About/Preview.png`** — обложка Мастерской Steam и менеджера модов в формате `1024×576` PNG (`~949 КБ` — строго меньше лимита Steamworks `1 МБ`).
+- **`About/About.xml`** — валидный манифест для RimWorld `1.7` (`packageId = rimturbo.perf17`, текущая `modVersion = 1.3.0`, зависимость от `Harmony` `2009463077`, порядок загрузки `loadAfter` после Core и всех 5 DLC, встроенное описание `< 8 000` байт без «сырых» BBCode-тегов в меню модов).
+- **`About/Preview.png`** — обложка Мастерской Steam и менеджера модов в формате `1024×576` PNG (`~247 КБ` — строго меньше лимита Steamworks `1 МБ`).
 - **`About/ModIcon.png`** — кастомная иконка `64×64` PNG с прозрачными скруглёнными углами для списка модов и меню настроек в игре.
-- **`LoadFolders.xml`, `1.7/Assemblies/RimTurbo.dll`, `1.7/Defs/`, `Languages/`** — полный релизный комплект (`English` + `Русский`).
-- **`Workshop/STEAM_DESCRIPTION_RU.bbcode`** — готовое красиво оформленное описание в разметке **Steam BBCode** на русском языке (с заголовками, списками и таблицей реальных замеров TPS).
-- **`Workshop/STEAM_DESCRIPTION_EN.bbcode`** — готовое описание в разметке **Steam BBCode** на английском языке для англоязычной вкладки на странице мода в Steam.
-- **`Workshop/CHANGELOG_v1.0.0.txt`** — готовый текст для вкладки «Изменения» (*Change Notes*) первого релиза `v1.0.0`.
-- **`scripts/Prepare-Workshop.ps1`** и **`scripts/Interactive-Workshop-Upload.cmd`** — автоматический валидатор 12 правил Steam Workshop, сборщик чистого архива `Dist/RimTurbo-v1.0.0.zip` и безопасный стейджинг для встроенного загрузчика RimWorld.
+- **`LoadFolders.xml`, `1.7/Assemblies/RimTurbo.dll`, `1.7/Defs/`, `Languages/`** — полный релизный комплект (`English` + `Русский` + `简体中文`).
+- **`Workshop/STEAM_DESCRIPTION_RU.bbcode`** — описание в разметке **Steam BBCode** для русской версии страницы (с заголовками, списками и таблицей реальных замеров TPS).
+- **`Workshop/STEAM_DESCRIPTION_EN.bbcode`** — описание для английской версии страницы; она же показывается всем языкам без отдельного перевода.
+- **`Workshop/STEAM_DESCRIPTION_ZH.bbcode`** + **`Workshop/STEAM_TITLE_ZH.txt`** — описание и отдельное название (`RimTurbo 1.7 - 性能优化模组 (Performance Mod)`) для китайской (упрощённой) версии страницы (язык Steam `schinese`).
+- **`Workshop/CHANGELOG_vX.Y.Z.txt`** — готовый текст для вкладки «Изменения» (*Change Notes*) каждого релиза (с `v1.3.0` — блоки `[RU]`, `[EN]`, `[ZH]`).
+- **`scripts/Prepare-Workshop.ps1`** и **`scripts/Interactive-Workshop-Upload.cmd`** — автоматический валидатор 12 правил Steam Workshop (включая 100% паритет ключей EN/RU/ZH и размер всех трёх описаний), сборщик чистого архива `Dist/RimTurbo-vX.Y.Z.zip` и безопасный стейджинг для встроенного загрузчика RimWorld.
+- **`scripts/Sync-Workshop-Card.ps1`** — обновление мода и карточки напрямую через SteamUGC с проверкой результата (см. раздел 5).
 
 ---
 
@@ -45,7 +47,7 @@ powershell -ExecutionPolicy Bypass -File scripts\Prepare-Workshop.ps1 -Interacti
 Скрипт:
 1. Пересоберёт свежую детерминированную `Release`-версию `RimTurbo.dll` (`0` ошибок, `0` предупреждений, без локальных путей сборки).
 2. Проверит все 12 требований RimWorld 1.7 и Steamworks (`About.xml`, `Preview.png < 1 MB`, `ModIcon.png`, `LoadFolders.xml`, локализации, отсутствие мусорных файлов и корректность BBCode).
-3. Упакует эталонную копию релиза в `Dist\RimTurbo-v1.0.0.zip` (со стандартными кроссплатформенными путями `/`).
+3. Упакует эталонную копию релиза в `Dist\RimTurbo-vX.Y.Z.zip` (со стандартными кроссплатформенными путями `/`).
 4. Переведёт папку `Mods\RimTurbo` в чистый релизный вид (`~1.6 МБ`) и будет ждать нажатия `Enter`. **Оставьте это окно открытым на время загрузки в игре** (при нажатии `Enter`, `Ctrl+C` или даже закрытии окна крестиком `[X]` скрипт автоматически вернёт `.git` и исходники на место; на случай аварийного отключения питания во временной папке `.rimturbo-workshop-dev-backup\Restore-Dev.cmd` создаётся кнопка восстановления в 1 клик).
 
 ### Шаг 2. Загрузите мод из меню самой игры RimWorld 1.7
@@ -84,6 +86,7 @@ git push
    - Нажмите **«Изменить название и описание»** (*Edit title & description*).
    - **Важно:** Steam использует вкладку **English** как базовый язык по умолчанию для всего мира (США, Европа, Азия и любые языки без отдельного перевода). Поэтому сначала выберите в выпадающем списке языка **English**, укажите заголовок `RimTurbo 1.7`, вставьте содержимое **`Workshop\STEAM_DESCRIPTION_EN.bbcode`** и сохраните.
    - Затем в том же редакторе переключите выпадающий список языка на **Русский** (*Russian*), укажите заголовок `RimTurbo 1.7`, вставьте содержимое **`Workshop\STEAM_DESCRIPTION_RU.bbcode`** и сохраните. Теперь игрокам с русским языком Steam автоматически покажет русскую карточку мода, а всем остальным регионам мира — английскую!
+   - Аналогично выберите **简体中文** (*Simplified Chinese*), укажите заголовок из **`Workshop\STEAM_TITLE_ZH.txt`** и вставьте **`Workshop\STEAM_DESCRIPTION_ZH.bbcode`**. *(Всё это автоматически делает `Sync-Workshop-Card.ps1` — см. раздел 5.)*
 3. **Заполните вкладку «Изменения» (*Change Notes*):**
    - Перейдите во вкладку *Изменения* → *Редактировать* рядом с первой загрузкой и вставьте текст из **`Workshop\CHANGELOG_v1.0.0.txt`**.
 4. **Добавьте скриншоты и откройте доступ:**
@@ -93,19 +96,37 @@ git push
 
 ---
 
-## 5. Как выпускать обновления (`1.0.1`, `1.1.0` и т.д.)
+## 5. Как выпускать обновления (`1.3.0`, `1.4.0` и т.д.)
 
-Благодаря сохранённому `About\PublishedFileId.txt` обновить карточку мода (обложку `About\Preview.png`, релизный пакет `Dist\RimTurbo` и оба региональных описания `English` + `Русский`) можно **в одну команду вообще без запуска игры** (при запущенном клиенте Steam и закрытом RimWorld):
+### 5.1. Чек-лист релиза
+1. Поднимите `<modVersion>` в `About\About.xml` (и бейдж версии в `README.md` / `README.en.md`).
+2. **Письмо «Что нового»:** добавьте строку `new Entry("X.Y.Z", "ГГГГ-ММ-ДД")` в начало `ChangelogNotifier.Entries` и ключ `RimTurbo_Changelog_X_Y_Z` (3–6 пунктов для игрока, без технических терминов) во все три файла `Languages\*\Keyed\RimTurbo_Keys.xml`. Для чистого хотфикса ключ можно не добавлять — письмо не появится.
+3. Обновите `CHANGELOG.md` и создайте `Workshop\CHANGELOG_vX.Y.Z.txt` (блоки `[RU]` / `[EN]` / `[ZH]`, `< 8 000` байт).
+4. Соберите и прогоните тесты на трёх языках: `Run-Benchmark.ps1 -Mode edgecases` без `-Language`, с `-Language "Russian (Русский)"` и с `-Language "ChineseSimplified (简体中文)"`, плюс контрольный `-Mode optimized -Ticks 2500`.
+5. `scripts\Prepare-Workshop.ps1 -ValidateOnly` — все 12 проверок должны пройти.
+6. Слейте `experimental` в `main`, поставьте тег `vX.Y.Z`, запушьте ветки и тег.
+7. Залейте обновление в Steam (5.2), затем создайте GitHub-релиз с тем же архивом: `gh release create vX.Y.Z Dist\RimTurbo-vX.Y.Z.zip --title "RimTurbo 1.7 — vX.Y.Z" --notes-file Workshop\CHANGELOG_vX.Y.Z.txt`.
+8. Если после шага 7 `git status` показывает изменённый `RimTurbo.dll` (скрипт заливки пересобирает сборку), закоммитьте его — именно эта DLL ушла в Steam и в архив.
+
+### 5.2. Заливка в Steam одной командой
+Благодаря сохранённому `About\PublishedFileId.txt` обновить мод и карточку (обложку `About\Preview.png`, релизный пакет `Dist\RimTurbo`, три региональных описания `English` + `Русский` + `简体中文` и китайское название) можно **в одну команду без запуска игры** (при запущенном клиенте Steam и закрытом RimWorld):
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\Sync-Workshop-Card.ps1
+powershell -ExecutionPolicy Bypass -File scripts\Sync-Workshop-Card.ps1 -ChangeNoteFile Workshop\CHANGELOG_vX.Y.Z.txt
 ```
-*(Если нужно обновить только обложку и EN/RU описания без перезаливки файлов мода, добавьте флаг `-MetadataOnly -SkipBuild`).*
+Что делает скрипт:
+1. Вызывает `Prepare-Workshop.ps1` (сборка, 12 проверок, `Dist\RimTurbo` и `Dist\RimTurbo-vX.Y.Z.zip`).
+2. Отправляет региональные версии страницы: `russian` (описание RU) → `schinese` (описание ZH + название из `STEAM_TITLE_ZH.txt`) → `english` (описание EN + обложка + файлы мода + Change Notes как последняя ревизия).
+3. Проверяет живую страницу на `english`, `russian`, `schinese` и `german` (последний должен получить английскую версию): точное совпадение названия и описания, видимость, зависимость от Harmony, а также SHA-256 обложки на CDN Steam.
 
-Либо классическим способом через меню игры:
+*(Если нужно обновить только обложку, названия и описания без перезаливки файлов мода, добавьте флаг `-MetadataOnly -SkipBuild`).*
+
+> **Важно:** в Windows PowerShell 5.1 не перенаправляйте вывод скрипта (`2>&1`, `*>&1`, `| Select-String`). Служебная строка Steam `Setting breakpad minidump AppID` пишется в stderr, при перенаправлении считается ошибкой (`$ErrorActionPreference = "Stop"`), и скрипт останавливается до отправки чего-либо в Steam.
+
+### 5.3. Или классическим способом через меню игры
 1. Обновите номер `<modVersion>` в `About\About.xml` и код мода.
 2. При закрытом RimWorld запустите `scripts\Interactive-Workshop-Upload.cmd`.
 3. Запустите игру и в меню **Моды → RimTurbo 1.7 → Расширенные настройки... (`Advanced...`)** нажмите кнопку **«Обновить в Мастерской Steam» (`Update on Steam Workshop`)**.
    *(Примечание: в `Verse.Steam.Workshop.SetWorkshopItemDataFrom` вызов `SetItemDescription` выполняется только при первом создании элемента (`if (creating)`), поэтому при обновлении RimWorld **не перезаписывает** ваши BBCode-описания и скриншоты на странице Steam — обновляются только файлы мода и превью!)*
 4. Нажмите `Enter` в окне скрипта для возврата dev-файлов.
 
-> **Когда решите открыть GitHub-репозиторий (`Public`):** раскомментируйте тег `<url>https://github.com/Arthur32132/RimTurbo</url>` в `About\About.xml` — тогда в меню модов RimWorld появится активная кнопка перехода на GitHub.
+> **GitHub:** репозиторий открыт (`Public`), тег `<url>https://github.com/Arthur32132/RimTurbo</url>` в `About\About.xml` активен — в меню модов RimWorld есть кнопка перехода на GitHub.

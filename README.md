@@ -65,6 +65,12 @@
 - Живой оверлей **`RimTurbo ВКЛ | TPS | мс/тик | FPS | Пешек`** над кнопками скорости в правом нижнем углу и опция снятия лимита 900 TPS на 4-й скорости (**Ultrafast Boost**).
 - Полная **русская**, **английская** и **китайская (упрощённая, `简体中文`)** локализация всех меню, подсказок и сценария (100% паритет ключей + `DefInjected`).
 
+### 6. Письмо «Что нового» после обновлений (`ChangelogNotifier`, `v1.3.0`)
+- После обновления мода в списке событий справа появляется **одно золотое письмо** с кратким списком изменений — без звука, без автопаузы и без мигания. ЛКМ открывает компактное окно с изменениями всех пропущенных версий (метка «НОВОЕ», кнопки «Вся история», «Настройки мода», «Подробно (Steam)»), ПКМ — скрывает письмо.
+- Письмо **никогда не попадает в `.rws`**: оно не добавляется в архив писем и временно изымается из `LetterStack` на время сохранения. Состояние «просмотрено» (`lastSeenChangelogVersion`) хранится в настройках мода.
+- Отключается галочкой в настройках мода; там же кнопка «Открыть список изменений». Во всех режимах бенчмарков письмо не показывается.
+- Тексты изменений — ключи `RimTurbo_Changelog_X_Y_Z` в `Keyed` (EN / RU / ZH). Версия без такого ключа (чистый хотфикс) просто тихо отмечается просмотренной.
+
 ---
 
 ## Результаты замеров производительности
@@ -107,7 +113,9 @@
 RimTurbo/
 ├── 1.7/
 │   ├── Assemblies/                  # Скомпилированная Release-сборка RimTurbo.dll (+ portable PDB)
-│   └── Defs/Scenarios/              # Стартовый сценарий «Экспедиция: 100 колонистов»
+│   └── Defs/
+│       ├── Scenarios/               # Стартовый сценарий «Экспедиция: 100 колонистов»
+│       └── LetterDefs/              # Золотое письмо «Что нового» (без звука и мигания)
 ├── About/
 │   ├── About.xml                    # Метаданные мода, зависимости и порядок загрузки
 │   ├── Preview.png                  # Баннер для Steam Workshop и менеджера модов (1024x576, < 1 МБ)
@@ -118,24 +126,26 @@ RimTurbo/
 │   └── ChineseSimplified/           # Полная китайская (упрощённая) локализация (Keyed + DefInjected сценария)
 ├── Source/RimTurbo/
 │   ├── Core/                        # Пул P-ядер, ParallelPreTickEngine, кэши и алгоритмические патчи
-│   ├── UI/                          # Группировка портретов ColonistBarGrouping
+│   ├── UI/                          # Группировка портретов ColonistBarGrouping и письмо «Что нового» ChangelogNotifier
 │   ├── Work/                        # Математическое авто-назначение работ WorkAutoAssigner
-│   ├── Benchmarks/                  # Встроенный BenchmarkRunner, DeepTickProfiler и 52 автотеста
+│   ├── Benchmarks/                  # Встроенный BenchmarkRunner, DeepTickProfiler и 58 автотестов
 │   ├── RimTurboMod.cs               # Точка входа мода и инициализация Harmony
 │   ├── RimTurboSettings.cs          # Окно настроек мода и сериализация Scribe
 │   └── RimTurbo.csproj              # Проект сборки (.NET / Release / Optimize)
 ├── Benchmarks/
-│   └── Run-Benchmark.ps1            # CLI-скрипт прогона бенчмарков и 52 edge-case тестов
+│   └── Run-Benchmark.ps1            # CLI-скрипт прогона бенчмарков и 58 edge-case тестов (в т.ч. на заданном языке игры)
 ├── Workshop/
-│   ├── STEAM_DESCRIPTION_RU.bbcode  # Готовое описание для страницы Steam Workshop (RU, BBCode)
-│   ├── STEAM_DESCRIPTION_EN.bbcode  # Готовое описание для вкладки английского языка в Steam (EN, BBCode)
-│   └── CHANGELOG_v1.1.0.txt         # Готовый текст списка изменений актуального релиза v1.1.0 для Steam
+│   ├── STEAM_DESCRIPTION_RU.bbcode  # Описание для русской версии страницы Steam Workshop (BBCode)
+│   ├── STEAM_DESCRIPTION_EN.bbcode  # Описание для английской версии (она же — глобальный fallback для всех остальных языков)
+│   ├── STEAM_DESCRIPTION_ZH.bbcode  # Описание для китайской (упрощённой) версии страницы (Steam `schinese`)
+│   ├── STEAM_TITLE_ZH.txt           # Отдельное название китайской страницы Workshop
+│   └── CHANGELOG_vX.Y.Z.txt         # Текст «Изменений» (Change Notes) для Steam на каждый релиз (RU / EN / ZH)
 ├── scripts/
 │   ├── Prepare-Workshop.ps1         # Валидатор, упаковщик релиза и безопасный стейджинг для Workshop
-│   ├── Sync-Workshop-Card.ps1       # Прямая синхронизация обложки, пакета и EN/RU описаний в SteamUGC
+│   ├── Sync-Workshop-Card.ps1       # Прямая синхронизация обложки, пакета, EN/RU/ZH описаний и названий в SteamUGC
 │   └── Interactive-Workshop-Upload.cmd # Запуск безопасной публикации в Steam Workshop в один клик
 ├── docs/
-│   ├── ARCHITECTURE.md              # Подробное техническое описание всех 15 подсистем
+│   ├── ARCHITECTURE.md              # Подробное техническое описание всех подсистем
 │   ├── BENCHMARKS.md                # Полный отчёт инструментальных замеров 1.6 vs 1.7 vs RimTurbo
 │   └── STEAM_WORKSHOP.md            # Пошаговая инструкция по выпуску и обновлению в Мастерской Steam
 └── LoadFolders.xml
@@ -157,10 +167,13 @@ dotnet build Source\RimTurbo\RimTurbo.csproj -c Release `
   -p:HarmonyDir="C:\Program Files (x86)\Steam\steamapps\workshop\content\294100\2009463077\1.7\Assemblies"
 ```
 
-### Запуск 52 автоматических in-engine тестов и бенчмарков
+### Запуск 58 автоматических in-engine тестов и бенчмарков
 ```powershell
-# Полный прогон 52 интеграционных и граничных тестов внутри движка RimWorld 1.7:
+# Полный прогон 58 интеграционных и граничных тестов внутри движка RimWorld 1.7:
 powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Tag verify
+
+# То же самое, но с игрой на другом языке (проверка Keyed + DefInjected; имя — как у папки в Data\Core\Languages):
+powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Tag verify_zh -Language "ChineseSimplified (简体中文)"
 
 # Замер производительности оптимизированной сборки (2500 тиков Ultrafast):
 powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode optimized -Save Bench100_Colony -Ticks 2500 -Warmup 150
@@ -177,12 +190,13 @@ powershell -ExecutionPolicy Bypass -File scripts\Prepare-Workshop.ps1 -Interacti
 ```
 *(или дважды кликните `scripts\Interactive-Workshop-Upload.cmd`)*
 
-Скрипт проверит все 12 требований Steam Workshop, соберёт чистый релизный архив `Dist\RimTurbo-v1.1.0.zip`, временно вынесет `.git` и dev-папки из `Mods\RimTurbo` на время нажатия кнопки **«Расширенные настройки... → Загрузить в Мастерскую Steam»** в игре, а затем мгновенно вернёт весь рабочий репозиторий на место, сохранив выданный Steam идентификатор `About\PublishedFileId.txt`.
+Скрипт проверит все 12 требований Steam Workshop, соберёт чистый релизный архив `Dist\RimTurbo-vX.Y.Z.zip`, временно вынесет `.git` и dev-папки из `Mods\RimTurbo` на время нажатия кнопки **«Расширенные настройки... → Загрузить в Мастерскую Steam»** в игре, а затем мгновенно вернёт весь рабочий репозиторий на место, сохранив выданный Steam идентификатор `About\PublishedFileId.txt`.
 
-Для последующих обновлений обложки `About\Preview.png`, релизного пакета и обоих региональных описаний (`English` + `Русский`) напрямую через Steamworks UGC без запуска игры:
+Для последующих обновлений обложки `About\Preview.png`, релизного пакета и всех региональных описаний (`English` + `Русский` + `简体中文` со своим названием) напрямую через Steamworks UGC без запуска игры:
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\Sync-Workshop-Card.ps1
+powershell -ExecutionPolicy Bypass -File scripts\Sync-Workshop-Card.ps1 -ChangeNoteFile Workshop\CHANGELOG_vX.Y.Z.txt
 ```
+> **Важно:** не перенаправляйте вывод скрипта (`2>&1`, `*>&1`) в Windows PowerShell 5.1 — служебная строка Steam в stderr тогда считается ошибкой, и скрипт останавливается до отправки.
 
 Подробная пошаговая инструкция с готовыми BBCode-описаниями — в [**`docs/STEAM_WORKSHOP.md`**](docs/STEAM_WORKSHOP.md).
 

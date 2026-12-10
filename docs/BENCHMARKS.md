@@ -56,6 +56,22 @@
 
 ---
 
+## 4.1. 60-секундные оконные прогоны `Lab100` (сценарий «Экспедиция», 3 мира, `v1.2.0+`)
+
+Режим: `1920×1080` в окне, Ultrafast без потолка, фиксированные `60` секунд реального времени (`-DurationSeconds 60 -Windowed`). Учитываются только лагерные сейвы `*_Camp`, где все 100 колонистов живы до конца прогона в обоих режимах:
+
+| Мир | Vanilla `1.7` (E2E / Pure Sim) | **RimTurbo** (E2E / Pure Sim) | Ускорение E2E |
+|---|---:|---:|---|
+| `Lab100_World1_Temperate_Camp` | `1 157 / 1 382 TPS` | **`2 705 / 3 180 TPS`** | **`2.34x`** |
+| `Lab100_World2_Boreal_Camp` | `1 305 / 1 532 TPS` | **`3 100 / 3 535 TPS`** | **`2.38x`** |
+| `Lab100_World3_Desert_Camp` | `1 460 / 1 710 TPS` | **`3 559 / 4 016 TPS`** | **`2.44x`** |
+
+> **Методическая оговорка.** Прогоны `*_Arrival` с фиксированным временем **не используются для сравнения**: за те же 60 секунд оптимизированная версия проматывает 4–10 игровых дней вместо 1.7–2.2, стартовый запас еды заканчивается и колонисты гибнут от голода (`100 → 2–27`). Меньше пешек — быстрее тик, поэтому такие множители (до «`4.5x`») завышены. Корректное сравнение — по одинаковому числу тиков или на сейвах, где число пешек не меняется. Также учтите, что ванильный `TickManagerUpdate` тикает не дольше `45.45 мс` за кадр, поэтому ~15% реального времени на Ultrafast уходит на отрисовку кадра в обоих режимах.
+
+**Контроль регрессий `v1.3.0`:** `Bench100_Colony`, `2 500` тиков, Ultrafast — **`842.5 TPS`** E2E (`1 006.6` Pure Sim, `0.993 мс/тик`, `0` ошибок, `100 → 100` колонистов) против `816.5 TPS` в `v1.1.0`.
+
+---
+
 ## 5. Паритет симуляции (`simulationParity`)
 
 Сравнение контрольных метрик жизнедеятельности колонии между чистой игрой и оптимизированным прогоном подтверждает отсутствие потерь логики (`0` ошибок во всех прогонах):
@@ -65,14 +81,17 @@
 
 ---
 
-## 6. Автоматический набор из 29 тестов корректности и граничных случаев
+## 6. Автоматический набор из 58 тестов корректности и граничных случаев
 
 Запускается командой:
 ```powershell
 powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony
+
+# Тот же набор с игрой на другом языке (полное имя папки из Data\Core\Languages):
+powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Language "ChineseSimplified (简体中文)"
 ```
 
-Все **29 / 29** in-engine тестов проходят с `errorCount = 0`:
+Все **58 / 58** in-engine тестов проходят с `errorCount = 0` на английском, русском и китайском (упрощённом) языке игры (`v1.3.0`):
 1. `1_MasterToggleLiveSwitch` — горячее переключение главного рубильника оптимизаций на живой колонии из 100 пешек.
 2. `2_WorkerThreadConfigurations` — работа при `1` потоке (только Main), `Auto` P-cores и кастомном числе воркеров.
 3. `3_SaveAndClearCachesEpochReset` — сохранение игры и полный сброс эпох кэшей без рассинхронизации.
@@ -102,3 +121,32 @@ powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edge
 27. `27_MultiBuilderConstructFinishFrameAndImpassableStartParallelSafety` — потокобезопасность одновременной достройки непроходимой стены 16 строителями.
 28. `28_BuildRoofFloodFillerMeditateDangerAndHaulToContainerParallelSafety` — потокобезопасность постройки крыши (`FloodFiller`), медитации и очередей переноски в контейнеры.
 29. `29_PageConfigureStartingPawns100LiveImGuiViewportCullingAndRandomize` — отсечение невидимых портретов (`viewport culling`), прокрутка и рандомизация слотов `0..99` в окне настройки 100 стартовых пешек.
+30. `30_AlertsReadoutEveryFrameNoCriticalAlertSpamAtHighSpeed` — нет повторного звука критической тревоги на Speed 3/4 (`Alert_Critical` обновляется каждый кадр).
+31. `31_ColonistBarExternalHarmonyModCompatibility` — `ColonistBar` уступает внешним Harmony-патчам модов панели колонистов.
+32. `32_FastStatCacheExternalHarmonyPostfixFacilityPowerAndAbstractShortHash` — сохранение чужих постфиксов `StatWorker`, инвалидация `CompFacility` по питанию, иммунитет к коллизиям `shortHash`.
+33. `33_NoPendingNegKeyPoisonOnDisabledWorkGiverAndRottingVsFreshHaulCache` — негативный кэш сканеров не «отравляется» отключёнными `WorkGiver`, свежая и гниющая еда различаются при переноске.
+34. `34_HeatedGreenhouseColdCornerCellAndRegionBoundedClosestThingReachable` — посев в отапливаемой теплице с холодным углом и границы `searchRegionsMax`.
+35. `35_MapDeinitCacheCleanupAndMultiMapPathFinderColliderIsolation` — очистка кэшей закрытых карт и изоляция коллайдеров `PathFinder` между картами.
+36. `36_ModCompatibilityLogicalFloorsDetectionAnd3DSafeModeSimulation` — обнаружение `dd.Logical Floors` и симуляция в 3D safe mode.
+37. `37_OdysseyGravshipPostSwapMapAndColonistBarAutoCollapse` — взлёт/посадка гравикорабля: мгновенная инвалидация характеристик и мыслей, стены корпуса, шлюзы, авто-сворачивание панели на 70+ пешках.
+38. `38_Wave1And2BestAttackTargetMeleeRangedAndStyleIndexParity` — паритет выбора целей ближнего/дальнего боя и индекса стиля.
+39. `39_Wave1And2WorkerIntervalPatherTransitionInfecterAndRegionParity` — паритет интервалов на воркерах, переходов клеток `PatherTick`, заражений и регионов.
+40. `40_ReviewAuditParityAndHarmonyRegressions` — регрессии из ревью: паритет и Harmony-фолбэки.
+41. `41_MapWorldPlantTickLongParityAndWorldPawnsStress` — паритет `Plant.TickLong`, мировых тиков и стресс `WorldPawns`.
+42. `42_Stage2AdversarialAuditRegressions` — регрессии адверсариального аудита (снег/песок при загрузке, `RoomFreezeableCache`, инвалидация Ideo / WorldPathGrid / MapComp).
+43. `43_ModdedLookupsParityAndStress` — паритет и стресс `O(1)` поиска `Hediff` / `Gene` / `Skill` / `Need`.
+44. `44_SimplePoolWorkerConcurrencyStress` — гонки `SimplePool` и `GenAdjFast` на воркерах.
+45. `45_SpatialChunkDrawParityAndStress` — паритет и стресс отсечения отрисовки чанками `16×16`.
+46. `46_SpatialChunkGenClosestParityAndStress` — паритет и стресс поиска `GenClosest` по чанкам (`IHaulSource`, приоритеты).
+47. `47_Stage5MulticoreConcurrencyHardening` — усиленная многопоточная проверка ядра.
+48. `48_Stage5ParityCompatAndMultiMapHardening` — паритет, совместимость и мульти-карта.
+49. `49_WaylithConcurrentWorkerIsolation` — изоляция фоновых задач Waylith от воркеров RimTurbo.
+50. `50_MultiFloorLogicalFloorsCompleteBypass` — полный обход быстрых путей при `dd.Logical Floors` (двери нижних этажей, края крыш 2-го этажа).
+51. `51_PathFinderGatherDataSameTickAreaDelta` — сохранение `AreaSource.areaToDeltas` при повторном `GatherData` в том же тике.
+52. `52_SunlightAffecterOdysseyAnimalVacuumAndForcedBill` — `ConditionalStatAffecter_InSunlight`, животные в вакууме *Odyssey*, причины отказа приоритетных заказов.
+53. `53_FrameSilhouetteCacheParityInvalidationBypassAndMicroBench` — паритет, инвалидация и микробенч кэша силуэтов.
+54. `54_FrameSectionDrawCacheParityInvalidationBypassAndMicroBench` — паритет, инвалидация и микробенч кэша слоёв секций карты.
+55. `55_FrameThingOverlaysAndPawnGuiParityInvalidationBypassAndMicroBench` — паритет, инвалидация и микробенч зум-фильтра оверлеев.
+56. `56_LabDurationAntiPauseAndAutoLetterHardening` — стенд `Lab100`: защита от пауз, автописем и автосейва в 60-секундных прогонах.
+57. `57_DualGrazingSameTickEndOrFailParity` — повторная проверка `EndOrFail` при уничтожении/поедании/резервировании цели в том же тике (два пасущихся животных на одной траве и др.).
+58. `58_ChangelogLetterVersionLogicBenchGuardAndSaveExclusion` — письмо «Что нового»: логика версий, запрет в бенчмарках, вставка без архива, исключение из `.rws`, ключи и `DefInjected` на активном языке.

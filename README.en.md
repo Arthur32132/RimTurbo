@@ -61,6 +61,11 @@ Rather than throttling pawn AI or skipping gameplay ticks, **RimTurbo 1.7** acce
    - Bottom-right live `TPS / ms/tick / FPS / Pawns` HUD overlay and optional **Uncapped Speed 4 (`Ultrafast Boost`)**.
    - Full **English**, **Russian (`Русский`)** and **Simplified Chinese (`简体中文`)** localization (100% keyed parity + `DefInjected`).
 
+6. **Unobtrusive "What's New" Letter After Updates (`ChangelogNotifier`, `v1.3.0`)**
+   - After a mod update, a single gold letter appears in the right-hand letter stack — no sound, no auto-pause, no flashing. Left-click opens a compact dialog with player-facing notes for every skipped version (`NEW` tag, *Full history*, *Mod settings* and *Details (Steam)* buttons); right-click dismisses it.
+   - **Never written to `.rws`:** the letter is not archived and is detached from `LetterStack` while saving. The seen state (`lastSeenChangelogVersion`) lives in mod settings.
+   - Toggleable in Mod Settings (plus an *Open Changelog* button); suppressed in all benchmark modes. Notes are `Keyed` entries `RimTurbo_Changelog_X_Y_Z` (EN / RU / ZH); a version without an entry (pure hotfix) is silently marked as seen.
+
 ---
 
 ## Benchmark Summary (`Core + All 5 Official DLCs`, `0` Simulation Errors)
@@ -89,15 +94,34 @@ Rather than throttling pawn AI or skipping gameplay ticks, **RimTurbo 1.7** acce
 # Compile Release assembly into 1.7/Assemblies/RimTurbo.dll:
 dotnet build Source\RimTurbo\RimTurbo.csproj -c Release
 
-# Run all 52 in-engine edge-case & simulation-parity tests:
+# Run all 58 in-engine edge-case & simulation-parity tests:
 powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Tag verify
 
-# Validate & package a clean ~1.6 MB Steam Workshop release bundle:
+# Same suite with the game running in another language (full folder name from Data\Core\Languages):
+powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Tag verify_zh -Language "ChineseSimplified (简体中文)"
+
+# Validate & package a clean ~1.8 MB Steam Workshop release bundle (Dist\RimTurbo-vX.Y.Z.zip):
 powershell -ExecutionPolicy Bypass -File scripts\Prepare-Workshop.ps1
 
-# Sync Preview.png, release bundle, and localized EN/RU descriptions directly to Steam Workshop:
-powershell -ExecutionPolicy Bypass -File scripts\Sync-Workshop-Card.ps1
+# Sync Preview.png, release bundle, EN/RU/ZH descriptions and the Chinese title directly to Steam Workshop
+# (do NOT redirect output with 2>&1 in Windows PowerShell 5.1 — Steam's stderr banner is treated as an error):
+powershell -ExecutionPolicy Bypass -File scripts\Sync-Workshop-Card.ps1 -ChangeNoteFile Workshop\CHANGELOG_vX.Y.Z.txt
 ```
+
+## Repository Layout
+
+| Path | Contents |
+|---|---|
+| `1.7/Assemblies/` | Release `RimTurbo.dll` (+ portable PDB) |
+| `1.7/Defs/` | "Expedition: 100 Colonists" scenario and the silent "What's new" `LetterDef` |
+| `Languages/English`, `Russian`, `ChineseSimplified` | `Keyed` UI strings (100% parity) + scenario `DefInjected` |
+| `Source/RimTurbo/Core/` | P-core pool, `ParallelPreTickEngine`, caches and algorithmic patches |
+| `Source/RimTurbo/UI/`, `Work/` | `ColonistBarGrouping`, `ChangelogNotifier`, `WorkAutoAssigner` |
+| `Source/RimTurbo/Benchmarks/` | `BenchmarkRunner` (58 in-engine tests), `DeepTickProfiler`, scenario builder |
+| `Benchmarks/Run-Benchmark.ps1` | CLI for baseline / optimized / profile / fps / edgecases runs (`-Language` supported) |
+| `Workshop/` | Steam descriptions (`STEAM_DESCRIPTION_EN/RU/ZH.bbcode`), Chinese title (`STEAM_TITLE_ZH.txt`), per-release change notes (`CHANGELOG_vX.Y.Z.txt`) |
+| `scripts/` | `Prepare-Workshop.ps1` (12-point validator & packager), `Sync-Workshop-Card.ps1` (SteamUGC sync with live verification) |
+| `docs/` | [`ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`BENCHMARKS.md`](docs/BENCHMARKS.md), [`STEAM_WORKSHOP.md`](docs/STEAM_WORKSHOP.md) (Russian) |
 
 ## License
 

@@ -31,6 +31,12 @@
 | **`FastThingCompPatches.cs`** | Предкомпилированное по `ThingDef.shortHash` расписание `DefCompSchedule`, содержащее только индексы тех `ThingComp`, которые реально переопределяют `CompTick` или `CompTickInterval`. |
 | **`OverlayAndSpeedPatches.cs`** | Снятие потолка `900 TPS` на 4-й скорости (`Ultrafast`), кэширование идеологических ролей `Precept_Role`, zero-alloc рендеринг иконок и подписей `ColonistBarColonistDrawer`, отсечение невидимых портретов (`viewport culling`) в окне `Page_ConfigureStartingPawns` для 100 стартовых пешек и отрисовка живого HUD-счётчика `TPS / мс / FPS / Пешек`. |
 | **`FieldAccess.cs`** | Типизированные быстрые делегаты и `[UnsafeAccessor]` для обращения к закрытым полям движка без накладных расходов `FieldInfo.GetValue` и боксинга. |
+| **`FastMapAndWorldPatches.cs`** | Однопроходный `Plant.TickLong`, кэши `SteadyEnvironmentEffects` / `TempTerrainManager` / `FreezeManager` (*Odyssey*), сброс шейдера ветра `WindManager` один раз за кадр, ускорения `FleckManager`, `WildPlantSpawner`, `PowerNet`, `Ideo`, `WorldObjectsHolder`, `WorldPathGrid`, `QuestManager`, `MapComponentTick` и плоский `WorldPawnGC`. |
+| **`SpatialChunkIndex.cs`** | Разбиение карты на чанки `16×16`: отсечение невидимых объектов в `DynamicDrawManager` (до `60×` на плотных картах) и кольцевой поиск `GenClosest` (до `21×`) с точным соблюдением порядка отрисовки, `IHaulSource` и приоритетов. |
+| **`FastModdedLookupsPatches.cs`** | `O(1)` таблицы по `Def.index` для `HediffSet`, `Pawn_GeneTracker`, `Pawn_SkillTracker`, `Pawn_NeedsTracker` с проверкой `List<T>._version` (прямые мутации списков модами остаются корректными). |
+| **`WorkerThreadSafetyAuditor.cs`** | Рекурсивный IL-аудит графа вызовов (`MaxDepth = 24`) при старте: `ThoughtWorker`, предикаты `Toil`, цепочки `StatWorker` / `StatPart` допускаются на воркеры только при доказанной потокобезопасности (fail-closed). |
+| **`FastFrameRenderPatches.cs`** | Рендер и FPS: zero-boxing силуэты пешек на отдалении, кэш активных слоёв секций карты (`Section.DrawSection`, `SunShadows`) и зум-фильтрация `ThingOverlaysOnGUI` / `Pawn.DrawGUIOverlay`. |
+| **`ModCompatibility.cs`** | Детектор многоэтажных модов (`dd.Logical Floors` / `MultiFloors`) и внешних Harmony-патчей на те же методы: при обнаружении соответствующие быстрые пути уступают ванильному коду. |
 
 ---
 
@@ -50,9 +56,24 @@
   - **Другие карты и караваны:** автоматические чипы `Карта: ...` и `Караван: ...` с быстрым переходом камеры.
 - Все подписи, ширины чипов и делегаты подсказок кэшируются внутри `GroupBucket` и пересчитываются только при изменении состава группы, масштаба интерфейса (`Prefs.UIScale`) или языка игры.
 
+#### `ChangelogNotifier.cs` — Письмо «Что нового» после обновления (`v1.3.0`)
+- **Когда показывается:** Harmony-постфикс `Game.FinalizeInit` → `LongEventHandler.ExecuteWhenFinished` → `TryPostLetter()`. Если `ModMetaData.ModVersion` новее `lastSeenChangelogVersion` из настроек мода, считается список пропущенных версий (`ComputePending`, не более 6). Пустой `lastSeen` (новая установка) → приветствие + только текущая версия. В любом `BenchMode` письмо не создаётся.
+- **Как показывается:** `ChangelogLetter : Letter` добавляется напрямую в `LetterStack.LettersListForReading` (минуя `ReceiveLetter`): без звука, автопаузы, записи в `Archive` и расхода `UniqueIDsManager`. `LetterDef` `RimTurbo_ChangelogLetter` — золотой, без мигания и подпрыгивания. ЛКМ открывает `Dialog_RimTurboChangelog`, ПКМ убирает письмо; оба действия вызывают `MarkSeen()` (запись `ModSettings.Write()`, а не `.rws`).
+- **Безопасность сохранений:** префикс `LetterStack.ExposeData` (только `Scribe.mode == Saving`) временно изымает `ChangelogLetter` из списка, а `Finalizer` возвращает его на ту же позицию даже при исключении. Мод по-прежнему не пишет в сейв ничего своего.
+- **Тексты:** список `Entries` (версия + дата, от новой к старой) и ключи `RimTurbo_Changelog_X_Y_Z` в `Keyed`. Порядок поиска текста: активный язык → английский `Keyed` (для языков без перевода). Версия без ключа не показывается и тихо отмечается просмотренной.
+- **При каждом релизе:** добавить строку в `Entries` и ключ `RimTurbo_Changelog_X_Y_Z` во все три файла `Keyed` (паритет проверяет `Prepare-Workshop.ps1`).
+
 ---
 
-### 2.3. Встроенный профилировщик и тестовый стенд (`RimTurbo.Benchmarks`)
+### 2.3. Локализация (`Languages/`)
+- **Языки:** `English` (эталонный набор ключей), `Russian`, `ChineseSimplified` (`简体中文`). Папки названы по legacy-имени языка RimWorld (`ChineseSimplified` сопоставляется с `ChineseSimplified (简体中文)`).
+- **Состав:** `Keyed/RimTurbo_Keys.xml` (весь UI, настройки, письмо и тексты изменений) + `DefInjected/ScenarioDef` для сценария `RimTurbo_Colony100`.
+- **Фолбэки в коде:** `WorkAutoAssigner.Tr` / `TrFmt` возвращают встроенную английскую строку, если ключа нет в активном языке; `ChangelogNotifier.TryGetText` дополнительно читает английский `Keyed`.
+- **Проверка:** `Prepare-Workshop.ps1` требует 100% совпадения ключей EN/RU/ZH; тест `58` проверяет ключи и `DefInjected` на активном языке (запускать с `Run-Benchmark.ps1 -Language "..."`).
+
+---
+
+### 2.4. Встроенный профилировщик и тестовый стенд (`RimTurbo.Benchmarks`)
 - **`ColonyScenarioBuilder.cs`** — детерминированный генератор эталонных сохранений (`Bench100_Colony`, `Bench100_Raid`, `Bench100_DLC_MultiMap`, а также стартовых лагерей сценария `RimTurbo_Colony100` в 4 биомах).
-- **`BenchmarkRunner.cs`** — автоматический прогонщик режимов `baseline`, `optimized`, `profile` и `edgecases` (29 интеграционных проверок внутри живого движка RimWorld 1.7) с выгрузкой JSON-телеметрии (`End-to-End TPS`, `Pure Sim TPS`, `Mean / P50 / P95 / P99`, `FPS`, `simulationParity`, поквартальные окна `tickWindows2500`).
+- **`BenchmarkRunner.cs`** — автоматический прогонщик режимов `baseline`, `optimized`, `profile`, `fps` и `edgecases` (58 интеграционных проверок внутри живого движка RimWorld 1.7, в т.ч. на любом языке игры через `Run-Benchmark.ps1 -Language`) с выгрузкой JSON-телеметрии (`End-to-End TPS`, `Pure Sim TPS`, `Mean / P50 / P95 / P99`, `FPS`, `simulationParity`, поквартальные окна `tickWindows2500`).
 - **`DeepTickProfiler.cs`** — инструментальный профилировщик горячих методов симуляции и UI с экспортом Markdown-отчётов.
