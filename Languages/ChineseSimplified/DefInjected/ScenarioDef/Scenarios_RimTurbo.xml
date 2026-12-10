@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+
+  <!-- EN: Expedition: 100 Colonists -->
+  <RimTurbo_Colony100.label>远征：100 名殖民者</RimTurbo_Colony100.label>
+  <!-- EN: A full hundred-strong colonial expedition arrives together on an untamed rimworld to establish a major settlement from day one. You command 100 colonists equipped with 600 packaged survival meals and foundational camp supplies — engineered for smooth large-scale high-TPS gameplay with RimTurbo 1.7. -->
+  <RimTurbo_Colony100.description>一支整整百人的殖民远征队一同登陆一颗未开化的边缘世界，从第一天起就要建立一座大型定居点。你将指挥 100 名殖民者，携带 600 份包装生存餐和基础建营物资——专为配合 RimTurbo 1.7 进行流畅、高 TPS 的大规模殖民地游戏而设计。</RimTurbo_Colony100.description>
+  <RimTurbo_Colony100.scenario.name>远征：100 名殖民者</RimTurbo_Colony100.scenario.name>
+  <RimTurbo_Colony100.scenario.summary>直接以 100 名殖民者和 600 份包装生存餐开局——第一天就是大型 RimTurbo 殖民地。</RimTurbo_Colony100.scenario.summary>
+  <RimTurbo_Colony100.scenario.description>一支整整百人的殖民远征队一同登陆一颗未开化的边缘世界，从第一天起就要建立一座大型定居点。你将指挥 100 名殖民者，携带 600 份包装生存餐和基础建营物资——专为配合 RimTurbo 1.7 进行流畅、高 TPS 的大规模殖民地游戏而设计。</RimTurbo_Colony100.scenario.description>
+
+</LanguageData>

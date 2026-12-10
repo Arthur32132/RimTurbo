@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <!-- Work Tab Auto-Assign -->
+  <RimTurbo_AutoAssignBtn>自动分配</RimTurbo_AutoAssignBtn>
+  <RimTurbo_AutoAssignTip>为所有殖民者自动计算并设置最优的 1–4 级工作优先级。\n\n• 综合考虑技能、兴趣、身体能力（操作/视力/移动）以及是否持有远程武器。\n• 采用李嘉图比较优势 + 2-opt 交换平衡：每项工作都会由最强的专家获得 [1]，同时不会让全能型殖民者负担过重。\n• 为替补设置 [2]、为有兴趣的学徒设置 [3]，安排专职后勤（非专家的搬运/清洁设为 [1]），并关闭 [0] 无关的高技能手艺，避免做出劣质品并加快工作搜索。\n\n左键：均衡自动分配\n右键：选择分配模式</RimTurbo_AutoAssignTip>
+  <RimTurbo_AutoAssignPreset_Balanced>均衡分配（推荐）</RimTurbo_AutoAssignPreset_Balanced>
+  <RimTurbo_AutoAssignPreset_StrictTps>严格专精（50–100+ 人时 TPS 最高）</RimTurbo_AutoAssignPreset_StrictTps>
+  <RimTurbo_AutoAssignPreset_Passion>侧重兴趣与技能成长</RimTurbo_AutoAssignPreset_Passion>
+  <RimTurbo_AutoAssignDone>RimTurbo：已为 {0} 名殖民者设置最优优先级（{1} 项工作有 [1] 负责人，平均每人 {2} 项启用的工作）。</RimTurbo_AutoAssignDone>
+  <RimTurbo_AutoAssignNoPawns>RimTurbo：没有可分配工作的殖民者。</RimTurbo_AutoAssignNoPawns>
+
+  <!-- Colonist Bar Portrait Grouping -->
+  <RimTurbo_CB_ModeBtn>[{0}]</RimTurbo_CB_ModeBtn>
+  <RimTurbo_CB_ModeTip>殖民者头像分组（{0}）\n\n点击切换分组模式（职责、战斗、状态与心情、固定小队或原版），并设置警报自动展开。</RimTurbo_CB_ModeTip>
+  <RimTurbo_CB_Mode_Role>职责</RimTurbo_CB_Mode_Role>
+  <RimTurbo_CB_Mode_Combat>战斗</RimTurbo_CB_Mode_Combat>
+  <RimTurbo_CB_Mode_Status>状态</RimTurbo_CB_Mode_Status>
+  <RimTurbo_CB_Mode_Squads>小队</RimTurbo_CB_Mode_Squads>
+  <RimTurbo_CB_Mode_Vanilla>分组：关</RimTurbo_CB_Mode_Vanilla>
+  <RimTurbo_CB_Menu_ModeRole>按职责 / 工作专长分组</RimTurbo_CB_Menu_ModeRole>
+  <RimTurbo_CB_Menu_ModeCombat>按战斗 / 武器类型分组</RimTurbo_CB_Menu_ModeCombat>
+  <RimTurbo_CB_Menu_ModeStatus>按状态与心情分组</RimTurbo_CB_Menu_ModeStatus>
+  <RimTurbo_CB_Menu_ModeSquads>分为固定小队（{0}）</RimTurbo_CB_Menu_ModeSquads>
+  <RimTurbo_CB_Menu_ModeVanilla>不分组（原版殖民者栏）</RimTurbo_CB_Menu_ModeVanilla>
+  <RimTurbo_CB_Menu_SepAlerts>单独的“警报”优先组：{0}</RimTurbo_CB_Menu_SepAlerts>
+  <RimTurbo_CB_Menu_AutoAlerts>自动展开紧急警报：{0}</RimTurbo_CB_Menu_AutoAlerts>
+  <RimTurbo_CB_StateOn>开</RimTurbo_CB_StateOn>
+  <RimTurbo_CB_StateOff>关</RimTurbo_CB_StateOff>
+  <RimTurbo_CB_BtnExpandAll>全部（{0}）</RimTurbo_CB_BtnExpandAll>
+  <RimTurbo_CB_BtnCollapseAll>隐藏</RimTurbo_CB_BtnCollapseAll>
+  <RimTurbo_CB_BtnExpandCollapseTip>左键：在显示全部头像与收起所有未固定分组之间切换，让地图视野更清爽。</RimTurbo_CB_BtnExpandCollapseTip>
+  <RimTurbo_CB_Grp_Alerts>警报</RimTurbo_CB_Grp_Alerts>
+  <RimTurbo_CB_Grp_Drafted>战斗</RimTurbo_CB_Grp_Drafted>
+  <RimTurbo_CB_Grp_Medics>医生</RimTurbo_CB_Grp_Medics>
+  <RimTurbo_CB_Grp_Builders>建造</RimTurbo_CB_Grp_Builders>
+  <RimTurbo_CB_Grp_Farmers>种植</RimTurbo_CB_Grp_Farmers>
+  <RimTurbo_CB_Grp_Crafters>制作</RimTurbo_CB_Grp_Crafters>
+  <RimTurbo_CB_Grp_Scholars>研究</RimTurbo_CB_Grp_Scholars>
+  <RimTurbo_CB_Grp_Logistics>后勤</RimTurbo_CB_Grp_Logistics>
+  <RimTurbo_CB_Grp_Ranged>远程</RimTurbo_CB_Grp_Ranged>
+  <RimTurbo_CB_Grp_Melee>近战</RimTurbo_CB_Grp_Melee>
+  <RimTurbo_CB_Grp_Unarmed>无武器</RimTurbo_CB_Grp_Unarmed>
+  <RimTurbo_CB_Grp_Pacifist>非战斗</RimTurbo_CB_Grp_Pacifist>
+  <RimTurbo_CB_Grp_Critical>危急</RimTurbo_CB_Grp_Critical>
+  <RimTurbo_CB_Grp_BreakRisk>崩溃风险</RimTurbo_CB_Grp_BreakRisk>
+  <RimTurbo_CB_Grp_Idle>空闲</RimTurbo_CB_Grp_Idle>
+  <RimTurbo_CB_Grp_Working>工作中</RimTurbo_CB_Grp_Working>
+  <RimTurbo_CB_Grp_Resting>睡眠</RimTurbo_CB_Grp_Resting>
+  <RimTurbo_CB_Grp_SquadFmt>第 {0} 小队</RimTurbo_CB_Grp_SquadFmt>
+  <RimTurbo_CB_Grp_MapFmt>地图：{0}</RimTurbo_CB_Grp_MapFmt>
+  <RimTurbo_CB_Grp_CaravanFmt>远行队：{0}</RimTurbo_CB_Grp_CaravanFmt>
+  <RimTurbo_CB_ChipTip>{0}（{1} 名殖民者）\n\n• 左键：只显示该组（再次点击收起）\n• Shift + 左键：与其他分组一起展开/收起\n• Ctrl + 左键：选中该组全部殖民者\n• 右键：分组战术菜单（选中、征召、固定）</RimTurbo_CB_ChipTip>
+  <RimTurbo_CB_Ctx_SelectAll>选中组内全部（{0}）</RimTurbo_CB_Ctx_SelectAll>
+  <RimTurbo_CB_Ctx_AddSelect>将该组加入选择（{0}）</RimTurbo_CB_Ctx_AddSelect>
+  <RimTurbo_CB_Ctx_SelectDraft>选中并征召全部（{0}）</RimTurbo_CB_Ctx_SelectDraft>
+  <RimTurbo_CB_Ctx_Undraft>解除组内全部征召（{0}）</RimTurbo_CB_Ctx_Undraft>
+  <RimTurbo_CB_Ctx_Pin>固定该组始终展开</RimTurbo_CB_Ctx_Pin>
+  <RimTurbo_CB_Ctx_Unpin>取消固定</RimTurbo_CB_Ctx_Unpin>
+  <RimTurbo_CB_Ctx_JumpMap>切换到地图：{0}</RimTurbo_CB_Ctx_JumpMap>
+  <RimTurbo_CB_Ctx_SelectCaravan>选中远行队：{0}</RimTurbo_CB_Ctx_SelectCaravan>
+
+  <!-- 100-Colonist Scenario -->
+  <RimTurbo_Scen100_StartDialog>你的百人殖民远征队已安全抵达着陆点，随身携带 600 份包装生存餐和建营所需的基础物资。\n\n提示：使用屏幕顶部的分组标签，可在不同职责或战斗小队之间快速切换而不挤占视野；在“工作”标签中点击“自动分配”，一键为全部 100 名殖民者设置最优的 1–4 级优先级。</RimTurbo_Scen100_StartDialog>
+
+  <!-- Mod Settings -->
+  <RimTurbo_Settings_Master>启用 RimTurbo 1.7 总开关</RimTurbo_Settings_Master>
+  <RimTurbo_Settings_MasterDesc>RimTurbo 所有模拟与多核优化的总开关。</RimTurbo_Settings_MasterDesc>
+  <RimTurbo_Settings_Parallel>多核并行预处理与角色子系统批处理</RimTurbo_Settings_Parallel>
+  <RimTurbo_Settings_ParallelDesc>将线程安全的角色与地图计算分配到多个 CPU 核心（例如 14600KF 的性能核），并以确定的顺序提交结果。</RimTurbo_Settings_ParallelDesc>
+  <RimTurbo_Settings_Stats>属性值缓存（脏标记 / 同刻缓存）</RimTurbo_Settings_Stats>
+  <RimTurbo_Settings_StatsDesc>消除同一刻内以及角色/物品状态未变化时重复的 StatWorker 计算。</RimTurbo_Settings_StatsDesc>
+  <RimTurbo_Settings_Work>工作分配、清单与稀疏寻路加速</RimTurbo_Settings_Work>
+  <RimTurbo_Settings_WorkDesc>加速 JobGiver_Work、WorkGiver_DoBill、A* 寻路、种植、清洁以及可达性预筛选。</RimTurbo_Settings_WorkDesc>
+  <RimTurbo_Settings_Haul>可搬运物品空间索引与储存区优先级索引</RimTurbo_Settings_Haul>
+  <RimTurbo_Settings_HaulDesc>用空间与优先级索引查询取代 O(N*M) 的可搬运物品与储存格扫描。</RimTurbo_Settings_HaulDesc>
+  <RimTurbo_Settings_Needs>需求、心情、想法与社交快速路径</RimTurbo_Settings_Needs>
+  <RimTurbo_Settings_NeedsDesc>优化 ThoughtHandler、戒律想法、Pawn_InteractionsTracker 与 CombinedDisabledWorkTags，不改变任何行为。</RimTurbo_Settings_NeedsDesc>
+  <RimTurbo_Settings_Room>房间属性与光照 / 环境快速路径</RimTurbo_Settings_Room>
+  <RimTurbo_Settings_RoomDesc>缓存未变化的房间属性，并加速 SteadyEnvironmentEffects 以及单元格美观度/风格查询。</RimTurbo_Settings_RoomDesc>
+  <RimTurbo_Settings_Combat>战斗、友伤锥形判定与目标搜索加速</RimTurbo_Settings_Combat>
+  <RimTurbo_Settings_CombatDesc>在大型袭击中加速 AttackTargetFinder、零分配友伤锥形评分和视线目标扫描。</RimTurbo_Settings_CombatDesc>
+  <RimTurbo_Settings_Frame>帧时间与渲染快速路径（剪影、地图分区、覆盖层）</RimTurbo_Settings_Frame>
+  <RimTurbo_Settings_FrameDesc>消除远景剪影的内存分配峰值，跳过空的地图网格层，并过滤当前缩放下不可见的界面覆盖层，画面与原版完全一致。</RimTurbo_Settings_FrameDesc>
+  <RimTurbo_Settings_PortraitGroups>启用智能殖民者头像分组</RimTurbo_Settings_PortraitGroups>
+  <RimTurbo_Settings_PortraitGroupsDesc>将殖民者头像归入可点击的紧凑分类标签（职责、战斗、状态、小队），即使有 100+ 名殖民者，头像也能保持清晰，不会挡住半个屏幕。</RimTurbo_Settings_PortraitGroupsDesc>
+  <RimTurbo_Settings_SepAlerts>在殖民者栏中单独设置“警报”优先组</RimTurbo_Settings_SepAlerts>
+  <RimTurbo_Settings_SepAlertsDesc>将倒地、流血、着火或濒临严重精神崩溃的殖民者归入专门的警报优先组。</RimTurbo_Settings_SepAlertsDesc>
+  <RimTurbo_Settings_AutoAlerts>在殖民者栏中自动展开紧急“警报”组</RimTurbo_Settings_AutoAlerts>
+  <RimTurbo_Settings_AutoAlertsDesc>即使其他头像分组都已收起，也会自动显示倒地、流血、着火或精神崩溃的殖民者。</RimTurbo_Settings_AutoAlertsDesc>
+  <RimTurbo_Settings_GroupModeLabel>头像分组模式：{0}</RimTurbo_Settings_GroupModeLabel>
+  <RimTurbo_Settings_SquadSize>固定小队人数（小队模式）：{0} 名殖民者</RimTurbo_Settings_SquadSize>
+  <RimTurbo_Settings_WorkTabBtn>在“工作”标签中显示“自动分配”按钮</RimTurbo_Settings_WorkTabBtn>
+  <RimTurbo_Settings_WorkTabBtnDesc>在“工作”标签顶部添加智能“自动分配”按钮，按专长分配 [1]–[4] 级优先级。</RimTurbo_Settings_WorkTabBtnDesc>
+  <RimTurbo_Settings_Speed4>解除 4 档速度上限（极速加成）</RimTurbo_Settings_Speed4>
+  <RimTurbo_Settings_Speed4Desc>移除 4 档速度的 900 TPS 上限，让高性能 CPU 在保持流畅帧率的同时跑出最高 TPS。</RimTurbo_Settings_Speed4Desc>
+  <RimTurbo_Settings_Overlay>在右下角显示实时 TPS 与 ms/tick</RimTurbo_Settings_Overlay>
+  <RimTurbo_Settings_OverlayDesc>在游戏速度按钮上方显示实时 TPS、ms/tick、FPS 和地图上的角色数量。</RimTurbo_Settings_OverlayDesc>
+  <RimTurbo_Settings_ThreadsAuto>模拟线程：自动（{0} 个性能核线程 = 主线程 + {1} 个工作线程）</RimTurbo_Settings_ThreadsAuto>
+  <RimTurbo_Settings_ThreadsOne>模拟线程：1（仅主线程）</RimTurbo_Settings_ThreadsOne>
+  <RimTurbo_Settings_ThreadsCustom>模拟线程：{0}（主线程 + {1} 个工作线程）</RimTurbo_Settings_ThreadsCustom>
+  <RimTurbo_Overlay_On>RimTurbo 开</RimTurbo_Overlay_On>
+  <RimTurbo_Overlay_Off>RimTurbo 关</RimTurbo_Overlay_Off>
+  <RimTurbo_Overlay_Format>{0} | TPS：{1}（{2}ms）| FPS：{3} | 角色：{4}</RimTurbo_Overlay_Format>
+
+  <!-- Post-update changelog letter -->
+  <RimTurbo_Changelog_LetterLabel>RimTurbo {0}：更新内容</RimTurbo_Changelog_LetterLabel>
+  <RimTurbo_Changelog_LetterTip>RimTurbo {0} 的简要更新内容。\n\n左键打开，右键关闭。</RimTurbo_Changelog_LetterTip>
+  <RimTurbo_Changelog_Title>RimTurbo — 更新内容</RimTurbo_Changelog_Title>
+  <RimTurbo_Changelog_Welcome>从现在起，每次 RimTurbo 更新后，这里（右侧信件栏）都会出现一份简要的更新说明。可在“选项 → 模组设置 → RimTurbo 1.7”中关闭。</RimTurbo_Changelog_Welcome>
+  <RimTurbo_Changelog_VersionHeader>版本 {0} — {1}</RimTurbo_Changelog_VersionHeader>
+  <RimTurbo_Changelog_NewTag>新</RimTurbo_Changelog_NewTag>
+  <RimTurbo_Changelog_ShowAll>全部历史</RimTurbo_Changelog_ShowAll>
+  <RimTurbo_Changelog_ShowNew>仅看新内容</RimTurbo_Changelog_ShowNew>
+  <RimTurbo_Changelog_OpenSettings>模组设置</RimTurbo_Changelog_OpenSettings>
+  <RimTurbo_Changelog_FullLog>详情（Steam）</RimTurbo_Changelog_FullLog>
+  <RimTurbo_Settings_ChangelogNotify>模组更新后提示更新内容</RimTurbo_Settings_ChangelogNotify>
+  <RimTurbo_Settings_ChangelogNotifyDesc>RimTurbo 更新后，右侧信件栏中会出现一封附有简要更新说明的信件。没有提示音，也不会暂停游戏。</RimTurbo_Settings_ChangelogNotifyDesc>
+  <RimTurbo_Settings_ChangelogOpen>打开更新日志</RimTurbo_Settings_ChangelogOpen>
+
+  <!-- Player-facing release notes (one key per version: RimTurbo_Changelog_X_Y_Z) -->
+  <RimTurbo_Changelog_1_2_0>• 镜头拉到最远时 FPS 最高提升 23%，卡顿明显减少。\n• 地图渲染更快：远景下不再处理空的地图层和多余的标签。\n• 新增“帧时间与渲染快速路径”选项，可单独关闭。\n• 改进与 dd.Logical Floors 以及重力飞船（Odyssey）飞行的兼容性。</RimTurbo_Changelog_1_2_0>
+  <RimTurbo_Changelog_1_1_0>• 大型袭击中 TPS 提升 15–20%，垃圾回收压力更小。\n• 在密集地图上，查找最近物品和剔除屏幕外物体的速度大幅提升。\n• 基因、植入体、技能和需求的查询速度提升 3.5–4.8 倍，模组越多越明显。\n• 植物生长、环境、世界和任务的刻处理更快。\n• dd.Logical Floors：修复下层的门和二楼屋顶边缘问题。\n• Odyssey：暴露在真空中的动物会重新寻找氧气。</RimTurbo_Changelog_1_1_0>
+  <RimTurbo_Changelog_1_0_3>• Odyssey：重力飞船起飞或降落时，角色的属性和心情会立即更新。\n• 降落后角色不会再穿过船体墙壁和锁住的气闸门。\n• 带着 70+ 名殖民者降落后，殖民者栏不会再铺满半个屏幕。</RimTurbo_Changelog_1_0_3>
+  <RimTurbo_Changelog_1_0_2>• 兼容 Combat Extended、Vanilla Expanded Framework、Hospitality 等大型模组。\n• 为多层模组（dd.Logical Floors / MultiFloors）自动启用安全模式。\n• 修复储存区、加热温室中播种以及多地图寻路的问题。\n• 关闭地图后会释放内存。</RimTurbo_Changelog_1_0_2>
+  <RimTurbo_Changelog_1_0_1>• 修复 3 档和 4 档速度下紧急警报声音反复播放的问题。\n• 兼容殖民者栏类模组（[CM] Color Coded Mood Bar、Pawn Badge、Job In Bar 等）：武器图标和心情条恢复显示。</RimTurbo_Changelog_1_0_1>
+  <RimTurbo_Changelog_1_0_0>• 首个版本：多核模拟、属性与想法缓存、更快的寻路。\n• “工作”标签中的“自动分配”按钮。\n• 适用于 100+ 名殖民者的顶部头像分组。\n• “远征：100 名殖民者”剧本和 TPS 显示。</RimTurbo_Changelog_1_0_0>
+</LanguageData>

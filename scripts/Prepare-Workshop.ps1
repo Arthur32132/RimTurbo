@@ -470,22 +470,29 @@ foreach ($df in $defFiles) {
 }
 Write-Pass "Check 10/12: All $($defFiles.Count) Def XML file(s) parsed cleanly."
 
-# Check 11: English & Russian Localization XML validation + 100% Keyed parity
+# Check 11: English, Russian & Simplified Chinese Localization XML validation + 100% Keyed parity
 $enKeyFile = Join-Path $ModRoot "Languages\English\Keyed\RimTurbo_Keys.xml"
 $ruKeyFile = Join-Path $ModRoot "Languages\Russian\Keyed\RimTurbo_Keys.xml"
 $ruScenFile = Join-Path $ModRoot "Languages\Russian\DefInjected\ScenarioDef\Scenarios_RimTurbo.xml"
-Assert-Condition ((Test-Path -LiteralPath $enKeyFile) -and (Test-Path -LiteralPath $ruKeyFile) -and (Test-Path -LiteralPath $ruScenFile)) "Missing English or Russian localization XML files"
+$zhKeyFile = Join-Path $ModRoot "Languages\ChineseSimplified\Keyed\RimTurbo_Keys.xml"
+$zhScenFile = Join-Path $ModRoot "Languages\ChineseSimplified\DefInjected\ScenarioDef\Scenarios_RimTurbo.xml"
+Assert-Condition ((Test-Path -LiteralPath $enKeyFile) -and (Test-Path -LiteralPath $ruKeyFile) -and (Test-Path -LiteralPath $ruScenFile) -and (Test-Path -LiteralPath $zhKeyFile) -and (Test-Path -LiteralPath $zhScenFile)) "Missing English, Russian or Simplified Chinese localization XML files"
 [xml]$enXml = Get-Content -LiteralPath $enKeyFile -Raw -Encoding UTF8
 [xml]$ruXml = Get-Content -LiteralPath $ruKeyFile -Raw -Encoding UTF8
+[xml]$zhXml = Get-Content -LiteralPath $zhKeyFile -Raw -Encoding UTF8
 [xml]$null = Get-Content -LiteralPath $ruScenFile -Raw -Encoding UTF8
+[xml]$null = Get-Content -LiteralPath $zhScenFile -Raw -Encoding UTF8
 $enKeys = @($enXml.LanguageData.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { $_.Name } | Sort-Object)
 $ruKeys = @($ruXml.LanguageData.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { $_.Name } | Sort-Object)
+$zhKeys = @($zhXml.LanguageData.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { $_.Name } | Sort-Object)
 $diffKeys = @(Compare-Object -ReferenceObject $enKeys -DifferenceObject $ruKeys)
 Assert-Condition ($diffKeys.Count -eq 0) "Keyed translation mismatch between English and Russian: $($diffKeys | Out-String)"
-Write-Pass "Check 11/12: Localization XML valid with 100% EN/RU key parity ($($enKeys.Count) keys + Russian Scenario DefInjected)."
+$diffZhKeys = @(Compare-Object -ReferenceObject $enKeys -DifferenceObject $zhKeys)
+Assert-Condition ($diffZhKeys.Count -eq 0) "Keyed translation mismatch between English and Simplified Chinese: $($diffZhKeys | Out-String)"
+Write-Pass "Check 11/12: Localization XML valid with 100% EN/RU/ZH key parity ($($enKeys.Count) keys + Russian & Chinese Scenario DefInjected)."
 
 # Check 12: Steam BBCode Workshop descriptions & changelog fit Steam's 8000-byte limit (including CRLF) & have no broken inline [code] tags
-foreach ($bbFile in @("Workshop\STEAM_DESCRIPTION_RU.bbcode", "Workshop\STEAM_DESCRIPTION_EN.bbcode")) {
+foreach ($bbFile in @("Workshop\STEAM_DESCRIPTION_RU.bbcode", "Workshop\STEAM_DESCRIPTION_EN.bbcode", "Workshop\STEAM_DESCRIPTION_ZH.bbcode")) {
     $bbPath = Join-Path $ModRoot $bbFile
     Assert-Condition (Test-Path -LiteralPath $bbPath) "Missing $bbFile"
     $bbText = [System.IO.File]::ReadAllText($bbPath, [System.Text.Encoding]::UTF8)
@@ -501,7 +508,7 @@ if (Test-Path -LiteralPath $changelogPath) {
     $clBytes = [System.Text.Encoding]::UTF8.GetByteCount($clText)
     Assert-Condition ($clBytes -gt 20 -and $clBytes -lt 8000) "Workshop\CHANGELOG_v$modVersion.txt CRLF UTF-8 size ($clBytes bytes) must be between 21 and 7999 bytes"
 }
-Write-Pass "Check 12/12: Steam Workshop BBCode descriptions (RU & EN) and change notes verified (< 8000 UTF-8 bytes, clean BBCode)."
+Write-Pass "Check 12/12: Steam Workshop BBCode descriptions (RU, EN & ZH) and change notes verified (< 8000 UTF-8 bytes, clean BBCode)."
 
 if ($ValidateOnly) {
     Write-Host "`nAll 12 Steam Workshop pre-flight checks PASSED!" -ForegroundColor Green

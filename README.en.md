@@ -59,7 +59,7 @@ Rather than throttling pawn AI or skipping gameplay ticks, **RimTurbo 1.7** acce
 5. **"Expedition: 100 Colonists" Scenario & Live HUD Telemetry**
    - **`Expedition: 100 Colonists`** (`RimTurbo_Colony100`): start day one with 100 standing colonists, 600 packaged survival meals, and foundational camp materials, backed by viewport-culled 100-pawn character configuration UI.
    - Bottom-right live `TPS / ms/tick / FPS / Pawns` HUD overlay and optional **Uncapped Speed 4 (`Ultrafast Boost`)**.
-   - Full **English** and **Russian (`Русский`)** localization (`92/92` keyed strings + `DefInjected`).
+   - Full **English**, **Russian (`Русский`)** and **Simplified Chinese (`简体中文`)** localization (100% keyed parity + `DefInjected`).
 
 ---
 

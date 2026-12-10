@@ -49,7 +49,7 @@ BENCHMARKS (Core + All 5 DLCs, 55/55 Automated Tests):
 • 100 vs 70 Active Raid Combat: 204 TPS -&gt; 442 TPS (~2.17x raid TPS, -22% GC alloc)
 
 Incompatible with: RimThreaded, Multiplayer.
-Languages: English, Russian (Русский).
+Languages: English, Russian (Русский), Simplified Chinese (简体中文).
 
 ---
 [RU] Многоядерная оптимизация симуляции и TPS для RimWorld 1.7 под колонии на 50–100+ пешек без урезания тиков и отупления ИИ. Задействует быстрые P-ядра CPU, кэширует характеристики/мысли с мгновенным сбросом, ускоряет A* поиск пути, склады и бой в рейдах + опционально группирует панель портретов и расставляет приоритеты работ (1–4) в 1 клик. Ставьте в низ списка модов. Безопасно добавлять и удалять на текущих сейвах.</description>

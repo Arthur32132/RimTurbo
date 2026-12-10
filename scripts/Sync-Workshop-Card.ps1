@@ -83,6 +83,7 @@ $distModDir = Join-Path $ModRoot "Dist\RimTurbo"
 $previewPath = Join-Path $ModRoot "About\Preview.png"
 $enBbPath = Join-Path $ModRoot "Workshop\STEAM_DESCRIPTION_EN.bbcode"
 $ruBbPath = Join-Path $ModRoot "Workshop\STEAM_DESCRIPTION_RU.bbcode"
+$zhBbPath = Join-Path $ModRoot "Workshop\STEAM_DESCRIPTION_ZH.bbcode"
 [xml]$aboutXml = Get-Content -LiteralPath (Join-Path $ModRoot "About\About.xml") -Raw -Encoding UTF8
 $modTitle = ([string]$aboutXml.ModMetaData.name).Trim()
 
@@ -137,10 +138,12 @@ class Program
         string contentDir = cfg[5]; // empty if MetadataOnly
         string changeNotePath = cfg[6];
         string previewUrlOutPath = cfg[7];
+        string zhPath = cfg.Length > 8 ? cfg[8] : "";
         string changeNote = File.Exists(changeNotePath) ? File.ReadAllText(changeNotePath, Encoding.UTF8) : "";
 
         string enDesc = File.ReadAllText(enPath, Encoding.UTF8);
         string ruDesc = File.ReadAllText(ruPath, Encoding.UTF8);
+        string zhDesc = (!string.IsNullOrEmpty(zhPath) && File.Exists(zhPath)) ? File.ReadAllText(zhPath, Encoding.UTF8) : "";
 
         Environment.SetEnvironmentVariable("SteamAppId", "294100");
         Environment.SetEnvironmentVariable("SteamGameId", "294100");
@@ -171,6 +174,23 @@ class Program
                 Console.WriteLine($"  [OK] Pass 1 succeeded (Result={r1}, NeedsWorkshopLegalAgreement={legal1}).");
             }
 
+            // Pass 1b: Simplified Chinese regional override (also before the English content pass)
+            if (!string.IsNullOrEmpty(zhDesc))
+            {
+                Console.WriteLine("[SteamUGC] Submitting Pass 1b: language='schinese' (regional Simplified Chinese override)...");
+                UGCUpdateHandle_t hz = SteamUGC.StartItemUpdate(appId, pfid);
+                if (!SteamUGC.SetItemUpdateLanguage(hz, "schinese")) { Console.Error.WriteLine("SetItemUpdateLanguage(schinese) failed"); return 3; }
+                if (!SteamUGC.SetItemTitle(hz, title)) { Console.Error.WriteLine("SetItemTitle(schinese) failed"); return 3; }
+                if (!SteamUGC.SetItemDescription(hz, zhDesc)) { Console.Error.WriteLine("SetItemDescription(schinese) failed"); return 3; }
+
+                if (!WaitSubmit(hz, "", out EResult rz, out bool legalz))
+                {
+                    Console.Error.WriteLine($"[ERROR] Pass 1b SubmitItemUpdate failed: Result={rz}");
+                    return 4;
+                }
+                Console.WriteLine($"  [OK] Pass 1b succeeded (Result={rz}, NeedsWorkshopLegalAgreement={legalz}).");
+            }
+
             // Pass 2: English (Steam's universal default/fallback for all non-Russian regions) + Preview.png + optional Content + ChangeNote
             Console.WriteLine($"[SteamUGC] Submitting Pass 2/2: language='english' (global fallback), preview='{previewPath}'" +
                 (string.IsNullOrEmpty(contentDir) ? " (metadata + preview only)" : $", content='{contentDir}'"));
@@ -197,9 +217,13 @@ class Program
             int expectedPreviewBytes = (int)new FileInfo(previewPath).Length;
             string normEn = enDesc.Replace("\r\n", "\n").Trim();
             string normRu = ruDesc.Replace("\r\n", "\n").Trim();
+            string normZh = zhDesc.Replace("\r\n", "\n").Trim();
             string livePreviewUrl = "";
 
-            foreach (string queryLang in new[] { "english", "russian", "german" })
+            string[] verifyLangs = string.IsNullOrEmpty(zhDesc)
+                ? new[] { "english", "russian", "german" }
+                : new[] { "english", "russian", "schinese", "german" };
+            foreach (string queryLang in verifyLangs)
             {
                 bool qDone = false;
                 EResult qRes = EResult.k_EResultFail;
@@ -248,7 +272,7 @@ class Program
                 string[] lines = rawReturned.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
                 string summaryLine = lines.Length > 1 ? lines[1] : (lines.Length == 1 ? lines[0] : "(empty)");
                 string normActual = rawReturned.Replace("\r\n", "\n").Trim();
-                string expectedForLang = (queryLang == "russian") ? normRu : normEn;
+                string expectedForLang = (queryLang == "russian") ? normRu : (queryLang == "schinese") ? normZh : normEn;
                 bool exactTitleMatch = string.Equals(actualTitle, title, StringComparison.Ordinal);
                 bool exactDescMatch = string.Equals(normActual, expectedForLang, StringComparison.Ordinal);
 
@@ -345,7 +369,7 @@ class Program
         $cfgFile = Join-Path $tmpDir "sync-config.txt"
         $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
         [System.IO.File]::WriteAllText($noteFile, $ChangeNote, $utf8NoBom)
-        [System.IO.File]::WriteAllLines($cfgFile, [string[]]@("$pfid", $modTitle, $previewPath, $enBbPath, $ruBbPath, $contentArg, $noteFile, $previewUrlFile), $utf8NoBom)
+        [System.IO.File]::WriteAllLines($cfgFile, [string[]]@("$pfid", $modTitle, $previewPath, $enBbPath, $ruBbPath, $contentArg, $noteFile, $previewUrlFile, $zhBbPath), $utf8NoBom)
         Push-Location $outDir
         try {
             & dotnet UgcSync.dll $cfgFile
@@ -379,4 +403,4 @@ finally {
     Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host "[RimTurbo Workshop] Steam Workshop item $pfid successfully updated (RU regional + EN fallback + Preview.png CDN verified)!" -ForegroundColor Green
+Write-Host "[RimTurbo Workshop] Steam Workshop item $pfid successfully updated (RU + ZH regional + EN fallback + Preview.png CDN verified)!" -ForegroundColor Green
