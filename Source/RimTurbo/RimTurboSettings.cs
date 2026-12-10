@@ -25,6 +25,8 @@ public class RimTurboSettings : ModSettings
     public bool enableUncappedSpeed4 = true;
     public bool showTpsOverlay = true;
     public int maxWorkerThreads = 0; // 0 = auto (Environment.ProcessorCount)
+    public bool showChangelogLetter = true;
+    public string lastSeenChangelogVersion = "";
 
     private Vector2 _scrollPos;
     private float _lastViewHeight = 560f;
@@ -50,6 +52,9 @@ public class RimTurboSettings : ModSettings
         Scribe_Values.Look(ref enableUncappedSpeed4, "enableUncappedSpeed4", true);
         Scribe_Values.Look(ref showTpsOverlay, "showTpsOverlay", true);
         Scribe_Values.Look(ref maxWorkerThreads, "maxWorkerThreads", 0);
+        Scribe_Values.Look(ref showChangelogLetter, "showChangelogLetter", true);
+        Scribe_Values.Look(ref lastSeenChangelogVersion, "lastSeenChangelogVersion", "");
+        if (lastSeenChangelogVersion == null) lastSeenChangelogVersion = "";
     }
 
     public void DoWindowContents(Rect inRect)
@@ -177,6 +182,14 @@ public class RimTurboSettings : ModSettings
             WorkAutoAssigner.Tr("RimTurbo_Settings_Overlay", "Show Live TPS & ms/tick Overlay in Bottom-Right"),
             ref showTpsOverlay,
             WorkAutoAssigner.Tr("RimTurbo_Settings_OverlayDesc", "Displays live TPS, ms/tick, FPS, and active pawn count above the time speed controls."));
+        listing.CheckboxLabeled(
+            WorkAutoAssigner.Tr("RimTurbo_Settings_ChangelogNotify", "Notify About Changes After Mod Updates"),
+            ref showChangelogLetter,
+            WorkAutoAssigner.Tr("RimTurbo_Settings_ChangelogNotifyDesc", "After a RimTurbo update, a single letter with a short list of changes appears in the letter stack on the right. No sound, the game is not paused."));
+        if (listing.ButtonText(WorkAutoAssigner.Tr("RimTurbo_Settings_ChangelogOpen", "Open Changelog")))
+        {
+            Find.WindowStack.Add(new Dialog_RimTurboChangelog(null, false));
+        }
         listing.Gap();
         int maxTotalThreads = Core.TurboSpinPool.MaxSupportedWorkers + 1;
         string threadLabel = maxWorkerThreads <= 0

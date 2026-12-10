@@ -2,6 +2,11 @@
 
 All notable changes to **RimTurbo 1.7** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Unobtrusive post-update "What's new" letter (`ChangelogNotifier`)**: after a mod update a single gold letter appears in the vanilla letter stack (no sound, no auto-pause, no Archive entry, no `UniqueIDsManager` ID consumed). Clicking it opens a compact `Dialog_RimTurboChangelog` with player-facing notes for all skipped versions (`NEW` tag, "Full history" toggle, Mod settings and Steam change-notes buttons). The letter is detached from `LetterStack.ExposeData` while saving, so nothing is written to `.rws`. Seen state is stored in mod settings (`lastSeenChangelogVersion`); versions without a `RimTurbo_Changelog_X_Y_Z` Keyed entry are marked seen silently. New settings toggle + "Open Changelog" button, EN/RU keys, disabled in all benchmark modes, Test `58` (`58/58` PASS).
+
 ## [1.2.0] - 2026-12-09
 
 ### Added

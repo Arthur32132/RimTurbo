@@ -16,9 +16,11 @@ public class RimTurboMod : Mod
     public static string BenchMode { get; private set; }
     public static bool OptimizationsActive { get; internal set; }
     public static bool ProfileActive { get; private set; }
+    public static ModContentPack ContentPack { get; private set; }
 
     public RimTurboMod(ModContentPack content) : base(content)
     {
+        ContentPack = content;
         Settings = GetSettings<RimTurboSettings>();
         HarmonyInstance = new Harmony(ModCompatibility.RimTurboHarmonyId);
 
@@ -115,6 +117,19 @@ public static class RimTurboStartup
         if (harmony != null && (RimTurboMod.OptimizationsActive || RimTurboMod.BenchMode == null))
         {
             RimTurboMod.ApplyOptimizationPatches(harmony);
+        }
+
+        // Unobtrusive post-update changelog letter (UI only, independent of the optimization master switch).
+        if (harmony != null && (RimTurboMod.BenchMode == null || RimTurboMod.BenchMode == "edgecases"))
+        {
+            try
+            {
+                ChangelogNotifier.Install(harmony);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[RimTurbo 1.7] Failed to install module ChangelogNotifier: {ex}");
+            }
         }
 
         ModCompatibility.RefreshAllExternalPatchFlags();

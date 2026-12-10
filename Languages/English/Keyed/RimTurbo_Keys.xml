@@ -101,4 +101,27 @@
   <RimTurbo_Overlay_On>RimTurbo ON</RimTurbo_Overlay_On>
   <RimTurbo_Overlay_Off>RimTurbo OFF</RimTurbo_Overlay_Off>
   <RimTurbo_Overlay_Format>{0} | TPS: {1} ({2}ms) | FPS: {3} | Pawns: {4}</RimTurbo_Overlay_Format>
+
+  <!-- Post-update changelog letter -->
+  <RimTurbo_Changelog_LetterLabel>RimTurbo {0}: what's new</RimTurbo_Changelog_LetterLabel>
+  <RimTurbo_Changelog_LetterTip>Short list of changes in RimTurbo {0}.\n\nLeft-click to open, right-click to dismiss.</RimTurbo_Changelog_LetterTip>
+  <RimTurbo_Changelog_Title>RimTurbo — what's new</RimTurbo_Changelog_Title>
+  <RimTurbo_Changelog_Welcome>From now on, a short list of changes will appear here in the letter stack after each RimTurbo update. You can turn this off in Options → Mod Settings → RimTurbo 1.7.</RimTurbo_Changelog_Welcome>
+  <RimTurbo_Changelog_VersionHeader>Version {0} — {1}</RimTurbo_Changelog_VersionHeader>
+  <RimTurbo_Changelog_NewTag>NEW</RimTurbo_Changelog_NewTag>
+  <RimTurbo_Changelog_ShowAll>Full history</RimTurbo_Changelog_ShowAll>
+  <RimTurbo_Changelog_ShowNew>Only new</RimTurbo_Changelog_ShowNew>
+  <RimTurbo_Changelog_OpenSettings>Mod settings</RimTurbo_Changelog_OpenSettings>
+  <RimTurbo_Changelog_FullLog>Details (Steam)</RimTurbo_Changelog_FullLog>
+  <RimTurbo_Settings_ChangelogNotify>Notify About Changes After Mod Updates</RimTurbo_Settings_ChangelogNotify>
+  <RimTurbo_Settings_ChangelogNotifyDesc>After a RimTurbo update, a single letter with a short list of changes appears in the letter stack on the right. No sound, the game is not paused.</RimTurbo_Settings_ChangelogNotifyDesc>
+  <RimTurbo_Settings_ChangelogOpen>Open Changelog</RimTurbo_Settings_ChangelogOpen>
+
+  <!-- Player-facing release notes (one key per version: RimTurbo_Changelog_X_Y_Z) -->
+  <RimTurbo_Changelog_1_2_0>• Up to +23% FPS when fully zoomed out, with noticeably fewer micro-stutters.\n• Faster map rendering: empty map layers and off-zoom labels are no longer processed.\n• New "Frame-Time &amp; Rendering" option — can be disabled separately from the rest of the mod.\n• Improved compatibility with dd.Logical Floors and Odyssey gravship flights.</RimTurbo_Changelog_1_2_0>
+  <RimTurbo_Changelog_1_1_0>• +15–20% TPS in large raids and less garbage-collector pressure.\n• Much faster nearest-item searches and off-screen culling on dense maps.\n• 3.5–4.8× faster gene, implant, skill and need checks — especially with big mod lists.\n• Faster plant growth, environment, world and quest ticks.\n• dd.Logical Floors: fixed lower-floor doors and second-floor roof edges.\n• Odyssey: animals exposed to vacuum seek oxygen again.</RimTurbo_Changelog_1_1_0>
+  <RimTurbo_Changelog_1_0_3>• Odyssey: pawn stats and moods update instantly when a gravship takes off or lands.\n• Pawns no longer walk through hull walls and locked airlocks right after landing.\n• The colonist bar no longer expands across half the screen after landing with 70+ colonists.</RimTurbo_Changelog_1_0_3>
+  <RimTurbo_Changelog_1_0_2>• Compatibility with Combat Extended, Vanilla Expanded Framework, Hospitality and other large mods.\n• Automatic safe mode for multi-floor mods (dd.Logical Floors / MultiFloors).\n• Fixed stockpile issues, sowing in heated greenhouses and multi-map pathfinding.\n• Memory is freed after maps are closed.</RimTurbo_Changelog_1_0_2>
+  <RimTurbo_Changelog_1_0_1>• Fixed the repeating critical-alert sound at speeds 3 and 4.\n• Compatibility with colonist bar mods ([CM] Color Coded Mood Bar, Pawn Badge, Job In Bar, etc.): weapon icons and mood bars are back.</RimTurbo_Changelog_1_0_1>
+  <RimTurbo_Changelog_1_0_0>• First release: multi-core simulation, stat and thought caches, faster pathfinding.\n• "Auto-Assign" button in the Work tab.\n• Colonist bar portrait grouping for 100+ colonists.\n• "Expedition: 100 Colonists" scenario and TPS overlay.</RimTurbo_Changelog_1_0_0>
 </LanguageData>

@@ -101,4 +101,27 @@
   <RimTurbo_Overlay_On>RimTurbo ВКЛ</RimTurbo_Overlay_On>
   <RimTurbo_Overlay_Off>RimTurbo ВЫКЛ</RimTurbo_Overlay_Off>
   <RimTurbo_Overlay_Format>{0} | TPS: {1} ({2}мс) | FPS: {3} | Пешек: {4}</RimTurbo_Overlay_Format>
+
+  <!-- Post-update changelog letter -->
+  <RimTurbo_Changelog_LetterLabel>RimTurbo {0}: что нового</RimTurbo_Changelog_LetterLabel>
+  <RimTurbo_Changelog_LetterTip>Краткий список изменений RimTurbo {0}.\n\nЛКМ — открыть, ПКМ — скрыть.</RimTurbo_Changelog_LetterTip>
+  <RimTurbo_Changelog_Title>RimTurbo — что нового</RimTurbo_Changelog_Title>
+  <RimTurbo_Changelog_Welcome>Теперь после каждого обновления RimTurbo здесь, в списке событий справа, будет появляться краткий список изменений. Отключить можно в «Настройки → Настройки модов → RimTurbo 1.7».</RimTurbo_Changelog_Welcome>
+  <RimTurbo_Changelog_VersionHeader>Версия {0} — {1}</RimTurbo_Changelog_VersionHeader>
+  <RimTurbo_Changelog_NewTag>НОВОЕ</RimTurbo_Changelog_NewTag>
+  <RimTurbo_Changelog_ShowAll>Вся история</RimTurbo_Changelog_ShowAll>
+  <RimTurbo_Changelog_ShowNew>Только новое</RimTurbo_Changelog_ShowNew>
+  <RimTurbo_Changelog_OpenSettings>Настройки мода</RimTurbo_Changelog_OpenSettings>
+  <RimTurbo_Changelog_FullLog>Подробно (Steam)</RimTurbo_Changelog_FullLog>
+  <RimTurbo_Settings_ChangelogNotify>Сообщать об изменениях после обновления мода</RimTurbo_Settings_ChangelogNotify>
+  <RimTurbo_Settings_ChangelogNotifyDesc>После обновления RimTurbo в списке событий справа появится одно письмо с кратким списком изменений. Без звука, игра не ставится на паузу.</RimTurbo_Settings_ChangelogNotifyDesc>
+  <RimTurbo_Settings_ChangelogOpen>Открыть список изменений</RimTurbo_Settings_ChangelogOpen>
+
+  <!-- Player-facing release notes (one key per version: RimTurbo_Changelog_X_Y_Z) -->
+  <RimTurbo_Changelog_1_2_0>• До +23% FPS на максимальном отдалении камеры и заметно меньше микрофризов.\n• Быстрее отрисовка карты: пустые слои и лишние подписи на отдалении больше не обсчитываются.\n• Новая опция «Ускорение FPS и рендера» — можно выключить отдельно от остального мода.\n• Улучшена совместимость с dd.Logical Floors и перелётами гравикораблей (Odyssey).</RimTurbo_Changelog_1_2_0>
+  <RimTurbo_Changelog_1_1_0>• +15–20% TPS в крупных рейдах и меньше нагрузки на сборщик мусора.\n• Намного быстрее поиск ближайших предметов и отсечение невидимых объектов на плотных картах.\n• В 3.5–4.8 раза быстрее проверки генов, имплантов, навыков и нужд — особенно на больших сборках модов.\n• Ускорены рост растений, окружение, мировые и квестовые тики.\n• dd.Logical Floors: исправлены двери нижних этажей и края крыш на втором этаже.\n• Odyssey: животные в вакууме снова ищут кислород.</RimTurbo_Changelog_1_1_0>
+  <RimTurbo_Changelog_1_0_3>• Odyssey: характеристики и настроения пешек обновляются сразу при взлёте и посадке гравикорабля.\n• Пешки больше не проходят сквозь стены корпуса и запертые шлюзы сразу после посадки.\n• Панель портретов больше не разворачивается на пол-экрана после посадки с 70+ колонистами.</RimTurbo_Changelog_1_0_3>
+  <RimTurbo_Changelog_1_0_2>• Совместимость с Combat Extended, Vanilla Expanded Framework, Hospitality и другими крупными модами.\n• Автоматический безопасный режим для многоэтажных модов (dd.Logical Floors / MultiFloors).\n• Исправлены ошибки складов, посадки в отапливаемых теплицах и поиска пути при нескольких картах.\n• Память освобождается после закрытия карт.</RimTurbo_Changelog_1_0_2>
+  <RimTurbo_Changelog_1_0_1>• Исправлен повторяющийся звук критической тревоги на скоростях 3 и 4.\n• Совместимость с модами панели колонистов ([CM] Color Coded Mood Bar, Pawn Badge, Job In Bar и др.): иконки оружия и полоски настроения снова на месте.</RimTurbo_Changelog_1_0_1>
+  <RimTurbo_Changelog_1_0_0>• Первый релиз: многоядерная симуляция, кэши характеристик и мыслей, ускоренный поиск пути.\n• Кнопка «Авто-назначение» во вкладке «Работа».\n• Группировка портретов на верхней панели для 100+ колонистов.\n• Сценарий «Экспедиция: 100 колонистов» и оверлей TPS.</RimTurbo_Changelog_1_0_0>
 </LanguageData>

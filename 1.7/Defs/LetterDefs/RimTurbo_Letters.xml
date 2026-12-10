@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+  <!-- RimTurbo post-update "What's new" letter. Never saved to .rws (detached during saving, not archived). -->
+  <LetterDef>
+    <defName>RimTurbo_ChangelogLetter</defName>
+    <letterClass>RimTurbo.UI.ChangelogLetter</letterClass>
+    <color>(240, 180, 41)</color>
+    <flashColor>(240, 180, 41)</flashColor>
+    <flashInterval>0</flashInterval>
+    <bounce>false</bounce>
+    <!-- No arriveSound / pauseMode on purpose: the letter is inserted silently, never via LetterStack.ReceiveLetter. -->
+  </LetterDef>
+</Defs>

@@ -13433,6 +13433,63 @@ public static class BenchmarkRunner
                 _errorCount == errBefore57 && modeExclusion57 && subA57 && subB57 && subC57 && subD57 && subE57 && subF57 && subG57 && subH57,
                 $"{details57}, ErrorsDelta={_errorCount - errBefore57}");
 
+            // Test 58: Post-Update Changelog Letter — version logic, bench guard, silent insert (no Archive) & .rws save exclusion
+            int errBefore58 = _errorCount;
+            bool logic58 = false, notes58 = false, benchGuard58 = false, posted58 = false, saveExcluded58 = false, keptAfterSave58 = false, openSeen58 = false;
+            string details58 = "";
+            {
+                string prevSeen58 = RimTurboMod.Settings.lastSeenChangelogVersion;
+                ChangelogLetter letter58 = null;
+                try
+                {
+                    string cur58 = ChangelogNotifier.Entries[0].Version;
+                    List<ChangelogNotifier.Entry> pFresh58 = ChangelogNotifier.ComputePending("", cur58, out bool wFresh58);
+                    List<ChangelogNotifier.Entry> pUpd58 = ChangelogNotifier.ComputePending("1.0.3", cur58, out bool wUpd58);
+                    List<ChangelogNotifier.Entry> pSame58 = ChangelogNotifier.ComputePending(cur58, cur58, out _);
+                    List<ChangelogNotifier.Entry> pNewer58 = ChangelogNotifier.ComputePending("99.0.0", cur58, out _);
+                    logic58 = wFresh58 && pFresh58.Count == 1 && pFresh58[0].Version == cur58 &&
+                              !wUpd58 && pUpd58.Count >= 2 && pUpd58[0].Version == cur58 && !pUpd58.Exists(e => e.Version == "1.0.3") &&
+                              pSame58.Count == 0 && pNewer58.Count == 0;
+                    notes58 = Array.TrueForAll(ChangelogNotifier.Entries, ChangelogNotifier.HasNotes);
+
+                    // Bench guard: never auto-post during benchmarks/tests even with an empty "seen" version.
+                    RimTurboMod.Settings.lastSeenChangelogVersion = "";
+                    ChangelogNotifier.TryPostLetter();
+                    benchGuard58 = ChangelogNotifier.FindActiveLetter() == null;
+
+                    List<Letter> stack58 = Find.LetterStack.LettersListForReading;
+                    int countBefore58 = stack58.Count;
+                    letter58 = ChangelogNotifier.PostLetterNow(pUpd58, false, persistOnSeen: false);
+                    int idx58 = letter58 != null ? stack58.IndexOf(letter58) : -1;
+                    posted58 = letter58 != null && idx58 >= 0 && stack58.Count == countBefore58 + 1 &&
+                               !Find.Archive.Contains(letter58) && letter58.lookTargets != null &&
+                               ChangelogNotifier.PostLetterNow(pUpd58, false, persistOnSeen: false) == letter58;
+
+                    string xml58 = Scribe.saver.DebugOutputFor(Find.LetterStack);
+                    saveExcluded58 = !string.IsNullOrEmpty(xml58) && !xml58.Contains("Letter_" + ChangelogLetter.FixedLetterId);
+                    keptAfterSave58 = letter58 != null && stack58.IndexOf(letter58) == idx58 && stack58.Count == countBefore58 + 1;
+
+                    RimTurboMod.Settings.lastSeenChangelogVersion = "";
+                    letter58?.OpenLetter();
+                    openSeen58 = letter58 != null && !stack58.Contains(letter58) &&
+                                 RimTurboMod.Settings.lastSeenChangelogVersion == ChangelogNotifier.CurrentVersion &&
+                                 Find.WindowStack.IsOpen<Dialog_RimTurboChangelog>();
+                    details58 = $"Logic={logic58}(fresh={pFresh58.Count},upd={pUpd58.Count}), Notes={notes58}, BenchGuard={benchGuard58}, Posted={posted58}, SaveExcluded={saveExcluded58}, KeptAfterSave={keptAfterSave58}, OpenSeen={openSeen58}";
+                }
+                finally
+                {
+                    Find.WindowStack.TryRemove(typeof(Dialog_RimTurboChangelog), false);
+                    if (letter58 != null && Find.LetterStack.LettersListForReading.Contains(letter58))
+                    {
+                        Find.LetterStack.LettersListForReading.Remove(letter58);
+                    }
+                    RimTurboMod.Settings.lastSeenChangelogVersion = prevSeen58;
+                }
+            }
+            RecordTest("58_ChangelogLetterVersionLogicBenchGuardAndSaveExclusion",
+                _errorCount == errBefore58 && logic58 && notes58 && benchGuard58 && posted58 && saveExcluded58 && keptAfterSave58 && openSeen58,
+                $"{details58}, ErrorsDelta={_errorCount - errBefore58}");
+
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
             List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();
