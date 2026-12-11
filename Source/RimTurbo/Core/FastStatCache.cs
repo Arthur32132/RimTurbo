@@ -1357,8 +1357,17 @@ public static class FastStatCache
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool FallbackGetValueThing(StatWorker instance, ref PendingStatMiss state)
+    private static bool FallbackGetValueThing(StatWorker instance, ref PendingStatMiss state, int statIdx = -1)
     {
+        // Lock hierarchy: global SharedMutableStatLock BEFORE per-worker Monitor (same order as EvaluateStatSafe) to avoid ABBA deadlock
+        if (statIdx >= 0 && !ParallelPreTickEngine.IsMainThreadFast)
+        {
+            bool[] needsLock = _statNeedsWorkerLock;
+            if (needsLock != null && (uint)statIdx < (uint)needsLock.Length && needsLock[statIdx])
+            {
+                Monitor.Enter(SharedMutableStatLock, ref state.SharedLockTaken);
+            }
+        }
         if (instance != null)
         {
             Monitor.Enter(instance, ref state.LockTaken);
@@ -1409,7 +1418,7 @@ public static class FastStatCache
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             if (!ParallelPreTickEngine.IsMainThreadFast)
             {
-                return FallbackGetValueThing(__instance, ref __state);
+                return FallbackGetValueThing(__instance, ref __state, stat.index);
             }
             EnsureMetadataInitialized();
         }
@@ -1418,7 +1427,7 @@ public static class FastStatCache
         if (uncacheable == null || (uint)statIdx >= (uint)uncacheable.Length || uncacheable[statIdx])
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return FallbackGetValueThing(__instance, ref __state);
+            return FallbackGetValueThing(__instance, ref __state, statIdx);
         }
         if (ModCompatibility.MultiFloorSingleMapActive &&
             _statPosKind != null &&
@@ -1426,7 +1435,7 @@ public static class FastStatCache
             _statPosKind[statIdx] != PosNone)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return FallbackGetValueThing(__instance, ref __state);
+            return FallbackGetValueThing(__instance, ref __state, statIdx);
         }
 
         // Vanilla StatWorker.GetValue(Thing, bool, int) forces applyPostProcess = true whenever !stat.immutable; match key with stored value!
@@ -1514,7 +1523,7 @@ public static class FastStatCache
             Active = true,
             HasBypassFrame = true
         };
-        return FallbackGetValueThing(__instance, ref __state);
+        return FallbackGetValueThing(__instance, ref __state, statIdx);
     }
 
     public static void GetValueThingPostfix(float __result, ref PendingStatMiss __state)
@@ -1534,22 +1543,27 @@ public static class FastStatCache
         {
             Monitor.Exit(__instance);
         }
+        if (__state.SharedLockTaken)
+        {
+            Monitor.Exit(SharedMutableStatLock);
+        }
         return __exception;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool FallbackGetValueReq(StatWorker instance, int statIdx, ref PendingStatMiss state)
     {
+        // Lock hierarchy: global SharedMutableStatLock BEFORE per-worker Monitor (same order as EvaluateStatSafe) to avoid ABBA deadlock
         if (!ParallelPreTickEngine.IsMainThreadFast)
         {
-            if (instance != null)
-            {
-                Monitor.Enter(instance, ref state.LockTaken);
-            }
             bool[] needsLock = _statNeedsWorkerLock;
             if (statIdx >= 0 && needsLock != null && (uint)statIdx < (uint)needsLock.Length && needsLock[statIdx])
             {
                 Monitor.Enter(SharedMutableStatLock, ref state.SharedLockTaken);
+            }
+            if (instance != null)
+            {
+                Monitor.Enter(instance, ref state.LockTaken);
             }
         }
         return true;
@@ -1735,13 +1749,13 @@ public static class FastStatCache
 
     public static Exception GetValueReqFinalizer(StatWorker __instance, Exception __exception, ref PendingStatMiss __state)
     {
-        if (__state.SharedLockTaken)
-        {
-            Monitor.Exit(SharedMutableStatLock);
-        }
         if (__state.LockTaken)
         {
             Monitor.Exit(__instance);
+        }
+        if (__state.SharedLockTaken)
+        {
+            Monitor.Exit(SharedMutableStatLock);
         }
         return __exception;
     }
