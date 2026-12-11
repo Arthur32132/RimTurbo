@@ -367,7 +367,7 @@ public static class FastThingCompPatches
             return;
         }
 
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < comps.Count; i++)
         {
             ThingComp c = comps[i];
             if (DoesCompOverrideTick(c.GetType()))
@@ -426,7 +426,7 @@ public static class FastThingCompPatches
             return;
         }
 
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < comps.Count; i++)
         {
             ThingComp c = comps[i];
             if (DoesCompOverrideTickInterval(c.GetType()))

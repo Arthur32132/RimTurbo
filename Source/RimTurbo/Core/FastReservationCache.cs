@@ -417,7 +417,7 @@ public static class FastReservationCache
             __result = false;
             return false;
         }
-        if (target.HasThing && target.Thing.SpawnedOrAnyParentSpawned && target.Thing.MapHeld != map)
+        if (target.HasThing && (!target.Thing.Spawned || target.Thing.Map != map))
         {
             __result = false;
             return false;

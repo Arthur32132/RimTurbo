@@ -2636,7 +2636,21 @@ public static class FastWorkAndSearchPatches
         HashSet<IAttackTarget> facHostiles = atc.TargetsHostileToFaction(player);
         HashSet<Pawn> aggro = AttackCacheAggroPawns(atc);
         HashSet<Pawn> factionless = AttackCacheFactionless(atc);
-        int maxPossible = facHostiles.Count + aggro.Count + factionless.Count;
+        IReadOnlyList<Pawn> allMapPawns = map.mapPawns.AllPawnsSpawned;
+        bool hasInternalRebellion = false;
+        if (map.mapPawns.PrisonersOfColonySpawnedCount > 0 || ModsConfig.IdeologyActive)
+        {
+            for (int i = 0; i < allMapPawns.Count; i++)
+            {
+                Pawn mp = allMapPawns[i];
+                if (mp != null && (PrisonBreakUtility.IsPrisonBreaking(mp) || (ModsConfig.IdeologyActive && SlaveRebellionUtility.IsRebelling(mp))))
+                {
+                    hasInternalRebellion = true;
+                    break;
+                }
+            }
+        }
+        int maxPossible = facHostiles.Count + aggro.Count + factionless.Count + (hasInternalRebellion ? allMapPawns.Count : 0);
         if (maxPossible == 0)
         {
             data.PlayerHasZeroHostiles = true;
@@ -2698,6 +2712,25 @@ public static class FastWorkAndSearchPatches
             if (p.z < minZ) minZ = p.z;
             if (p.z > maxZ) maxZ = p.z;
             arr[n++] = new MapSpatialCache.HostileEntry { Pos = p, Thing = pwn };
+        }
+        if (hasInternalRebellion)
+        {
+            for (int i = 0; i < allMapPawns.Count; i++)
+            {
+                Pawn pwn = allMapPawns[i];
+                if (pwn == null || !pwn.Spawned || facHostiles.Contains(pwn) || aggro.Contains(pwn) || factionless.Contains(pwn)) continue;
+                if (!PrisonBreakUtility.IsPrisonBreaking(pwn) && !(ModsConfig.IdeologyActive && SlaveRebellionUtility.IsRebelling(pwn))) continue;
+                if (!anyActiveThreat && GenHostility.IsActiveThreatToPlayer(pwn))
+                {
+                    anyActiveThreat = true;
+                }
+                IntVec3 p = pwn.Position;
+                if (p.x < minX) minX = p.x;
+                if (p.x > maxX) maxX = p.x;
+                if (p.z < minZ) minZ = p.z;
+                if (p.z > maxZ) maxZ = p.z;
+                arr[n++] = new MapSpatialCache.HostileEntry { Pos = p, Thing = pwn };
+            }
         }
 
         data.PlayerHostileCount = n;
@@ -3731,7 +3764,8 @@ public static class FastWorkAndSearchPatches
         {
             for (int i = 0; i < list.Count; i++)
             {
-                if (list[i].def == wanted)
+                Thing th = list[i];
+                if (th.def == wanted && !(th is Plant && c.GetFirstBlight(map) != null))
                 {
                     return false;
                 }
@@ -4584,7 +4618,9 @@ public static class FastWorkAndSearchPatches
         }
 
         Region rDest = map.regionGrid.GetValidRegionAt_NoRebuild(dest.Cell);
-        if (rStart.District != null &&
+        bool fenceRestricted = traverseParams.fenceBlocked && !traverseParams.canBashFences;
+        if (!fenceRestricted &&
+            rStart.District != null &&
             traverseParams.mode != TraverseMode.NoPassClosedDoorsOrWater &&
             traverseParams.mode != TraverseMode.PassAllDestroyableThingsNotWater)
         {
@@ -4740,7 +4776,8 @@ public static class FastWorkAndSearchPatches
         HashSet<IAttackTarget> hostiles = atc.TargetsHostileToFaction(fac);
         if (hostiles.Count == 0 &&
             AttackCacheAggroPawns(atc).Count == 0 &&
-            AttackCacheFactionless(atc).Count == 0)
+            AttackCacheFactionless(atc).Count == 0 &&
+            !(fac == Faction.OfPlayer && (map.mapPawns.PrisonersOfColonySpawnedCount > 0 || ModsConfig.IdeologyActive)))
         {
             __result = false;
             return false;

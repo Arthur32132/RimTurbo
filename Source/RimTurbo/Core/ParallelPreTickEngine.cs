@@ -105,14 +105,21 @@ public static class ParallelPreTickEngine
         public bool IsSafe;
     }
 
+    private struct EndCheckSlot
+    {
+        public uint Seq;
+        public int PawnId;
+        public int JobLoadId;
+        public int ToilIndex;
+        public int PassedTick;
+    }
+
     private const int PawnSlotMask = 0xFFFF;
-    private static readonly int[] EndCheckPassedTick = new int[PawnSlotMask + 1];
-    private static readonly int[] EndCheckPawnId = new int[PawnSlotMask + 1];
-    private static readonly int[] EndCheckJobLoadId = new int[PawnSlotMask + 1];
-    private static readonly int[] EndCheckToilIndex = new int[PawnSlotMask + 1];
+    private static readonly EndCheckSlot[] EndCheckCache = new EndCheckSlot[PawnSlotMask + 1];
     private static readonly ToilSafeSlot[] ToilSafeCache = new ToilSafeSlot[PawnSlotMask + 1];
 
     private static ParallelPawnWork[] _parallelItems = new ParallelPawnWork[512];
+    private static int[] _pMainAnchor = new int[512];
     private static int[] _dispatchOrder = new int[512];
     private static int[] _heavyDispatchTmp = new int[512];
     private static int[] _lightDispatchTmp = new int[512];
@@ -303,15 +310,29 @@ public static class ParallelPreTickEngine
         Thing tC = job.targetC.Thing;
         if (tC != null && tC.Destroyed) return false;
 
-        int slot = SlotOf(pawn.thingIDNumber);
-        if (EndCheckPawnId[slot] == pawn.thingIDNumber &&
-            EndCheckJobLoadId[slot] == job.loadID &&
-            EndCheckToilIndex[slot] == FieldAccess.DriverCurToilIndex(driver) &&
-            Volatile.Read(ref EndCheckPassedTick[slot]) == tick)
+        ref EndCheckSlot ec = ref EndCheckCache[SlotOf(pawn.thingIDNumber)];
+        uint seq1 = Volatile.Read(ref ec.Seq);
+        if ((seq1 & 1u) == 0u)
         {
-            // Consume once so any secondary DriverTick within the same tick still runs fresh checks!
-            EndCheckPassedTick[slot] = -1;
-            return true;
+            int pid = ec.PawnId;
+            int jid = ec.JobLoadId;
+            int tidx = ec.ToilIndex;
+            int pt = ec.PassedTick;
+            Thread.MemoryBarrier();
+            if (Volatile.Read(ref ec.Seq) == seq1 &&
+                pt == tick &&
+                pid == pawn.thingIDNumber &&
+                jid == job.loadID &&
+                tidx == FieldAccess.DriverCurToilIndex(driver))
+            {
+                // Consume once atomically so any secondary DriverTick within the same tick still runs fresh checks!
+                if (Interlocked.CompareExchange(ref ec.Seq, seq1 + 1u, seq1) == seq1)
+                {
+                    ec.PassedTick = -1;
+                    Volatile.Write(ref ec.Seq, seq1 + 2u);
+                    return true;
+                }
+            }
         }
         return false;
     }
@@ -463,24 +484,7 @@ public static class ParallelPreTickEngine
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         HashSet<Pawn> pawnsAlive = GetWorldPawnsAlive(__instance);
-        HashSet<Pawn> pawnsMothballed = GetWorldPawnsMothballed(__instance);
-
-        if ((_lastMothballSyncedGame != Current.Game || ticksGame % 600 == 0) && pawnsAlive.Count > 0)
-        {
-            _lastMothballSyncedGame = Current.Game;
-            TmpWorldPawns.Clear();
-            foreach (Pawn p in pawnsAlive) TmpWorldPawns.Add(p);
-            for (int i = 0; i < TmpWorldPawns.Count; i++)
-            {
-                Pawn p = TmpWorldPawns[i];
-                if (p != null && FastShouldMothball(__instance, p))
-                {
-                    pawnsAlive.Remove(p);
-                    pawnsMothballed.Add(p);
-                }
-            }
-            TmpWorldPawns.Clear();
-        }
+        _lastMothballSyncedGame = Current.Game;
 
         if (pawnsAlive.Count > 0)
         {
@@ -627,6 +631,7 @@ public static class ParallelPreTickEngine
         {
             int newCap = Math.Max(count * 2, 1024);
             _parallelItems = new ParallelPawnWork[newCap];
+            _pMainAnchor = new int[newCap];
             _dispatchOrder = new int[newCap];
             _heavyDispatchTmp = new int[newCap];
             _lightDispatchTmp = new int[newCap];
@@ -697,6 +702,7 @@ public static class ParallelPreTickEngine
             }
 
             int idx = pCount++;
+            _pMainAnchor[idx] = mCount;
             pItems[idx].Pawn = pawn;
             int nextDelta = FieldAccess.ThingTickDelta(pawn) + 1;
             int minRate = pawn.RaceProps.Animal ? 15 : minHumanRate;
@@ -744,6 +750,7 @@ public static class ParallelPreTickEngine
                 FastPawnTickPatches.EnsureWorkerPreEvalCapacity(pCount);
                 FastColonyThoughtCache.EnsureWorkerPreObserveCapacity(pCount);
             }
+            _sameTickWorldMutationTick = -1;
             int batch = 2;
             InParallelPhase = true;
             try
@@ -762,13 +769,17 @@ public static class ParallelPreTickEngine
                 FastColonyThoughtCache.PublishWorkerPreObserve(pCount, ticksGame);
             }
 
-            // Reset same-tick world mutation marker after the parallel pre-eval snapshot completes
-            // so any mid-tick Destroy/DeSpawn/Ingested/SplitOff/Reservation mutation forces fresh CheckCurrentToilEndOrFail!
-            _sameTickWorldMutationTick = -1;
-
             long tCommit0 = recording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+            int[] anchors = _pMainAnchor;
+            int mCursor = 0;
             for (int i = 0; i < pCount; i++)
             {
+                int targetM = anchors[i];
+                while (mCursor < targetM)
+                {
+                    ExecuteMainThreadThingItem(ref mItems[mCursor++], ticksGame, recording);
+                }
+
                 ref ParallelPawnWork item = ref pItems[i];
                 if (item.FallbackToMain)
                 {
@@ -808,46 +819,53 @@ public static class ParallelPreTickEngine
             }
             if (tCommit0 != 0L) DiagPostCommitSwTicks += System.Diagnostics.Stopwatch.GetTimestamp() - tCommit0;
             Array.Clear(pItems, 0, pCount);
+
+            while (mCursor < mCount)
+            {
+                ExecuteMainThreadThingItem(ref mItems[mCursor++], ticksGame, recording);
+            }
         }
         else
         {
             TurboSpinPool.EndPreWake();
             _sameTickWorldMutationTick = -1;
-        }
-
-        // 3. Execute Remaining Main-Thread Things & Active-Action Pawns
-        for (int i = 0; i < mCount; i++)
-        {
-            Thing mt = mItems[i];
-            mItems[i] = null;
-            if (!mt.Destroyed)
+            for (int i = 0; i < mCount; i++)
             {
-                if (mt is Pawn mp)
-                {
-                    long t0 = recording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
-                    SafeFastPawnDoTick(mp, ticksGame);
-                    if (t0 != 0L) DiagMainPawnSwTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
-                }
-                else if (mt is Mote mm)
-                {
-                    SafeFastMoteTick(mm, ticksGame);
-                }
-                else
-                {
-                    long t0 = recording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
-                    SafeDoTick(mt);
-                    if (t0 != 0L)
-                    {
-                        DiagMainNonPawnSwTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
-                        DiagMainNonPawnCalls++;
-                    }
-                }
+                ExecuteMainThreadThingItem(ref mItems[i], ticksGame, recording);
             }
         }
 
         _currentParallelTick = -1;
         _sameTickWorldMutationTick = -1;
         return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ExecuteMainThreadThingItem(ref Thing slot, int ticksGame, bool recording)
+    {
+        Thing mt = slot;
+        slot = null;
+        if (mt == null || mt.Destroyed) return;
+        if (mt is Pawn mp)
+        {
+            long t0 = recording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+            SafeFastPawnDoTick(mp, ticksGame);
+            if (t0 != 0L) DiagMainPawnSwTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+        }
+        else if (mt is Mote mm)
+        {
+            SafeFastMoteTick(mm, ticksGame);
+        }
+        else
+        {
+            long t0 = recording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+            SafeDoTick(mt);
+            if (t0 != 0L)
+            {
+                DiagMainNonPawnSwTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                DiagMainNonPawnCalls++;
+            }
+        }
     }
 
     private static void ExecuteAtIndex(int dispatchIndex)
@@ -1181,15 +1199,13 @@ public static class ParallelPreTickEngine
         {
             if (hasEndConds && CallCheckCurrentToilEndOrFail(driver))
             {
-                FieldAccess.JobsGivenThisTick(jobs) = 0;
-                FieldAccess.JobsGivenThisTickTextual(jobs) = "";
+                FieldAccess.CallJobTrackerFinalizeTick(jobs);
                 return;
             }
             if (finishedBusyNow)
             {
                 driver.ReadyForNextToil();
-                FieldAccess.JobsGivenThisTick(jobs) = 0;
-                FieldAccess.JobsGivenThisTickTextual(jobs) = "";
+                FieldAccess.CallJobTrackerFinalizeTick(jobs);
                 return;
             }
             if (hasJumpPreTick)
@@ -1214,8 +1230,7 @@ public static class ParallelPreTickEngine
                                 Job nowJob = jobs.curJob;
                                 if (nowJob != startingJob || (nowJob != null && nowJob.loadID != startingJobId) || !IsDriverAtToil(driver, curToil) || FieldAccess.DriverWantBeginNextToil(driver))
                                 {
-                                    FieldAccess.JobsGivenThisTick(jobs) = 0;
-                                    FieldAccess.JobsGivenThisTickTextual(jobs) = "";
+                                    FieldAccess.CallJobTrackerFinalizeTick(jobs);
                                     break;
                                 }
                             }
@@ -1275,7 +1290,6 @@ public static class ParallelPreTickEngine
                                 if (!changed)
                                 {
                                     curToil.tickAction?.Invoke();
-                                    jobs.curJob?.mote?.Maintain();
                                 }
                             }
                         }
@@ -1284,8 +1298,8 @@ public static class ParallelPreTickEngine
                     {
                         JobUtility.TryStartErrorRecoverJob(pawn, "Exception in JobDriver tick for pawn " + pawn.ToStringSafe(), driverEx, driver);
                     }
-                    FieldAccess.JobsGivenThisTick(jobs) = 0;
-                    FieldAccess.JobsGivenThisTickTextual(jobs) = "";
+                    jobs.curJob?.mote?.Maintain();
+                    FieldAccess.CallJobTrackerFinalizeTick(jobs);
                 }
                 else
                 {
@@ -2300,11 +2314,16 @@ public static class ParallelPreTickEngine
                     Job itemJob = item.Driver?.job;
                     if (itemJob != null && EvaluateEndOrFailReadOnly(item.Driver, item.CurToil))
                     {
-                        int slot = SlotOf(pawn.thingIDNumber);
-                        EndCheckPawnId[slot] = pawn.thingIDNumber;
-                        EndCheckJobLoadId[slot] = itemJob.loadID;
-                        EndCheckToilIndex[slot] = FieldAccess.DriverCurToilIndex(item.Driver);
-                        Volatile.Write(ref EndCheckPassedTick[slot], ticksGame);
+                        ref EndCheckSlot ec = ref EndCheckCache[SlotOf(pawn.thingIDNumber)];
+                        uint cur = Volatile.Read(ref ec.Seq);
+                        if ((cur & 1u) == 0u && Interlocked.CompareExchange(ref ec.Seq, cur + 1u, cur) == cur)
+                        {
+                            ec.PawnId = pawn.thingIDNumber;
+                            ec.JobLoadId = itemJob.loadID;
+                            ec.ToilIndex = FieldAccess.DriverCurToilIndex(item.Driver);
+                            ec.PassedTick = ticksGame;
+                            Volatile.Write(ref ec.Seq, cur + 2u);
+                        }
                     }
                 }
                 catch
@@ -2619,7 +2638,10 @@ public static class ParallelPreTickEngine
             FieldAccess.JobsGivenThisTick(pawn.jobs) = 0;
             FieldAccess.JobsGivenThisTickTextual(pawn.jobs) = "";
             FieldAccess.ThingTickDelta(pawn)++;
-            if (item.NeedsIntervalCommit)
+            bool hasReverifiableConds = (driver.globalFailConditions != null && driver.globalFailConditions.Count > 0) ||
+                                        (curToil.endConditions != null && curToil.endConditions.Count > 0) ||
+                                        item.HasJumpPreTickAction;
+            if (item.NeedsIntervalCommit && !hasReverifiableConds)
             {
                 try
                 {

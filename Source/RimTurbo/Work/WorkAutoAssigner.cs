@@ -222,10 +222,17 @@ public static class WorkAutoAssigner
             {
                 continue;
             }
-            p.workSettings.EnableAndInitializeIfNotAlreadyInitialized();
             if (!p.workSettings.EverWork)
             {
-                continue;
+                if ((!p.IsColonist && !p.IsSlaveOfColony) || p.IsPrisoner || p.IsColonySubhumanPlayerControlled)
+                {
+                    continue;
+                }
+                p.workSettings.EnableAndInitializeIfNotAlreadyInitialized();
+                if (!p.workSettings.EverWork)
+                {
+                    continue;
+                }
             }
             pawns.Add(p);
         }
@@ -273,9 +280,9 @@ public static class WorkAutoAssigner
             if (w == WorkTypeDefOf.Smithing || w.defName == "Smithing") smithingWorkIdx = j;
             if (w == WorkTypeDefOf.Crafting || w.defName == "Crafting") craftingWorkIdx = j;
             if (w.defName == "Childcare") childcareWorkIdx = j;
-            if (cat == WorkCategory.Hauling && haulingWorkIdx < 0) haulingWorkIdx = j;
-            if (cat == WorkCategory.Cleaning && cleaningWorkIdx < 0) cleaningWorkIdx = j;
-            if (cat == WorkCategory.BasicSwitch && basicWorkIdx < 0) basicWorkIdx = j;
+            if (w == WorkTypeDefOf.Hauling || w.defName == "Hauling" || (cat == WorkCategory.Hauling && haulingWorkIdx < 0)) haulingWorkIdx = j;
+            if (w.defName == "Cleaning" || (cat == WorkCategory.Cleaning && cleaningWorkIdx < 0)) cleaningWorkIdx = j;
+            if (w.defName == "BasicWorker" || (cat == WorkCategory.BasicSwitch && basicWorkIdx < 0)) basicWorkIdx = j;
             if (cat == WorkCategory.Specialist) specIndices.Add(j);
         }
 
@@ -497,6 +504,7 @@ public static class WorkAutoAssigner
         {
             int j = scarcityOrder[idx];
             if (capableCountPerWork[j] == 0) continue;
+            if (j == huntingWorkIdx && !anyArmedCapableHunter) continue;
 
             int bestPawn = -1;
             float bestScore = float.NegativeInfinity;
@@ -606,15 +614,19 @@ public static class WorkAutoAssigner
                 for (int s2 = s1 + 1; s2 < specIndices.Count; s2++)
                 {
                     int j2 = specIndices[s2];
+                    bool j1Botch = IsBotchSensitiveWork(workTypes[j1]);
+                    bool j2Botch = IsBotchSensitiveWork(workTypes[j2]);
                     for (int i1 = 0; i1 < nPawns; i1++)
                     {
                         if (assigned[i1, j1] != 1 || assigned[i1, j2] == 1 || !capable[i1, j2] || exclusiveObligation[i1, j1]) continue;
-                        if (j2 == huntingWorkIdx && anyArmedCapableHunter && !hasRangedWeapon[i1]) continue;
+                        if (j2 == huntingWorkIdx && (!hasRangedWeapon[i1] || isBrawlerOrShielded[i1])) continue;
+                        if (j2Botch && nPawns >= 8 && maxPassion[i1, j2] == Passion.None && rawSkill[i1, j2] < Math.Min(6f, colMaxSkill[j2] * 0.55f)) continue;
 
                         for (int i2 = 0; i2 < nPawns; i2++)
                         {
                             if (i1 == i2 || assigned[i2, j2] != 1 || assigned[i2, j1] == 1 || !capable[i2, j1] || exclusiveObligation[i2, j2]) continue;
-                            if (j1 == huntingWorkIdx && anyArmedCapableHunter && !hasRangedWeapon[i2]) continue;
+                            if (j1 == huntingWorkIdx && (!hasRangedWeapon[i2] || isBrawlerOrShielded[i2])) continue;
+                            if (j1Botch && nPawns >= 8 && maxPassion[i2, j1] == Passion.None && rawSkill[i2, j1] < Math.Min(6f, colMaxSkill[j1] * 0.55f)) continue;
 
                             float curSum = fitness[i1, j1] + fitness[i2, j2];
                             float swapSum = fitness[i1, j2] + fitness[i2, j1];
@@ -805,10 +817,10 @@ public static class WorkAutoAssigner
         int minCleanOnes = cleaningWorkIdx >= 0 && capableCountPerWork[cleaningWorkIdx] > 0 ? Math.Max(1, Mathf.RoundToInt(nPawns * 0.06f)) : 0;
         int minBasicOnes = basicWorkIdx >= 0 && capableCountPerWork[basicWorkIdx] > 0 ? Math.Max(1, Mathf.RoundToInt(nPawns * 0.08f)) : 0;
 
-        EnsureLogisticsPriorityOnes(assigned, capable, pawnPrio1Load, moveVec, nPawns, haulingWorkIdx, ref dedicatedHaulers, minHaulOnes);
-        EnsureLogisticsPriorityOnes(assigned, capable, pawnPrio1Load, moveVec, nPawns, cleaningWorkIdx, ref dedicatedCleaners, minCleanOnes);
+        EnsureLogisticsPriorityOnes(assigned, capable, pawnPrio1Load, moveVec, workTypes, nPawns, haulingWorkIdx, ref dedicatedHaulers, minHaulOnes);
+        EnsureLogisticsPriorityOnes(assigned, capable, pawnPrio1Load, moveVec, workTypes, nPawns, cleaningWorkIdx, ref dedicatedCleaners, minCleanOnes);
         int basicOnes = CountPriorityOnes(assigned, nPawns, basicWorkIdx);
-        EnsureLogisticsPriorityOnes(assigned, capable, pawnPrio1Load, moveVec, nPawns, basicWorkIdx, ref basicOnes, minBasicOnes);
+        EnsureLogisticsPriorityOnes(assigned, capable, pawnPrio1Load, moveVec, workTypes, nPawns, basicWorkIdx, ref basicOnes, minBasicOnes);
 
         // Fill remaining BasicWorker / Hauling / Cleaning fallback priorities
         for (int i = 0; i < nPawns; i++)
@@ -928,12 +940,15 @@ public static class WorkAutoAssigner
         bool[,] capable,
         int[] pawnPrio1Load,
         float[] moveVec,
+        List<WorkTypeDef> workTypes,
         int nPawns,
         int workIdx,
         ref int currentOnes,
         int targetMinOnes)
     {
         if (workIdx < 0) return;
+        int targetNatPrio = workTypes[workIdx].naturalPriority;
+        int nWorks = workTypes.Count;
         currentOnes = CountPriorityOnes(assigned, nPawns, workIdx);
         while (currentOnes < targetMinOnes)
         {
@@ -942,8 +957,17 @@ public static class WorkAutoAssigner
             for (int i = 0; i < nPawns; i++)
             {
                 if (!capable[i, workIdx] || assigned[i, workIdx] == 1) continue;
-                // Prefer least specialist-loaded and fastest-moving colonists
-                float score = moveVec[i] * 3f - pawnPrio1Load[i] * 5f - (assigned[i, workIdx] == 2 ? 0f : 1f);
+                bool starvesLowerNatPrioSpec = false;
+                for (int j = 0; j < nWorks; j++)
+                {
+                    if (assigned[i, j] == 1 && workTypes[j].naturalPriority < targetNatPrio)
+                    {
+                        starvesLowerNatPrioSpec = true;
+                        break;
+                    }
+                }
+                // Prefer least specialist-loaded and fastest-moving colonists without starving lower-naturalPriority [1] duties like Research
+                float score = moveVec[i] * 3f - pawnPrio1Load[i] * 5f - (starvesLowerNatPrioSpec ? 20f : 0f) - (assigned[i, workIdx] == 2 ? 0f : 1f);
                 if (score > bestScore)
                 {
                     bestScore = score;
@@ -952,6 +976,7 @@ public static class WorkAutoAssigner
             }
             if (bestI < 0) break;
             assigned[bestI, workIdx] = 1;
+            pawnPrio1Load[bestI]++;
             currentOnes++;
         }
     }
@@ -993,6 +1018,11 @@ public static class WorkAutoAssigner
         if (p == null || w == null || p.WorkTypeIsDisabled(w))
         {
             return false;
+        }
+        // Do not wipe out work schedules of temporarily downed, anesthetized, or deathresting colonists
+        if (p.Downed || (ModsConfig.BiotechActive && p.Deathresting) || !(p.health?.capacities?.CanBeAwake ?? true))
+        {
+            return true;
         }
         List<WorkGiverDef> givers = w.workGiversByPriority;
         if (givers == null || givers.Count == 0)

@@ -960,8 +960,11 @@ public static class SpatialChunkIndex
         int numCells = indices.NumGridCells;
         NativeBitArray fogGrid = FieldAccess.FogGridBits(map.fogGrid);
         bool hasFog = fogGrid.IsCreated;
-        NativeArray<float> depthGrid = FieldAccess.SnowGridDepths(map.snowGrid);
+        NativeArray<float> depthGrid = map.snowGrid != null ? FieldAccess.SnowGridDepths(map.snowGrid) : default;
         bool hasDepthGrid = depthGrid.IsCreated;
+        NativeArray<float> sandDepthGrid = (ModsConfig.OdysseyActive && map.sandGrid != null) ? FieldAccess.SandGridDepthGrid(map.sandGrid) : default;
+        bool hasSandGrid = sandDepthGrid.IsCreated;
+        int mapSizeZ = grid.MapSizeZ;
 
         int vMinX = viewRect.minX;
         int vMaxX = viewRect.maxX;
@@ -982,12 +985,30 @@ public static class SpatialChunkIndex
 
             bool isPawn = thing is Pawn;
             IntVec3 cell = isPawn ? thing.DrawPos.ToIntVec3() : thing.Position;
-            int cellIdx = indices.CellToIndex(cell);
-            if (!indices.Contains(cellIdx)) continue;
-
             ThingDef def = thing.def;
+            if ((uint)cell.x >= (uint)mapSizeX || (uint)cell.z >= (uint)mapSizeZ)
+            {
+                if (def.drawOffscreen)
+                {
+                    entries[eCount++] = new VisibleDrawEntry { Thing = thing, ShadowOnly = false };
+                    if (isPawn || NeedsPreDrawPhase(thing)) preDraws[pCount++] = thing;
+                }
+                continue;
+            }
+            int cellIdx = cell.z * mapSizeX + cell.x;
+            if ((uint)cellIdx >= (uint)numCells) continue;
+
             if (hasFog && !def.seeThroughFog && fogGrid.IsSet(cellIdx)) continue;
-            if (def.hideAtSnowOrSandDepth < 1f && hasDepthGrid && depthGrid[cellIdx] > def.hideAtSnowOrSandDepth) continue;
+            if (def.hideAtSnowOrSandDepth < 1f)
+            {
+                float buildup = hasDepthGrid ? depthGrid[cellIdx] : 0f;
+                if (hasSandGrid)
+                {
+                    float sd = sandDepthGrid[cellIdx];
+                    if (sd > buildup) buildup = sd;
+                }
+                if (buildup > def.hideAtSnowOrSandDepth) continue;
+            }
 
             bool shouldDraw = def.drawOffscreen || (!viewEmpty && viewRect.Overlaps(thing.OccupiedDrawRect()));
             if (shouldDraw)
@@ -1046,24 +1067,36 @@ public static class SpatialChunkIndex
 
                         ThingDef def = thing.def;
                         if (hasFog && !def.seeThroughFog && fogGrid.IsSet(cellIdx)) continue;
-                        if (def.hideAtSnowOrSandDepth < 1f && hasDepthGrid && depthGrid[cellIdx] > def.hideAtSnowOrSandDepth) continue;
+                        if (def.hideAtSnowOrSandDepth < 1f)
+                        {
+                            float buildup = hasDepthGrid ? depthGrid[cellIdx] : 0f;
+                            if (hasSandGrid)
+                            {
+                                float sd = sandDepthGrid[cellIdx];
+                                if (sd > buildup) buildup = sd;
+                            }
+                            if (buildup > def.hideAtSnowOrSandDepth) continue;
+                        }
 
+                        GraphicData gd = def.graphicData;
+                        bool isUnitNoOffset = def.size.x == 1 && def.size.z == 1 &&
+                            (gd == null || (gd.drawSize.x > 0f && gd.drawSize.x <= 1f &&
+                                            gd.drawSize.y > 0f && gd.drawSize.y <= 1f &&
+                                            gd.drawOffset == Vector3.zero &&
+                                            gd.drawOffsetNorth == null && gd.drawOffsetEast == null &&
+                                            gd.drawOffsetSouth == null && gd.drawOffsetWest == null));
                         bool shouldDraw;
-                        if (strictlyInside)
+                        if (strictlyInside && isUnitNoOffset)
                         {
                             shouldDraw = true;
                         }
+                        else if (isUnitNoOffset)
+                        {
+                            shouldDraw = pos.x >= vMinX && pos.x <= vMaxX && pos.z >= vMinZ && pos.z <= vMaxZ;
+                        }
                         else
                         {
-                            GraphicData gd = def.graphicData;
-                            if (gd == null || (gd.drawSize.x > 0f && gd.drawSize.x <= 1f && gd.drawSize.y > 0f && gd.drawSize.y <= 1f))
-                            {
-                                shouldDraw = pos.x >= vMinX && pos.x <= vMaxX && pos.z >= vMinZ && pos.z <= vMaxZ;
-                            }
-                            else
-                            {
-                                shouldDraw = viewRect.Overlaps(thing.OccupiedDrawRect());
-                            }
+                            shouldDraw = viewRect.Overlaps(thing.OccupiedDrawRect());
                         }
 
                         if (shouldDraw)
@@ -1670,6 +1703,7 @@ public static class SpatialChunkIndex
         out Thing result)
     {
         result = null;
+        if (!ParallelPreTickEngine.IsMainThreadFast) return false;
         int minCount = priorityGetter != null ? MinChunkSearchBoundedPrioCount : MinChunkSearchNoPrioCount;
         if (map == null || !TryGetCollectionVersionAndCount(collection, out int curVer, out int curCount) || curCount < minCount)
         {

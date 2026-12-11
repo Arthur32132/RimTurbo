@@ -427,11 +427,25 @@ public static class ColonistBarGrouping
 
     public static IEnumerable<CodeInstruction> LiftScenarioTenCapTranspiler(IEnumerable<CodeInstruction> instructions)
     {
-        foreach (CodeInstruction ci in instructions)
+        var list = new List<CodeInstruction>(instructions);
+        for (int i = 0; i < list.Count; i++)
         {
+            CodeInstruction ci = list[i];
             if (ci.operand is float f && Mathf.Approximately(f, 10f))
             {
-                ci.operand = 250f;
+                bool beforeNumericField = false;
+                for (int k = 1; k <= 3 && i + k < list.Count; k++)
+                {
+                    if (list[i + k].operand is MethodInfo mi && mi.Name.Contains("TextFieldNumeric", StringComparison.Ordinal))
+                    {
+                        beforeNumericField = true;
+                        break;
+                    }
+                }
+                if (beforeNumericField)
+                {
+                    ci.operand = 250f;
+                }
             }
             yield return ci;
         }
@@ -996,6 +1010,14 @@ public static class ColonistBarGrouping
         TmpMapPawns.Clear();
         TmpMaps.Clear();
         TmpCaravans.Clear();
+        for (int i = poolCursor; i < BucketPool.Count; i++)
+        {
+            GroupBucket unused = BucketPool[i];
+            unused.Pawns.Clear();
+            unused.TargetMap = null;
+            unused.TargetCaravan = null;
+            unused.Icon = null;
+        }
 
         // Apply smart initial auto-focus when entering a map or switching modes, or fallback if non-collapsed active bucket vanished
         int relevantCount = worldSelected ? AllOrderedColonists.Count : focusMapColonistCount;
@@ -1670,6 +1692,7 @@ public static class ColonistBarGrouping
     private static void CheckDynamicGroupStateOnRepaint(ColonistBar bar)
     {
         if (RimTurboMod.Settings.colonistGroupMode == ColonistGroupMode.Vanilla) return;
+        if (ReorderableWidget.Dragging) return;
         if (AccessEntriesDirty(bar)) return;
 
         int fastHash = ComputeFastStateHash();
@@ -2433,7 +2456,7 @@ public static class ColonistBarGrouping
             }
         }
 
-        if (movedPawn?.playerSettings == null || lastInGroup?.playerSettings == null || movedPawn == targetPawn)
+        if (from == to || to == from + 1 || movedPawn?.playerSettings == null || lastInGroup?.playerSettings == null || movedPawn == targetPawn)
         {
             return false;
         }

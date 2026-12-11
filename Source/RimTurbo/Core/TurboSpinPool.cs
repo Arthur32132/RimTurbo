@@ -28,8 +28,10 @@ public static class TurboSpinPool
         public int TotalItems;
         public int BatchSize;
         public int ActiveWorkerLimit;
+        public int Generation;
         public PaddedCounter NextIndex;
         public PaddedCounter RemainingItems;
+        public PaddedCounter ActiveReaders;
     }
 
     private const int BatchRingMask = 63;
@@ -47,6 +49,9 @@ public static class TurboSpinPool
     private static readonly long IdleGraceSpinTicks = Math.Max(1L, Stopwatch.Frequency * 65L / 1_000_000L);
     private static int _parkedCount;
     private static int _jobGeneration;
+    private static int _dispatchBusy;
+    [ThreadStatic]
+    private static bool _inParallelExecution;
 
     private static WorkBatch[] CreateBatchRing()
     {
@@ -505,26 +510,32 @@ public static class TurboSpinPool
         if (count <= 0) return;
 
         int activeWorkers = GetDesiredWorkerCount();
-        if (activeWorkers <= 0 || count < 20)
+        if (activeWorkers <= 0 || count < 20 || _inParallelExecution)
         {
             for (int i = 0; i < count; i++) body(i);
             return;
         }
 
         EnsureWorkersStarted(activeWorkers);
-        if (_workers == null)
+        if (_workers == null || Interlocked.CompareExchange(ref _dispatchBusy, 1, 0) != 0)
         {
             for (int i = 0; i < count; i++) body(i);
             return;
         }
 
+        _inParallelExecution = true;
         long nowTs = Stopwatch.GetTimestamp();
         Volatile.Write(ref _lastJobTimestamp, nowTs);
         long t0 = RecordProfileTimings ? nowTs : 0L;
 
         int chunk = batchSize > 0 ? Math.Clamp(batchSize, 1, 8) : Math.Clamp(count / ((activeWorkers + 1) * 8), 2, 4);
 
-        WorkBatch wb = BatchRing[(Volatile.Read(ref _jobGeneration) + 1) & BatchRingMask];
+        int nextGen = Volatile.Read(ref _jobGeneration) + 1;
+        WorkBatch wb = BatchRing[nextGen & BatchRingMask];
+        while (Volatile.Read(ref wb.ActiveReaders.Value) != 0)
+        {
+            Thread.SpinWait(8);
+        }
         wb.Action = body;
         wb.SlottedAction = null;
         wb.CapturedException = null;
@@ -533,9 +544,10 @@ public static class TurboSpinPool
         wb.ActiveWorkerLimit = activeWorkers;
         wb.NextIndex.Value = 0;
         Volatile.Write(ref wb.RemainingItems.Value, count);
+        Volatile.Write(ref wb.Generation, nextGen);
 
         Volatile.Write(ref _currentBatch, wb);
-        Interlocked.Increment(ref _jobGeneration);
+        Volatile.Write(ref _jobGeneration, nextGen);
 
         if (Volatile.Read(ref _parkedCount) > 0)
         {
@@ -566,10 +578,16 @@ public static class TurboSpinPool
             }
 
             Volatile.Write(ref _currentBatch, null);
+            while (Volatile.Read(ref wb.ActiveReaders.Value) != 0)
+            {
+                Thread.SpinWait(8);
+            }
             captured = Interlocked.Exchange(ref wb.CapturedException, null);
             wb.Action = null;
             wb.SlottedAction = null;
             _preWakeActive = false;
+            _inParallelExecution = false;
+            Volatile.Write(ref _dispatchBusy, 0);
             long endTs = Stopwatch.GetTimestamp();
             Volatile.Write(ref _lastJobTimestamp, endTs);
             if (t0 != 0L)
@@ -590,25 +608,31 @@ public static class TurboSpinPool
         if (count <= 0) return;
 
         int activeWorkers = GetDesiredWorkerCount();
-        if (activeWorkers <= 0 || count < 2)
+        if (activeWorkers <= 0 || count < 2 || _inParallelExecution)
         {
             for (int i = 0; i < count; i++) bodyWithThreadSlot(i, 0);
             return;
         }
 
         EnsureWorkersStarted(activeWorkers);
-        if (_workers == null)
+        if (_workers == null || Interlocked.CompareExchange(ref _dispatchBusy, 1, 0) != 0)
         {
             for (int i = 0; i < count; i++) bodyWithThreadSlot(i, 0);
             return;
         }
 
+        _inParallelExecution = true;
         int useWorkers = Math.Min(activeWorkers, count - 1);
         long nowTs = Stopwatch.GetTimestamp();
         Volatile.Write(ref _lastJobTimestamp, nowTs);
         long t0 = RecordProfileTimings ? nowTs : 0L;
 
-        WorkBatch wb = BatchRing[(Volatile.Read(ref _jobGeneration) + 1) & BatchRingMask];
+        int nextGen = Volatile.Read(ref _jobGeneration) + 1;
+        WorkBatch wb = BatchRing[nextGen & BatchRingMask];
+        while (Volatile.Read(ref wb.ActiveReaders.Value) != 0)
+        {
+            Thread.SpinWait(8);
+        }
         wb.Action = null;
         wb.SlottedAction = bodyWithThreadSlot;
         wb.CapturedException = null;
@@ -617,9 +641,10 @@ public static class TurboSpinPool
         wb.ActiveWorkerLimit = useWorkers;
         wb.NextIndex.Value = 0;
         Volatile.Write(ref wb.RemainingItems.Value, count);
+        Volatile.Write(ref wb.Generation, nextGen);
 
         Volatile.Write(ref _currentBatch, wb);
-        Interlocked.Increment(ref _jobGeneration);
+        Volatile.Write(ref _jobGeneration, nextGen);
 
         if (Volatile.Read(ref _parkedCount) > 0)
         {
@@ -650,10 +675,16 @@ public static class TurboSpinPool
             }
 
             Volatile.Write(ref _currentBatch, null);
+            while (Volatile.Read(ref wb.ActiveReaders.Value) != 0)
+            {
+                Thread.SpinWait(8);
+            }
             captured = Interlocked.Exchange(ref wb.CapturedException, null);
             wb.Action = null;
             wb.SlottedAction = null;
             _preWakeActive = false;
+            _inParallelExecution = false;
+            Volatile.Write(ref _dispatchBusy, 0);
             long endTs = Stopwatch.GetTimestamp();
             Volatile.Write(ref _lastJobTimestamp, endTs);
             if (t0 != 0L)
@@ -742,9 +773,24 @@ public static class TurboSpinPool
                     seenGen = curGen;
                     checkCounter = 0;
                     WorkBatch wb = Volatile.Read(ref _currentBatch);
-                    if (wb != null && workerId < wb.ActiveWorkerLimit && Volatile.Read(ref wb.RemainingItems.Value) > 0)
+                    if (wb != null)
                     {
-                        DrainBatch(wb, workerId + 1);
+                        Interlocked.Increment(ref wb.ActiveReaders.Value);
+                        _inParallelExecution = true;
+                        try
+                        {
+                            if (Volatile.Read(ref wb.Generation) == curGen &&
+                                workerId < wb.ActiveWorkerLimit &&
+                                Volatile.Read(ref wb.RemainingItems.Value) > 0)
+                            {
+                                DrainBatch(wb, workerId + 1);
+                            }
+                        }
+                        finally
+                        {
+                            _inParallelExecution = false;
+                            Interlocked.Decrement(ref wb.ActiveReaders.Value);
+                        }
                     }
                 }
                 else if (workerId < GetDesiredWorkerCount() &&
