@@ -3446,15 +3446,19 @@ public static class FastWorkAndSearchPatches
         }
     }
 
+    internal static bool DiagIsEmptyCacheableScanner(WorkGiver giver) => IsEmptyCacheableScanner(giver);
+
+    internal static ulong DiagBuildEmptyScannerKey(Pawn pawn, WorkGiver giver) => BuildEmptyScannerKey(pawn, giver);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsEmptyCacheableScanner(WorkGiver giver) =>
         giver != null &&
         giver.GetType().Assembly == typeof(WorkGiver).Assembly &&
+        giver is not WorkGiver_InteractAnimal &&
         (giver is WorkGiver_Haul ||
          giver is WorkGiver_Repair ||
          giver is WorkGiver_CleanFilth ||
          giver is WorkGiver_Merge ||
-         giver is WorkGiver_InteractAnimal ||
          giver is WorkGiver_Slaughter ||
          giver is WorkGiver_GatherAnimalBodyResources);
 
@@ -3476,19 +3480,36 @@ public static class FastWorkAndSearchPatches
         int distId = GetColonyReachGroup(map, pawn.Position);
         int areaId = pawn.playerSettings?.EffectiveAreaRestrictionInPawnCurrentMap?.ID ?? -1;
         int facId = pawn.Faction?.loadID ?? -1;
-        int skillLvl = (giver is WorkGiver_InteractAnimal || giver is WorkGiver_GatherAnimalBodyResources)
+        int skillLvl = giver is WorkGiver_GatherAnimalBodyResources
             ? (pawn.skills?.GetSkill(SkillDefOf.Animals)?.Level ?? 0)
             : 0;
         bool manip = pawn.health?.capacities?.CapableOf(PawnCapacityDefOf.Manipulation) ?? true;
+        FloatRange safeTemp = pawn.SafeTemperatureRange();
+        int safeMinQ = (int)Math.Round(safeTemp.min);
+        int safeMaxQ = (int)Math.Round(safeTemp.max);
+        int vacProtectionQ = 0;
+        if (ModsConfig.OdysseyActive && map.Biome?.inVacuum == true)
+        {
+            float vacRes = StatDefOf.VacuumResistance != null ? pawn.GetStatValue(StatDefOf.VacuumResistance) : 0f;
+            vacProtectionQ = (Math.Clamp((int)Math.Round(vacRes * 20f), 0, 20) << 1) |
+                             (pawn.ConcernedByVacuum ? 0 : 1);
+        }
 
+        const ulong mul = 0x9E3779B97F4A7C15UL;
         ulong k = (uint)giver.def.shortHash;
-        k ^= ((ulong)(uint)(distId & 0xFFFF)) << 16;
-        k ^= ((ulong)(uint)((areaId + 1) & 0xFFF)) << 32;
-        k ^= ((ulong)(byte)map.Index) << 44;
-        k ^= ((ulong)(byte)pawn.NormalMaxDanger()) << 49;
-        k ^= ((ulong)(byte)skillLvl) << 52;
-        k ^= ((ulong)(byte)(facId & 0xF)) << 58;
-        if (manip) k ^= 0x8000000000000000UL;
+        k = (k ^ (uint)(distId + 1)) * mul;
+        k = (k ^ (uint)(areaId + 1)) * mul;
+        k = (k ^ (uint)map.Index) * mul;
+        k = (k ^ (uint)pawn.NormalMaxDanger()) * mul;
+        k = (k ^ (uint)skillLvl) * mul;
+        k = (k ^ (uint)(facId + 1)) * mul;
+        k = (k ^ (manip ? 1UL : 0UL)) * mul;
+        k = (k ^ (((ulong)(uint)(safeMinQ + 4096) << 16) | (uint)(safeMaxQ + 4096))) * mul;
+        if (vacProtectionQ != 0)
+        {
+            k = (k ^ (uint)vacProtectionQ) * mul;
+        }
+        k ^= k >> 33;
         return k == 0UL ? 1UL : k;
     }
 

@@ -223,10 +223,7 @@ public static class ParallelPreTickEngine
     public static void OnMapDeinited()
     {
         _sameTickWorldMutationTick = -1;
-        Array.Clear(EndCheckPassedTick, 0, EndCheckPassedTick.Length);
-        Array.Clear(EndCheckPawnId, 0, EndCheckPawnId.Length);
-        Array.Clear(EndCheckJobLoadId, 0, EndCheckJobLoadId.Length);
-        Array.Clear(EndCheckToilIndex, 0, EndCheckToilIndex.Length);
+        Array.Clear(EndCheckCache, 0, EndCheckCache.Length);
         Array.Clear(ToilSafeCache, 0, ToilSafeCache.Length);
         ValidatedDelegateCache.Clear();
         Array.Clear(_parallelItems, 0, _parallelItems.Length);
@@ -247,10 +244,7 @@ public static class ParallelPreTickEngine
         _currentParallelTick = -1;
         _sameTickWorldMutationTick = -1;
         _lastMothballSyncedGame = null;
-        Array.Clear(EndCheckPassedTick, 0, EndCheckPassedTick.Length);
-        Array.Clear(EndCheckPawnId, 0, EndCheckPawnId.Length);
-        Array.Clear(EndCheckJobLoadId, 0, EndCheckJobLoadId.Length);
-        Array.Clear(EndCheckToilIndex, 0, EndCheckToilIndex.Length);
+        Array.Clear(EndCheckCache, 0, EndCheckCache.Length);
         Array.Clear(ToilSafeCache, 0, ToilSafeCache.Length);
         Array.Clear(_parallelItems, 0, _parallelItems.Length);
         Array.Clear(_mainThreadThings, 0, _mainThreadThings.Length);
@@ -1199,13 +1193,16 @@ public static class ParallelPreTickEngine
         {
             if (hasEndConds && CallCheckCurrentToilEndOrFail(driver))
             {
-                FieldAccess.CallJobTrackerFinalizeTick(jobs);
+                // Vanilla 1.7 JobTrackerTick only zeroes jobsGivenThisTick; FinalizeTick runs solely in JobTrackerTickInterval (calling it per-tick double-counts jobs).
+                FieldAccess.JobsGivenThisTick(jobs) = 0;
+                FieldAccess.JobsGivenThisTickTextual(jobs) = "";
                 return;
             }
             if (finishedBusyNow)
             {
                 driver.ReadyForNextToil();
-                FieldAccess.CallJobTrackerFinalizeTick(jobs);
+                FieldAccess.JobsGivenThisTick(jobs) = 0;
+                FieldAccess.JobsGivenThisTickTextual(jobs) = "";
                 return;
             }
             if (hasJumpPreTick)
@@ -1230,7 +1227,8 @@ public static class ParallelPreTickEngine
                                 Job nowJob = jobs.curJob;
                                 if (nowJob != startingJob || (nowJob != null && nowJob.loadID != startingJobId) || !IsDriverAtToil(driver, curToil) || FieldAccess.DriverWantBeginNextToil(driver))
                                 {
-                                    FieldAccess.CallJobTrackerFinalizeTick(jobs);
+                                    FieldAccess.JobsGivenThisTick(jobs) = 0;
+                                    FieldAccess.JobsGivenThisTickTextual(jobs) = "";
                                     break;
                                 }
                             }
@@ -1299,7 +1297,8 @@ public static class ParallelPreTickEngine
                         JobUtility.TryStartErrorRecoverJob(pawn, "Exception in JobDriver tick for pawn " + pawn.ToStringSafe(), driverEx, driver);
                     }
                     jobs.curJob?.mote?.Maintain();
-                    FieldAccess.CallJobTrackerFinalizeTick(jobs);
+                    FieldAccess.JobsGivenThisTick(jobs) = 0;
+                    FieldAccess.JobsGivenThisTickTextual(jobs) = "";
                 }
                 else
                 {

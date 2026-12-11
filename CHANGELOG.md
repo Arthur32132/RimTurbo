@@ -2,6 +2,31 @@
 
 All notable changes to **RimTurbo 1.7** are documented in this file.
 
+## [Unreleased] - 1.3.1-experimental
+
+### Fixed
+- **Multithreading & `TickList` parity (`TurboSpinPool`, `ParallelPreTickEngine`)**:
+  - Eliminated `BatchRing[64]` ABA race via `Generation` + `ActiveReaders` counter wait and added re-entrancy / concurrent dispatch protection (`_inParallelExecution`, `_dispatchBusy` synchronous fallback).
+  - Preserved exact vanilla `TickList` relative execution order between non-pawn things (`Projectile`, `Explosion`, turrets, fire) and pawns via `_pMainAnchor` monotonic interleaving in PostCommit.
+  - Removed premature 600-tick / post-load `WorldPawns` mothballing (mothballing now runs strictly inside `DoMothballProcessing()` at `ticksGame % 15000 == 0`).
+  - Moved `_sameTickWorldMutationTick = -1` before `InParallelPhase = true`; replaced racy `EndCheck*` arrays with a `SeqLock`-protected `EndCheckSlot` table (`EndCheckCache`).
+  - Kept `jobs.curJob?.mote?.Maintain()` outside `if (!changed)` and prevented worker-side pure-local interval ticks on toils with end/jump conditions.
+- **Stat, spatial & work caches (`FastStatCache`, `SpatialChunkIndex`, `FastWorkAndSearchPatches`)**:
+  - Fixed `RoomVersions ^ _envEpoch` even-change XOR self-cancellation (`ver + epoch * 40503u` with atomic `Interlocked.Increment` epochs), added `Epoch` to `SeqCacheSlot` (removed unsafe `Array.Clear(L2)`), aligned `GetValueThingPrefix` key with `effectivePostProcess`, hardened `BuildAbstractKey` with `def.index`/`shortHash`, and added `StatPart_BedStat` / `InBed()` tracking.
+  - Added `GetValueReqPrefix` / `GetValueReqFinalizer` locking (`Monitor.Enter(__instance)` + `SharedMutableStatLock` for `_statNeedsWorkerLock`) on non-main Waylith worker cache misses.
+  - Guarded `SpatialChunkIndex` against negative `DrawPos.x` map-edge wrap, multi-tile/offset `OccupiedDrawRect()` pop-out, Odyssey `SandGrid` depth, and main-thread checks in `TrySearchClosestCollection`.
+  - Hardened `EmptyScannerCache` (`BuildEmptyScannerKey`) with quantized `SafeTemperatureRange()` and Odyssey vacuum protection (`VacuumResistance` + `ConcernedByVacuum`), and excluded `WorkGiver_InteractAnimal` from cross-pawn negative caching.
+- **Pawn ticks, AI, WorkAutoAssigner, UI & scripts (`FastPawnTickPatches`, `FastWorkAndSearchPatches`, `FastThingCompPatches`, `WorkAutoAssigner`, `ColonistBarGrouping`, `Prepare-Workshop.ps1`)**:
+  - Restored cross-faction social interaction (`AllPawnsSpawned`), `[ThreadStatic]` re-entrancy guards (`TotalMoodOffsetPrefix`, `UpdateAllMoodThoughtsFast`, `HealthTickInline`), live spawn/death/world-pawn flag refreshes, `CompDevourer` holder checks, exact `TicksPerMoveDiagonal`, blood/regeneration parity, fence-blocked `CanReach`, prison-break/slave-rebellion hostiles, blighted crop handling, and live `comps.Count` checks.
+  - Preserved work priorities of temporarily `Downed` / anesthetized / `Deathrest` colonists in `WorkAutoAssigner`, added botch-sensitive and brawler/shield guards in `2-Opt`, prevented starving `Research [1]` in `EnsureLogisticsPriorityOnes`, skipped `Hunting [1]` (and excluded it from `CapableWorkTypeCount`) when no armed capable hunter exists, anchored `haulingWorkIdx` to `WorkTypeDefOf.Hauling`, and guarded `EnableAndInitializeIfNotAlreadyInitialized`.
+  - Cleared unused `BucketPool` tail references in `ColonistBarGrouping`, paused rebuilds during drag, ignored no-op `to == from + 1` reorders, narrowed `LiftScenarioTenCapTranspiler` to `TextFieldNumeric`, and fixed `Restore-Dev.cmd` infinite loop on 8.3 `%TEMP%` paths.
+- **Audit items rejected after verification against RimWorld 1.7 vanilla**:
+  - Per-tick `Pawn_JobTracker.FinalizeTick()` in `ParallelPreTickEngine`: vanilla 1.7 `JobTrackerTick()` only resets `jobsGivenThisTick = 0` / `jobsGivenThisTickTextual = ""` while `FinalizeTick()` runs solely in `JobTrackerTickInterval` (calling it per-tick double-counted jobs and caused false `started 10 jobs in 10 ticks` errors).
+  - `FastReservationCache.CanReservePrefix` `(!target.Thing.Spawned || target.Thing.Map != map)` change: vanilla 1.7 `ReservationManager.CanReserve` checks `SpawnedOrAnyParentSpawned && MapHeld != map` so carried/held items remain reservable.
+
+### Added
+- **In-engine regression tests `59–62`** (`BenchmarkRunner`, `62/62` PASS, `0` errors): `59_RoomVersionEpochNoXorCollapse`, `60_TickListProjectileBeforePawnOrderParity`, `61_WorldPawnsNoEarlyMothball`, `62_WorkAutoAssignerDownedAndEmptyScannerParity`.
+
 ## [1.3.0] - 2026-12-10
 
 ### Added

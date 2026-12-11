@@ -13499,6 +13499,340 @@ public static class BenchmarkRunner
                 _errorCount == errBefore58 && logic58 && notes58 && benchGuard58 && posted58 && saveExcluded58 && keptAfterSave58 && openSeen58 && lang58 && scenInj58,
                 $"{details58}, ErrorsDelta={_errorCount - errBefore58}");
 
+            // Test 59: FastStatCache RoomVersions/EnvEpoch No XOR Collapse on Even Room Changes
+            int errBefore59 = _errorCount;
+            bool ok59 = false;
+            string details59 = "";
+            {
+                Thing roomThing59 = null;
+                Room room59 = null;
+                foreach (Pawn p in map.mapPawns.FreeColonistsSpawned)
+                {
+                    Room r = p.GetRoom();
+                    if (r != null && r.ID >= 0)
+                    {
+                        roomThing59 = p;
+                        room59 = r;
+                        break;
+                    }
+                }
+                if (roomThing59 == null)
+                {
+                    foreach (Building b in map.listerBuildings.allBuildingsColonist)
+                    {
+                        Room r = b.GetRoom();
+                        if (r != null && r.ID >= 0)
+                        {
+                            roomThing59 = b;
+                            room59 = r;
+                            break;
+                        }
+                    }
+                }
+
+                StatDef roomStat59 = StatDefOf.ResearchSpeedFactor;
+                if (roomThing59 != null && room59 != null && roomStat59 != null)
+                {
+                    int ticks59 = Find.TickManager.TicksGame;
+                    _ = roomThing59.GetStatValue(roomStat59);
+                    ulong k0 = FastStatCache.DiagBuildThingKey(roomThing59, roomStat59);
+                    FastStatCache.OnRoomChanged(room59);
+                    ulong k1 = FastStatCache.DiagBuildThingKey(roomThing59, roomStat59);
+                    FastStatCache.OnRoomChanged(room59);
+                    ulong k2 = FastStatCache.DiagBuildThingKey(roomThing59, roomStat59);
+                    bool staleAfter2 = FastStatCache.IsThingStatCachedInL2(roomThing59, roomStat59, ticks59);
+                    FastStatCache.OnRoomChanged(room59);
+                    ulong k3 = FastStatCache.DiagBuildThingKey(roomThing59, roomStat59);
+                    FastStatCache.OnRoomChanged(room59);
+                    ulong k4 = FastStatCache.DiagBuildThingKey(roomThing59, roomStat59);
+                    // Also check simultaneous BumpRoomVersion + BumpEnvEpoch does not cancel out
+                    FastStatCache.BumpRoomVersion(room59.ID);
+                    FastStatCache.BumpEnvEpoch();
+                    ulong k5 = FastStatCache.DiagBuildThingKey(roomThing59, roomStat59);
+                    FastStatCache.BumpRoomVersion(room59.ID);
+                    FastStatCache.BumpEnvEpoch();
+                    ulong k6 = FastStatCache.DiagBuildThingKey(roomThing59, roomStat59);
+
+                    bool distinct59 = k0 != 0UL && k0 != k1 && k0 != k2 && k1 != k2 && k2 != k3 && k2 != k4 && k4 != k5 && k4 != k6 && k5 != k6;
+                    ok59 = distinct59 && !staleAfter2;
+                    details59 = $"RoomId={room59.ID}, Distinct={distinct59}, StaleAfterEven2={staleAfter2}, k0={k0:X}, k2={k2:X}, k4={k4:X}, k6={k6:X}";
+                }
+                else
+                {
+                    details59 = "No spawned thing in valid room found";
+                }
+            }
+            RecordTest("59_RoomVersionEpochNoXorCollapse",
+                _errorCount == errBefore59 && ok59,
+                $"{details59}, ErrorsDelta={_errorCount - errBefore59}");
+
+            // Test 60: TickList PostCommit Monotonic Order Parity (Non-Pawn Projectile/Thing Before Pawn)
+            int errBefore60 = _errorCount;
+            bool ok60 = false;
+            string details60 = "";
+            {
+                List<Pawn> cols60 = map.mapPawns.FreeColonistsSpawned.Where(p => !p.Dead && !p.Downed && !p.Suspended && p.jobs != null).Take(25).ToList();
+                Pawn targetPawn60 = cols60.Count >= 24
+                    ? (cols60.FirstOrDefault(p => !p.InMentalState && !p.Drafted && (p.stances == null || !p.stances.FullBodyBusy)) ?? cols60[0])
+                    : null;
+                Toil patchedToil60 = null;
+                Action prevTickAction60 = null;
+                bool startedJob60 = false;
+                try
+                {
+                    if (targetPawn60 != null)
+                    {
+                        int seq60 = 0, beforeSeq60 = 0, pawnSeq60 = 0, afterSeq60 = 0;
+                        Job waitJob60 = JobMaker.MakeJob(JobDefOf.Wait, 30);
+                        targetPawn60.jobs.StartJob(waitJob60, JobCondition.InterruptForced, null, resumeCurJobAfterwards: false, cancelBusyStances: true);
+                        startedJob60 = true;
+                        patchedToil60 = targetPawn60.jobs.curDriver != null
+                            ? AccessTools.PropertyGetter(typeof(JobDriver), "CurToil")?.Invoke(targetPawn60.jobs.curDriver, null) as Toil
+                            : null;
+                        if (patchedToil60 != null)
+                        {
+                            prevTickAction60 = patchedToil60.tickAction;
+                            patchedToil60.tickAction = () =>
+                            {
+                                if (pawnSeq60 == 0) pawnSeq60 = ++seq60;
+                                prevTickAction60?.Invoke();
+                            };
+
+                            ThingDef probeDef60 = new()
+                            {
+                                defName = "RimTurbo_AuditOrderProbe60",
+                                tickerType = TickerType.Normal,
+                                thingClass = typeof(AuditOrderProbeThing)
+                            };
+                            var probeBefore60 = new AuditOrderProbeThing(() => { if (beforeSeq60 == 0) beforeSeq60 = ++seq60; }) { def = probeDef60 };
+                            var probeAfter60 = new AuditOrderProbeThing(() => { if (afterSeq60 == 0) afterSeq60 = ++seq60; }) { def = probeDef60 };
+
+                            TickList testList60 = new(TickerType.Normal);
+                            testList60.RegisterThing(probeBefore60);
+                            testList60.RegisterThing(targetPawn60);
+                            testList60.RegisterThing(probeAfter60);
+                            for (int i = 0; i < cols60.Count; i++)
+                            {
+                                if (cols60[i] != targetPawn60)
+                                {
+                                    testList60.RegisterThing(cols60[i]);
+                                }
+                            }
+                            testList60.Tick();
+
+                            ok60 = beforeSeq60 == 1 && pawnSeq60 == 2 && afterSeq60 == 3;
+                            details60 = $"Order=[before={beforeSeq60}, pawn={pawnSeq60}, after={afterSeq60}], Pawns={cols60.Count}";
+                        }
+                        else
+                        {
+                            details60 = "CurToil null after StartJob";
+                        }
+                    }
+                    else
+                    {
+                        details60 = $"Not enough colonists ({cols60.Count})";
+                    }
+                }
+                finally
+                {
+                    if (patchedToil60 != null) patchedToil60.tickAction = prevTickAction60;
+                    if (startedJob60 && targetPawn60?.jobs != null)
+                    {
+                        targetPawn60.jobs.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
+                    }
+                }
+            }
+            RecordTest("60_TickListProjectileBeforePawnOrderParity",
+                _errorCount == errBefore60 && ok60,
+                $"{details60}, ErrorsDelta={_errorCount - errBefore60}");
+
+            // Test 61: WorldPawns Must Not Mothball Early Outside ticksGame % 15000 == 0
+            int errBefore61 = _errorCount;
+            bool ok61 = false;
+            string details61 = "";
+            {
+                Pawn tempWp61 = null;
+                bool passedToWorld61 = false;
+                try
+                {
+                    // Ensure current tick is not on the exact 15000-tick vanilla mothball boundary
+                    if (Find.TickManager.TicksGame % 15000 == 0)
+                    {
+                        Find.TickManager.DoSingleTick();
+                    }
+
+                    WorldPawns wpMgr61 = Find.WorldPawns;
+                    var aliveSet61 = AccessTools.Field(typeof(WorldPawns), "pawnsAlive")?.GetValue(wpMgr61) as HashSet<Pawn>;
+                    var mothSet61 = AccessTools.Field(typeof(WorldPawns), "pawnsMothballed")?.GetValue(wpMgr61) as HashSet<Pawn>;
+                    MethodInfo miShouldMothball61 = AccessTools.Method(typeof(WorldPawns), "ShouldMothball");
+                    Pawn candidate61 = null;
+                    if (aliveSet61 != null)
+                    {
+                        foreach (Pawn p in aliveSet61.ToList())
+                        {
+                            if (p != null && !p.Dead && (bool)miShouldMothball61.Invoke(wpMgr61, new object[] { p }))
+                            {
+                                candidate61 = p;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (candidate61 == null)
+                    {
+                        tempWp61 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(
+                            PawnKindDefOf.Villager, null, PawnGenerationContext.NonPlayer, -1,
+                            forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false));
+                        wpMgr61.PassToWorld(tempWp61, PawnDiscardDecideMode.Decide);
+                        passedToWorld61 = true;
+                        if ((bool)miShouldMothball61.Invoke(wpMgr61, new object[] { tempWp61 }))
+                        {
+                            candidate61 = tempWp61;
+                        }
+                    }
+
+                    if (candidate61 != null && aliveSet61 != null)
+                    {
+                        bool aliveBefore61 = aliveSet61.Contains(candidate61);
+                        bool mothBefore61 = mothSet61 != null && mothSet61.Contains(candidate61);
+                        // Invoke WorldPawnsTick multiple times off-boundary (never at % 15000 == 0)
+                        for (int i = 0; i < 3; i++)
+                        {
+                            if (Find.TickManager.TicksGame % 15000 != 0)
+                            {
+                                wpMgr61.WorldPawnsTick();
+                            }
+                        }
+                        bool aliveAfter61 = aliveSet61.Contains(candidate61);
+                        bool mothAfter61 = mothSet61 != null && mothSet61.Contains(candidate61);
+                        ok61 = aliveBefore61 && !mothBefore61 && aliveAfter61 && !mothAfter61;
+                        details61 = $"Tick={Find.TickManager.TicksGame}, Mod15000={Find.TickManager.TicksGame % 15000}, AliveBefore={aliveBefore61}, MothBefore={mothBefore61}, AliveAfter={aliveAfter61}, MothAfter={mothAfter61}";
+                    }
+                    else
+                    {
+                        details61 = "No mothball-eligible world pawn available";
+                    }
+                }
+                finally
+                {
+                    if (passedToWorld61 && tempWp61 != null)
+                    {
+                        if (Find.WorldPawns.Contains(tempWp61)) Find.WorldPawns.RemoveAndDiscardPawnViaGC(tempWp61);
+                    }
+                }
+            }
+            RecordTest("61_WorldPawnsNoEarlyMothball",
+                _errorCount == errBefore61 && ok61,
+                $"{details61}, ErrorsDelta={_errorCount - errBefore61}");
+
+            // Test 62: WorkAutoAssigner Downed Preservation + EmptyScannerCache InteractAnimal Exclusion & SafeTemp Key
+            int errBefore62 = _errorCount;
+            bool ok62 = false;
+            string details62 = "";
+            {
+                List<Pawn> cols62 = map.mapPawns.FreeColonistsSpawned.Where(p => !p.Dead && !p.Downed && p.workSettings != null).ToList();
+                List<WorkTypeDef> allWork62 = DefDatabase<WorkTypeDef>.AllDefsListForReading;
+                var savedPrios62 = new List<(Pawn pawn, WorkTypeDef wt, int prio)>(cols62.Count * 16);
+                Pawn downedPawn62 = cols62.FirstOrDefault(p => !p.WorkTypeIsDisabled(WorkTypeDefOf.Hauling));
+                Hediff anesth62 = null;
+                Apparel parka62 = null;
+                try
+                {
+                    foreach (Pawn p in cols62)
+                    {
+                        foreach (WorkTypeDef wt in allWork62)
+                        {
+                            if (!p.WorkTypeIsDisabled(wt))
+                            {
+                                savedPrios62.Add((p, wt, p.workSettings.GetPriority(wt)));
+                            }
+                        }
+                    }
+
+                    bool downedCapable62 = false;
+                    bool downedKeptWork62 = false;
+                    if (downedPawn62 != null)
+                    {
+                        anesth62 = HediffMaker.MakeHediff(HediffDefOf.Anesthetic, downedPawn62);
+                        downedPawn62.health.AddHediff(anesth62);
+                        downedCapable62 = downedPawn62.Downed && WorkAutoAssigner.IsPawnCapableOfWorkType(downedPawn62, WorkTypeDefOf.Hauling);
+                        WorkAutoAssigner.AssignOptimalPriorities(cols62);
+                        int nonZeroCount62 = 0;
+                        foreach (WorkTypeDef wt in allWork62)
+                        {
+                            if (!downedPawn62.WorkTypeIsDisabled(wt) && downedPawn62.workSettings.GetPriority(wt) > 0)
+                            {
+                                nonZeroCount62++;
+                            }
+                        }
+                        downedKeptWork62 = nonZeroCount62 > 0;
+                    }
+
+                    // EmptyScannerCache: WorkGiver_InteractAnimal excluded + SafeTemperatureRange included in key
+                    WorkGiver_Tame tameGiver62 = new();
+                    bool interactExcluded62 = !FastWorkAndSearchPatches.DiagIsEmptyCacheableScanner(tameGiver62);
+
+                    bool tempKeyDistinct62 = false;
+                    Pawn keyPawn62 = cols62.Count >= 2 ? cols62[1] : downedPawn62;
+                    WorkGiverDef haulDef62 = DefDatabase<WorkGiverDef>.AllDefsListForReading.FirstOrDefault(d => d.giverClass == typeof(WorkGiver_HaulGeneral));
+                    if (keyPawn62 != null && haulDef62?.Worker != null)
+                    {
+                        ulong kBefore62 = FastWorkAndSearchPatches.DiagBuildEmptyScannerKey(keyPawn62, haulDef62.Worker);
+                        // Compare against another colonist with a different SafeTemperatureRange, or equip a parka temporarily
+                        ThingDef parkaDef62 = DefDatabase<ThingDef>.GetNamedSilentFail("Apparel_Parka");
+                        if (parkaDef62 != null && keyPawn62.apparel != null)
+                        {
+                            ThingDef stuff62 = ThingDefOf.Cloth;
+                            parka62 = (Apparel)ThingMaker.MakeThing(parkaDef62, stuff62);
+                            if (keyPawn62.apparel.CanWearWithoutDroppingAnything(parkaDef62))
+                            {
+                                keyPawn62.apparel.Wear(parka62, dropReplacedApparel: false, locked: false);
+                                FastStatCache.BumpThingVersion(keyPawn62);
+                                ulong kAfter62 = FastWorkAndSearchPatches.DiagBuildEmptyScannerKey(keyPawn62, haulDef62.Worker);
+                                tempKeyDistinct62 = kBefore62 != kAfter62;
+                            }
+                            else
+                            {
+                                // Fallback: check two pawns with distinct SafeTemperatureRange()
+                                FloatRange r0 = keyPawn62.SafeTemperatureRange();
+                                Pawn diffPawn62 = cols62.FirstOrDefault(p => p != keyPawn62 &&
+                                    ((int)Math.Round(p.SafeTemperatureRange().min) != (int)Math.Round(r0.min) ||
+                                     (int)Math.Round(p.SafeTemperatureRange().max) != (int)Math.Round(r0.max)));
+                                tempKeyDistinct62 = diffPawn62 != null &&
+                                    FastWorkAndSearchPatches.DiagBuildEmptyScannerKey(diffPawn62, haulDef62.Worker) != kBefore62;
+                                parka62.Destroy();
+                                parka62 = null;
+                            }
+                        }
+                    }
+
+                    ok62 = downedCapable62 && downedKeptWork62 && interactExcluded62 && tempKeyDistinct62;
+                    details62 = $"DownedCapable={downedCapable62}, DownedKeptWork={downedKeptWork62}, InteractAnimalExcluded={interactExcluded62}, TempKeyDistinct={tempKeyDistinct62}";
+                }
+                finally
+                {
+                    if (parka62 != null && !parka62.Destroyed)
+                    {
+                        if (parka62.Wearer?.apparel != null) parka62.Wearer.apparel.Remove(parka62);
+                        parka62.Destroy();
+                    }
+                    if (anesth62 != null && downedPawn62?.health != null)
+                    {
+                        downedPawn62.health.RemoveHediff(anesth62);
+                    }
+                    foreach (var (p, wt, prio) in savedPrios62)
+                    {
+                        if (p?.workSettings != null && !p.Dead && !p.WorkTypeIsDisabled(wt))
+                        {
+                            p.workSettings.SetPriority(wt, prio);
+                        }
+                    }
+                }
+            }
+            RecordTest("62_WorkAutoAssignerDownedAndEmptyScannerParity",
+                _errorCount == errBefore62 && ok62,
+                $"{details62}, ErrorsDelta={_errorCount - errBefore62}");
+
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
             List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();
@@ -14535,6 +14869,13 @@ public static class BenchmarkRunner
         {
             _extEndOrFailHits57++;
         }
+    }
+
+    private sealed class AuditOrderProbeThing : Thing
+    {
+        private readonly Action _onTick;
+        public AuditOrderProbeThing(Action onTick) => _onTick = onTick;
+        protected override void Tick() => _onTick?.Invoke();
     }
 
     private static void ReadLanguageDataElementNames(string path, HashSet<string> target)

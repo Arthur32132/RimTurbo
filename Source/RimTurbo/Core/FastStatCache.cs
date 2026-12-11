@@ -57,6 +57,7 @@ public static class FastStatCache
         public bool Active;
         public bool HasBypassFrame;
         public bool LockTaken;
+        public bool SharedLockTaken;
     }
 
     private static readonly SeqCacheSlot[] L2 = new SeqCacheSlot[L2Size];
@@ -186,6 +187,13 @@ public static class FastStatCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int GetThingVersion(Thing t) =>
         t != null ? (int)((uint)Volatile.Read(ref ThingVersions[t.thingIDNumber & VersionMask]) + (uint)GlobalEpoch * 40503u) : 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong DiagBuildThingKey(Thing thing, StatDef stat, bool applyPostProcess = true)
+    {
+        EnsureMetadataInitialized();
+        return thing != null && stat != null ? BuildThingKey(thing, stat.index, applyPostProcess, 0UL) : 0UL;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsThingStatCachedInL2(Thing thing, StatDef stat, int ticksGame)
@@ -893,7 +901,8 @@ public static class FastStatCache
         harmony.Patch(
             _miGetValueReq,
             prefix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueReqPrefix)) { priority = Priority.Last - 100 },
-            postfix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueReqPostfix)) { priority = Priority.First + 100 });
+            postfix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueReqPostfix)) { priority = Priority.First + 100 },
+            finalizer: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueReqFinalizer)));
 
         // Exact state-change & game-lifecycle invalidation hooks
         TryPatchInvalidation(harmony, typeof(HediffSet), nameof(HediffSet.DirtyCache), nameof(OnHediffDirty));
@@ -1528,6 +1537,24 @@ public static class FastStatCache
         return __exception;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool FallbackGetValueReq(StatWorker instance, int statIdx, ref PendingStatMiss state)
+    {
+        if (!ParallelPreTickEngine.IsMainThreadFast)
+        {
+            if (instance != null)
+            {
+                Monitor.Enter(instance, ref state.LockTaken);
+            }
+            bool[] needsLock = _statNeedsWorkerLock;
+            if (statIdx >= 0 && needsLock != null && (uint)statIdx < (uint)needsLock.Length && needsLock[statIdx])
+            {
+                Monitor.Enter(SharedMutableStatLock, ref state.SharedLockTaken);
+            }
+        }
+        return true;
+    }
+
     public static bool GetValueReqPrefix(
         StatWorker __instance,
         StatRequest req,
@@ -1555,19 +1582,21 @@ public static class FastStatCache
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            StatDef disabledStat = FieldAccess.StatWorkerStat(__instance);
+            return FallbackGetValueReq(__instance, disabledStat != null ? disabledStat.index : -1, ref __state);
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            StatDef noTickStat = FieldAccess.StatWorkerStat(__instance);
+            return FallbackGetValueReq(__instance, noTickStat != null ? noTickStat.index : -1, ref __state);
         }
 
         StatDef stat = FieldAccess.StatWorkerStat(__instance);
         if (stat == null)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            return FallbackGetValueReq(__instance, -1, ref __state);
         }
 
         if (!_metadataInitialized)
@@ -1575,7 +1604,7 @@ public static class FastStatCache
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             if (!ParallelPreTickEngine.IsMainThreadFast)
             {
-                return true;
+                return FallbackGetValueReq(__instance, stat.index, ref __state);
             }
             EnsureMetadataInitialized();
         }
@@ -1584,7 +1613,7 @@ public static class FastStatCache
         if (uncacheable == null || (uint)statIdx >= (uint)uncacheable.Length || uncacheable[statIdx])
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            return FallbackGetValueReq(__instance, statIdx, ref __state);
         }
         if (ModCompatibility.MultiFloorSingleMapActive &&
             _statPosKind != null &&
@@ -1592,7 +1621,7 @@ public static class FastStatCache
             _statPosKind[statIdx] != PosNone)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            return FallbackGetValueReq(__instance, statIdx, ref __state);
         }
 
         ushort curEpoch = GlobalEpoch;
@@ -1627,7 +1656,7 @@ public static class FastStatCache
         else
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            return FallbackGetValueReq(__instance, statIdx, ref __state);
         }
 
         LocalCacheSlot[] l1 = _tL1 ??= new LocalCacheSlot[L1Size];
@@ -1695,13 +1724,26 @@ public static class FastStatCache
             Epoch = curEpoch,
             Active = true
         };
-        return true;
+        return FallbackGetValueReq(__instance, statIdx, ref __state);
     }
 
     public static void GetValueReqPostfix(float __result, ref PendingStatMiss __state)
     {
         if (!__state.Active) return;
         StoreComputedStat(in __state, __result);
+    }
+
+    public static Exception GetValueReqFinalizer(StatWorker __instance, Exception __exception, ref PendingStatMiss __state)
+    {
+        if (__state.SharedLockTaken)
+        {
+            Monitor.Exit(SharedMutableStatLock);
+        }
+        if (__state.LockTaken)
+        {
+            Monitor.Exit(__instance);
+        }
+        return __exception;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

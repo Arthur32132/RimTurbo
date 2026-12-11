@@ -394,6 +394,10 @@ public static class WorkAutoAssigner
             capableCountPerWork[j] = capCnt;
             if (capCnt > 0) summary.CapableWorkTypeCount++;
         }
+        if (huntingWorkIdx >= 0 && capableCountPerWork[huntingWorkIdx] > 0 && !anyArmedCapableHunter)
+        {
+            summary.CapableWorkTypeCount--; // Hunting intentionally left without [1] when nobody can hunt
+        }
 
         // 5. Build continuous multi-factor Fitness Matrix F[i, j] for specialist work types
         float minorPassionBonus = preset == WorkAssignPreset.PassionGrowth ? 3.8f : 2.2f;
