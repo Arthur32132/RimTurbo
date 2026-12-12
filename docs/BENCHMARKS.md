@@ -81,7 +81,7 @@
 
 ---
 
-## 6. Автоматический набор из 58 тестов корректности и граничных случаев
+## 6. Автоматический набор из 63 тестов корректности и граничных случаев
 
 Запускается командой:
 ```powershell
@@ -91,7 +91,7 @@ powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edge
 powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Language "ChineseSimplified (简体中文)"
 ```
 
-Все **58 / 58** in-engine тестов проходят с `errorCount = 0` на английском, русском и китайском (упрощённом) языке игры (`v1.3.0`):
+Все **63 / 63** in-engine тестов проходят с `errorCount = 0` на английском, русском и китайском (упрощённом) языке игры (`v1.3.1`):
 1. `1_MasterToggleLiveSwitch` — горячее переключение главного рубильника оптимизаций на живой колонии из 100 пешек.
 2. `2_WorkerThreadConfigurations` — работа при `1` потоке (только Main), `Auto` P-cores и кастомном числе воркеров.
 3. `3_SaveAndClearCachesEpochReset` — сохранение игры и полный сброс эпох кэшей без рассинхронизации.
@@ -150,3 +150,8 @@ powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edge
 56. `56_LabDurationAntiPauseAndAutoLetterHardening` — стенд `Lab100`: защита от пауз, автописем и автосейва в 60-секундных прогонах.
 57. `57_DualGrazingSameTickEndOrFailParity` — повторная проверка `EndOrFail` при уничтожении/поедании/резервировании цели в том же тике (два пасущихся животных на одной траве и др.).
 58. `58_ChangelogLetterVersionLogicBenchGuardAndSaveExclusion` — письмо «Что нового»: логика версий, запрет в бенчмарках, вставка без архива, исключение из `.rws`, ключи и `DefInjected` на активном языке.
+59. `59_RoomVersionEpochNoXorCollapse` — отсутствие самосокращения версий комнат и эпох окружения при чётном числе изменений.
+60. `60_TickListProjectileBeforePawnOrderParity` — сохранение точного ванильного порядка тиков снарядов и не-пешек относительно пешек в `TickList`.
+61. `61_WorldPawnsNoEarlyMothball` — отсутствие преждевременной консервации мировых пешек `WorldPawns` вне штатного интервала `15 000` тиков.
+62. `62_WorkAutoAssignerDownedAndEmptyScannerParity` — сохранение приоритетов работ у сбитых с ног пешек, исключение `WorkGiver_InteractAnimal` из негативного кэша и учёт `SafeTemperatureRange`.
+63. `63_MainMenuSettingsHydroponicsFlightPlayingAndVerbTickCompat` — закрытие настроек из Главного меню (`UIRoot_Entry`), посев/сбор гидропоники при холодном кэше `PlantGrowers`, сброс полётной анимации `Pawn_FlightTracker.playing` (Milira) и вызов Harmony-постфиксов `Verb.VerbTick` на оружии в покое (CeleTech).

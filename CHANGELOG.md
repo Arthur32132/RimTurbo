@@ -2,7 +2,7 @@
 
 All notable changes to **RimTurbo 1.7** are documented in this file.
 
-## [Unreleased] - 1.3.1-experimental
+## [1.3.1] - 2026-12-12
 
 ### Fixed
 - **Multithreading & `TickList` parity (`TurboSpinPool`, `ParallelPreTickEngine`)**:
