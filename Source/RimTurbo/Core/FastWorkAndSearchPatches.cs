@@ -3676,8 +3676,9 @@ public static class FastWorkAndSearchPatches
             return true;
         }
 
-        bool isHarvest = __instance is WorkGiver_GrowerHarvest;
-        bool isSow = !isHarvest && __instance is WorkGiver_GrowerSow;
+        Type giverType = __instance.GetType();
+        bool isHarvest = giverType == typeof(WorkGiver_GrowerHarvest);
+        bool isSow = !isHarvest && giverType == typeof(WorkGiver_GrowerSow);
         if (!isHarvest && !isSow)
         {
             return true;
@@ -3703,10 +3704,13 @@ public static class FastWorkAndSearchPatches
                     continue;
                 }
                 int before = cellBuf.Count;
-                ThingDef wanted = pg.GetPlantDefToGrow();
+                bool isVanillaGrowerClass = pg.GetType() == typeof(Building_PlantGrower);
+                ThingDef wanted = isSow
+                    ? (GrowerWantedPlantDef(null) ?? ((IPlantToGrowSettable)pg).GetPlantDefToGrow())
+                    : ((IPlantToGrowSettable)pg).GetPlantDefToGrow();
                 foreach (IntVec3 c in pg.OccupiedRect())
                 {
-                    if (FilterGrowCell(c, map, wanted, isHarvest, isSow, checkSeasonPerCell: false))
+                    if (!isVanillaGrowerClass || FilterGrowCell(c, map, wanted, isHarvest, isSow, checkSeasonPerCell: false))
                     {
                         cellBuf.Add(c);
                     }
