@@ -13868,7 +13868,7 @@ public static class BenchmarkRunner
                     ColonistBarGrouping.MarkColonistsDirtySafe();
                 }
 
-                // 63b. Building_PlantGrower (PlantPot / HydroponicsBasin) sow & harvest with cold PlantGrowers cache (simulating external TickList.Tick patch / paused load)
+                // 63b. Building_PlantGrower (HydroponicsBasin / PlantPot with harvestable Plant_Rice) sow & harvest with cold PlantGrowers cache
                 bool prevWg63 = RimTurboMod.Settings.enableWorkGiverOptimizations;
                 Building_PlantGrower testGrower63 = null;
                 Plant testPlant63 = null;
@@ -13877,46 +13877,57 @@ public static class BenchmarkRunner
                     RimTurboMod.Settings.enableWorkGiverOptimizations = true;
                     Pawn farmer63 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p =>
                         !p.Dead && !p.Downed && !p.WorkTypeIsDisabled(WorkTypeDefOf.Growing));
-                    ThingDef potDef63 = DefDatabase<ThingDef>.GetNamedSilentFail("PlantPot") ??
-                                        DefDatabase<ThingDef>.GetNamedSilentFail("HydroponicsBasin");
                     ThingDef riceDef63 = DefDatabase<ThingDef>.GetNamedSilentFail("Plant_Rice") ?? ThingDefOf.Plant_Potato;
-                    if (farmer63 != null && potDef63 != null && riceDef63 != null)
+                    ThingDef[] growerDefs63 =
                     {
-                        IntVec3 spawnCell63 = IntVec3.Invalid;
-                        foreach (IntVec3 cand in GenRadial.RadialCellsAround(farmer63.Position, 10f, useCenter: false))
+                        DefDatabase<ThingDef>.GetNamedSilentFail("HydroponicsBasin"),
+                        DefDatabase<ThingDef>.GetNamedSilentFail("PlantPot")
+                    };
+
+                    ThingDef chosenGrowerDef63 = null;
+                    IntVec3 spawnCell63 = IntVec3.Invalid;
+                    if (farmer63 != null && riceDef63 != null)
+                    {
+                        foreach (ThingDef gDef in growerDefs63)
                         {
-                            if (!cand.InBounds(map) || !cand.Standable(map) || cand.GetEdifice(map) != null ||
-                                cand.GetZone(map) != null || cand.GetPlant(map) != null ||
-                                !farmer63.CanReach(cand, PathEndMode.OnCell, Danger.Deadly))
+                            if (gDef == null) continue;
+                            foreach (IntVec3 cand in GenRadial.RadialCellsAround(farmer63.Position, 16f, useCenter: false))
                             {
-                                continue;
-                            }
-                            bool rectClear = true;
-                            foreach (IntVec3 rc in GenAdj.OccupiedRect(cand, Rot4.North, potDef63.size))
-                            {
-                                if (!rc.InBounds(map) || !rc.Standable(map) || rc.GetEdifice(map) != null ||
-                                    rc.GetZone(map) != null || rc.GetPlant(map) != null)
+                                if (!cand.InBounds(map) || !cand.Standable(map) ||
+                                    !farmer63.CanReach(cand, PathEndMode.OnCell, Danger.Deadly))
                                 {
-                                    rectClear = false;
+                                    continue;
+                                }
+                                bool rectClear = true;
+                                foreach (IntVec3 rc in GenAdj.OccupiedRect(cand, Rot4.North, gDef.size))
+                                {
+                                    if (!rc.InBounds(map) || !rc.Standable(map) || rc.GetEdifice(map) != null ||
+                                        rc.GetZone(map) != null || rc.GetPlant(map) != null)
+                                    {
+                                        rectClear = false;
+                                        break;
+                                    }
+                                }
+                                if (rectClear)
+                                {
+                                    chosenGrowerDef63 = gDef;
+                                    spawnCell63 = cand;
                                     break;
                                 }
                             }
-                            if (rectClear)
-                            {
-                                spawnCell63 = cand;
-                                break;
-                            }
+                            if (spawnCell63.IsValid) break;
                         }
 
-                        if (spawnCell63.IsValid)
+                        if (spawnCell63.IsValid && chosenGrowerDef63 != null)
                         {
-                            ThingDef stuff63 = potDef63.MadeFromStuff ? ThingDefOf.WoodLog : null;
-                            testGrower63 = (Building_PlantGrower)GenSpawn.Spawn(ThingMaker.MakeThing(potDef63, stuff63), spawnCell63, map, Rot4.North);
-                            testGrower63.SetFaction(Faction.OfPlayer);
+                            ThingDef stuff63 = chosenGrowerDef63.MadeFromStuff ? ThingDefOf.WoodLog : null;
+                            Building_PlantGrower madeGrower63 = (Building_PlantGrower)ThingMaker.MakeThing(chosenGrowerDef63, stuff63);
+                            madeGrower63.SetFactionDirect(Faction.OfPlayer);
+                            testGrower63 = (Building_PlantGrower)GenSpawn.Spawn(madeGrower63, spawnCell63, map, Rot4.North);
                             CompPowerTrader pwr63 = testGrower63.GetComp<CompPowerTrader>();
                             if (pwr63 != null) pwr63.PowerOn = true;
-                            ThingDef growCrop63 = testGrower63.GetPlantDefToGrow() ?? riceDef63;
-                            testGrower63.SetPlantDefToGrow(growCrop63);
+                            // Always force harvestable crop (PlantPot defaults to non-harvestable Plant_Daylily!)
+                            testGrower63.SetPlantDefToGrow(riceDef63);
 
                             // Force cold cache state (as when external TickList.Tick prefix bypassed PrepareMapForTick)
                             var mData63 = MapSpatialCache.GetOrCreate(map);
@@ -13926,7 +13937,7 @@ public static class BenchmarkRunner
                             var sowGiver63 = new WorkGiver_GrowerSow { def = DefDatabase<WorkGiverDef>.GetNamedSilentFail("GrowerSow") };
                             bool sowContains63 = sowGiver63.PotentialWorkCellsGlobal(farmer63).Contains(spawnCell63);
 
-                            testPlant63 = (Plant)GenSpawn.Spawn(ThingMaker.MakeThing(growCrop63), spawnCell63, map);
+                            testPlant63 = (Plant)GenSpawn.Spawn(ThingMaker.MakeThing(riceDef63), spawnCell63, map);
                             testPlant63.Growth = 1.0f;
 
                             mData63.PlantGrowers.Clear();
@@ -13935,6 +13946,10 @@ public static class BenchmarkRunner
                             bool harvContains63 = harvGiver63.PotentialWorkCellsGlobal(farmer63).Contains(spawnCell63);
 
                             hydroHarvestAndSowOk = sowContains63 && harvContains63;
+                            if (!hydroHarvestAndSowOk)
+                            {
+                                details63 += $"HydroDiag(def={chosenGrowerDef63.defName},sow={sowContains63},harv={harvContains63},harvNow={testPlant63.HarvestableNow}) ";
+                            }
                         }
                     }
                 }
@@ -13974,29 +13989,41 @@ public static class BenchmarkRunner
                 }
 
                 // 63d. External Harmony Postfix on Verse.Verb.VerbTick (e.g. CeleTech weapon magazine reload) must tick while weapon is Idle (not Bursting)
-                Pawn armed63 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p =>
-                    !p.Dead && p.Spawned && p.equipment?.PrimaryEq?.AllVerbs != null && p.equipment.PrimaryEq.AllVerbs.Count > 0);
+                Pawn armed63 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => !p.Dead && p.Spawned && p.equipment != null);
+                ThingDef rifleDef63 = DefDatabase<ThingDef>.GetNamedSilentFail("Gun_BoltActionRifle") ??
+                                      DefDatabase<ThingDef>.AllDefsListForReading.FirstOrDefault(d => d.IsRangedWeapon && d.Verbs?.Count > 0);
                 MethodInfo miVerbTick63 = AccessTools.Method(typeof(Verb), nameof(Verb.VerbTick));
-                if (armed63 != null && miVerbTick63 != null)
+                ThingWithComps tempGun63 = null;
+                if (armed63 != null && rifleDef63 != null && miVerbTick63 != null)
                 {
                     const string verbHarmId63 = "test.celetech.verbtick63";
                     var vh63 = new Harmony(verbHarmId63);
                     _extVerbTickHits63 = 0;
                     try
                     {
+                        if (armed63.equipment.Primary == null)
+                        {
+                            tempGun63 = (ThingWithComps)ThingMaker.MakeThing(rifleDef63);
+                            armed63.equipment.AddEquipment(tempGun63);
+                        }
+
                         vh63.Patch(miVerbTick63, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtVerbTickPostfix63)));
                         ModCompatibility.RefreshAllExternalPatchFlags();
 
                         bool flaggedSpecial = !FastPawnTickPatches.PawnHasNoPerTickSpecials(armed63, isMoving: false, Find.TickManager.TicksGame, out _);
                         FastPawnTickPatches.ExecuteFusedPawnTick(armed63, Find.TickManager.TicksGame);
                         int afterPawnTickHits = _extVerbTickHits63;
-                        armed63.equipment.PrimaryEq.verbTracker.VerbsTick();
+                        armed63.equipment.PrimaryEq?.verbTracker?.VerbsTick();
                         extVerbTickIdleOk = flaggedSpecial && afterPawnTickHits > 0 && _extVerbTickHits63 > afterPawnTickHits;
                     }
                     finally
                     {
                         vh63.UnpatchAll(verbHarmId63);
                         ModCompatibility.RefreshAllExternalPatchFlags();
+                        if (tempGun63 != null && armed63.equipment != null)
+                        {
+                            armed63.equipment.DestroyEquipment(tempGun63);
+                        }
                     }
                 }
 
