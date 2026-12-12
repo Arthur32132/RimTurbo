@@ -2,6 +2,7 @@ v1.3.1 — Исправления главного меню, гидропони�
 
 [RU]
 • Главное меню: исправлена ошибка, из-за которой окно настроек RimTurbo не закрывалось при открытии из Главного меню (до загрузки сохранения).
+• Искажённый обелиск (Anomaly) и внеэкранные прогресс-бары: исправлен цикл красных ошибок (NullReferenceException в CompInteractable) при переходе камеры на другую квестовую карту или за пределы экрана, пока в колонии откатывается обелиск, миномёт, плеватель биомассы или работает сканер субъядер.
 • Гидропоника + WOWGAG / Overclock: исправлены посев, сбор урожая и контекстное меню ПКМ на гидропонике (для колонистов и механоидов Agrihand) при использовании вместе с модами, перехватывающими TickList.Tick, а также на паузе сразу после загрузки.
 • Milira Race (米莉拉): исправлен сброс полётной анимации после приземления и боевого призыва — крылья корректно складываются при нулевом кулдауне полёта.
 • CeleTech Arsenal MKIII (天工铸造) и оружейные моды: добавлена поддержка внешних Harmony-патчей на Verb.VerbTick и кастомных наследников Verb — магазины оружия корректно перезаряжаются в состоянии покоя.
@@ -11,6 +12,7 @@ v1.3.1 — Исправления главного меню, гидропони�
 
 [EN]
 • Main Menu: fixed an issue where RimTurbo's Mod Settings dialog could not be closed when opened from the Main Menu outside of a loaded game.
+• Corrupted Obelisk (Anomaly) & off-screen progress bars: fixed repeating red errors (NullReferenceException in CompInteractable) when viewing another quest map or panning off-screen while an Obelisk, Subcore Scanner, Mortar or Fleshmass Spitter is on cooldown or active.
 • Hydroponics + WOWGAG / Overclock: fixed colonists, Agrihands and right-click float menus failing to sow or harvest Hydroponics Basins when running alongside external TickList.Tick mods or while paused right after loading a save.
 • Milira Race: fixed wing-flap flight animations staying active after landing or drafting on zero-cooldown flyers.
 • CeleTech Arsenal MKIII & weapon mods: added external Harmony patch detection for Verb.VerbTick / BurstingTick and custom Verb subclasses so weapon magazine reload timers advance normally while idle.
@@ -20,6 +22,7 @@ v1.3.1 — Исправления главного меню, гидропони�
 
 [ZH]
 • 主界面设置：修复了在主界面（未加载存档时）打开 RimTurbo 模组设置后无法关闭设置窗口的问题。
+• 腐化方尖碑（Anomaly）与屏幕外进度条：修复了主殖民地存在冷却中的腐化方尖碑（或运行中的次级核心扫描仪、迫击炮、血肉喷吐者）时，视角切至其他任务地图或移出屏幕导致的循环红字报错（CompInteractable 空引用）。
 • 水培仓 + WOWGAG / Overclock 兼容：修复了与修改 TickList.Tick 的优化模组（如 WOWGAG's Performance Patch、Overclock）一起使用时，或读档暂停状态下，殖民者、园艺机以及右键菜单无法播种/收获水培仓作物的问题。
 • 米莉拉（Milira Race）：修复了零冷却飞行角色在落地或征召后无法退出扇动翅膀动画的问题。
 • 天工铸造（CeleTech Arsenal MKIII）及武器模组：新增对 Verb.VerbTick / BurstingTick 外部 Harmony 补丁及自定义 Verb 子类的识别，修复了武器在待机状态下无法换弹的问题。

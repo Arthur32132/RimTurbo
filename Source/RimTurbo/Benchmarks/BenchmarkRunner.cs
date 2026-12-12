@@ -14027,8 +14027,51 @@ public static class BenchmarkRunner
                     }
                 }
 
-                ok63 = mainMenuCloseOk && hydroHarvestAndSowOk && flightPlayingClearedOk && extVerbTickIdleOk;
-                details63 += $"MainMenuClose={mainMenuCloseOk}, HydroSowHarvest={hydroHarvestAndSowOk}, FlightPlayingClear={flightPlayingClearedOk}, ExtVerbTickIdle={extVerbTickIdleOk}";
+                // 63e: Off-map / off-screen SubEffecter_ProgressBar non-null mote contract (Corrupted Obelisk CompInteractable, SubcoreScanner, Mortar, FleshmassSpitter) + StaticConstructorOnStartup
+                bool offscreenProgressBarOk = false;
+                bool staticCtorAttrsOk = typeof(OverlayAndSpeedPatches).HasAttribute<StaticConstructorOnStartup>() &&
+                                         typeof(ColonistBarGrouping).HasAttribute<StaticConstructorOnStartup>();
+                if (EffecterDefOf.ProgressBar != null)
+                {
+                    Effecter pbEff63 = EffecterDefOf.ProgressBar.Spawn();
+                    try
+                    {
+                        // Off-map / invalid target simulates CompInteractable.CompTick when camera is viewing another quest map (IsEffecterTargetVisible == false)
+                        pbEff63.EffectTick(TargetInfo.Invalid, TargetInfo.Invalid);
+                        MoteProgressBar offMote63 = ((SubEffecter_ProgressBar)pbEff63.children[0]).mote;
+                        bool offNonNullAndDetached = offMote63 != null && !offMote63.Spawned && offMote63.Destroyed;
+                        if (offMote63 != null)
+                        {
+                            offMote63.progress = 0.42f;
+                            offMote63.offsetZ = -0.8f;
+                        }
+
+                        // Switching camera back to visible target on current map must replace the detached stub with a real spawned MoteProgressBar
+                        MapSpatialCache.MapData mDataVis63 = MapSpatialCache.GetOrCreate(map);
+                        IntVec3 visCell63 = (mDataVis63 != null && mDataVis63.PaddedCameraRect.Width > 0)
+                            ? mDataVis63.PaddedCameraRect.CenterCell
+                            : map.Center;
+                        visCell63 = visCell63.ClampInsideMap(map);
+                        pbEff63.EffectTick(new TargetInfo(visCell63, map), TargetInfo.Invalid);
+                        MoteProgressBar onMote63 = ((SubEffecter_ProgressBar)pbEff63.children[0]).mote;
+                        bool onSpawnedReal = onMote63 != null && onMote63.Spawned && !onMote63.Destroyed && !ReferenceEquals(onMote63, offMote63);
+
+                        // Going off-map again must destroy the spawned mote and restore the detached non-null stub
+                        pbEff63.EffectTick(TargetInfo.Invalid, TargetInfo.Invalid);
+                        MoteProgressBar offAgain63 = ((SubEffecter_ProgressBar)pbEff63.children[0]).mote;
+                        bool offAgainOk = onMote63 != null && onMote63.Destroyed && !onMote63.Spawned &&
+                                          offAgain63 != null && !offAgain63.Spawned && offAgain63.Destroyed;
+
+                        offscreenProgressBarOk = offNonNullAndDetached && onSpawnedReal && offAgainOk && staticCtorAttrsOk;
+                    }
+                    finally
+                    {
+                        pbEff63?.Cleanup();
+                    }
+                }
+
+                ok63 = mainMenuCloseOk && hydroHarvestAndSowOk && flightPlayingClearedOk && extVerbTickIdleOk && offscreenProgressBarOk;
+                details63 += $"MainMenuClose={mainMenuCloseOk}, HydroSowHarvest={hydroHarvestAndSowOk}, FlightPlayingClear={flightPlayingClearedOk}, ExtVerbTickIdle={extVerbTickIdleOk}, OffscreenProgressBar={offscreenProgressBarOk}";
             }
             RecordTest("63_MainMenuSettingsHydroponicsFlightPlayingAndVerbTickCompat",
                 _errorCount == errBefore63 && ok63,

@@ -32,6 +32,7 @@ public enum ChipSeverity : byte
     Critical = 4
 }
 
+[StaticConstructorOnStartup]
 public static class ColonistBarGrouping
 {
     // Stable category keys

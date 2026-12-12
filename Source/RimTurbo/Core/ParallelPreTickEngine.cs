@@ -1788,7 +1788,8 @@ public static class ParallelPreTickEngine
                     }
                     else if (ct == typeof(SubEffecter_ProgressBar))
                     {
-                        if ((!isOffscreen || drawsOffscreen) && ((SubEffecter_ProgressBar)child).mote == null) return false;
+                        MoteProgressBar pbMote = ((SubEffecter_ProgressBar)child).mote;
+                        if ((!isOffscreen || drawsOffscreen) && (pbMote == null || !pbMote.Spawned)) return false;
                     }
                     else if (ct != typeof(SubEffecter_SprayerTriggered) &&
                              ct != typeof(SubEffecter_DrifterEmoteTriggered) &&
