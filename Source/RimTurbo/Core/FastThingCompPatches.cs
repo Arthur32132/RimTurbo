@@ -45,8 +45,12 @@ public static class FastThingCompPatches
 
     public static void RefreshExternalPatchFlags()
     {
-        _hasExtThingWithCompsTick = ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsTick);
-        _hasExtThingWithCompsTickInterval = ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsTickInterval);
+        _hasExtThingWithCompsTick =
+            ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThingComp), nameof(ThingComp.CompTick)));
+        _hasExtThingWithCompsTickInterval =
+            ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsTickInterval) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThingComp), nameof(ThingComp.CompTickInterval), new[] { typeof(int) }));
         _hasExtGatherableCompTick = ModCompatibility.HasExternalHarmonyPatch(_miGatherableCompTick);
         bool extDoTick = ModCompatibility.HasExternalHarmonyPatch(_miThingDoTick);
         _hasExtBuildingDoorTick =

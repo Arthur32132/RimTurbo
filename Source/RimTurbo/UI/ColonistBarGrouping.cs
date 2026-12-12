@@ -500,8 +500,23 @@ public static class ColonistBarGrouping
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ColonistBar TryGetPlayColonistBar()
+    {
+        return Current.ProgramState == ProgramState.Playing && Find.UIRoot is UIRoot_Play playRoot
+            ? playRoot.mapUI?.colonistBar
+            : null;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void MarkColonistsDirtySafe()
+    {
+        TryGetPlayColonistBar()?.MarkColonistsDirty();
+    }
+
     private static bool IsColonistBarVisibleNow()
     {
+        if (Current.ProgramState != ProgramState.Playing || Find.UIRoot is not UIRoot_Play) return false;
         if (Verse.UI.screenWidth < 800 || Verse.UI.screenHeight < 500) return false;
         if (Find.TilePicker != null && Find.TilePicker.Active) return false;
         if (Find.PlaySettings == null || !Find.PlaySettings.showColonistBar) return false;
@@ -626,7 +641,7 @@ public static class ColonistBarGrouping
         _initializedForContext = false;
         _dismissedAlertCount = 0;
         _cachedModeBtnLabel = null;
-        Find.ColonistBar?.MarkColonistsDirty();
+        MarkColonistsDirtySafe();
     }
 
     public static void ExpandOnlyGroup(int key)
@@ -684,7 +699,7 @@ public static class ColonistBarGrouping
             }
         }
 
-        Find.ColonistBar?.MarkColonistsDirty();
+        MarkColonistsDirtySafe();
     }
 
     public static void ToggleGroupMulti(int key)
@@ -725,7 +740,7 @@ public static class ColonistBarGrouping
                 }
             }
         }
-        Find.ColonistBar?.MarkColonistsDirty();
+        MarkColonistsDirtySafe();
     }
 
     public static void ToggleExpandOrCollapseAll()
@@ -761,7 +776,7 @@ public static class ColonistBarGrouping
             }
             _dismissedAlertCount = 0;
         }
-        Find.ColonistBar?.MarkColonistsDirty();
+        MarkColonistsDirtySafe();
     }
 
     private static int CountExpandedUnpinnedActive()
@@ -2286,7 +2301,7 @@ public static class ColonistBarGrouping
         {
             SoundDefOf.ThingSelected.PlayOneShotOnCamera();
         }
-        Find.ColonistBar?.MarkColonistsDirty();
+        MarkColonistsDirtySafe();
         return selectedCount;
     }
 
@@ -2322,7 +2337,7 @@ public static class ColonistBarGrouping
                 {
                     RimTurboMod.Settings.separateAlertGroup = !RimTurboMod.Settings.separateAlertGroup;
                     _dismissedAlertCount = 0;
-                    Find.ColonistBar?.MarkColonistsDirty();
+                    MarkColonistsDirtySafe();
                     PersistSettingsSafe();
                 }),
             new FloatMenuOption(
@@ -2334,7 +2349,7 @@ public static class ColonistBarGrouping
                 {
                     RimTurboMod.Settings.autoExpandAlertGroup = !RimTurboMod.Settings.autoExpandAlertGroup;
                     _dismissedAlertCount = 0;
-                    Find.ColonistBar?.MarkColonistsDirty();
+                    MarkColonistsDirtySafe();
                     PersistSettingsSafe();
                 })
         };
@@ -2415,7 +2430,7 @@ public static class ColonistBarGrouping
                     PinnedKeys.Add(groupKey);
                     ExpandedKeys.Add(groupKey);
                 }
-                Find.ColonistBar?.MarkColonistsDirty();
+                MarkColonistsDirtySafe();
             }));
 
         Find.WindowStack.Add(new FloatMenu(opts));

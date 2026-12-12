@@ -74,6 +74,9 @@ public static class FastWorkAndSearchPatches
     private static MethodInfo _miRegionwiseBfs;
     private static MethodInfo _miIsForbiddenThingPawn;
     private static MethodInfo _miGrowerPotentialWorkCells;
+    private static MethodInfo _miGrowerPotentialWorkCellsMoveNext;
+    private static MethodInfo _miGrowerHarvestHasJobOnCell;
+    private static MethodInfo _miGrowerSowJobOnCell;
     private static MethodInfo _miPathFinderNotifyReservation;
     private static MethodInfo _miPathFinderGatherData;
     private static MethodInfo _miHostilityResponse;
@@ -103,6 +106,8 @@ public static class FastWorkAndSearchPatches
     private static volatile bool _extClosestReachable;
     private static volatile bool _extIsForbiddenThingPawn;
     private static volatile bool _extGrowerPotentialWorkCells;
+    private static volatile bool _extGrowerHarvestHasJob;
+    private static volatile bool _extGrowerSowJobOnCell;
     private static volatile bool _extPathFinderNotifyReservation;
     private static volatile bool _extPathFinderGatherData;
     private static volatile bool _extHostilityResponse;
@@ -218,7 +223,13 @@ public static class FastWorkAndSearchPatches
         _extClosestReachable = ModCompatibility.HasExternalHarmonyPatch(_miClosestReachable) ||
                                ModCompatibility.HasExternalHarmonyPatch(_miRegionwiseBfs);
         _extIsForbiddenThingPawn = ModCompatibility.HasExternalHarmonyPatch(_miIsForbiddenThingPawn);
-        _extGrowerPotentialWorkCells = ModCompatibility.HasExternalHarmonyPatch(_miGrowerPotentialWorkCells);
+        _extGrowerPotentialWorkCells =
+            ModCompatibility.HasExternalHarmonyPatch(_miGrowerPotentialWorkCells) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miGrowerPotentialWorkCellsMoveNext) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(WorkGiver_Grower), "ExtraRequirements")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(WorkGiver_GrowerSow), "ExtraRequirements"));
+        _extGrowerHarvestHasJob = ModCompatibility.HasExternalHarmonyPatch(_miGrowerHarvestHasJobOnCell);
+        _extGrowerSowJobOnCell = ModCompatibility.HasExternalHarmonyPatch(_miGrowerSowJobOnCell);
         _extPathFinderNotifyReservation = ModCompatibility.HasExternalHarmonyPatch(_miPathFinderNotifyReservation);
         _extPathFinderGatherData = ModCompatibility.HasExternalHarmonyPatch(_miPathFinderGatherData);
         _extHostilityResponse = ModCompatibility.HasExternalHarmonyPatch(_miHostilityResponse);
@@ -460,6 +471,9 @@ public static class FastWorkAndSearchPatches
 
         // 2. WorkGiver_Grower.PotentialWorkCellsGlobal pre-filtered IList<IntVec3>
         _miGrowerPotentialWorkCells = AccessTools.Method(typeof(WorkGiver_Grower), nameof(WorkGiver_Grower.PotentialWorkCellsGlobal));
+        _miGrowerPotentialWorkCellsMoveNext = _miGrowerPotentialWorkCells != null ? AccessTools.EnumeratorMoveNext(_miGrowerPotentialWorkCells) : null;
+        _miGrowerHarvestHasJobOnCell = AccessTools.Method(typeof(WorkGiver_GrowerHarvest), nameof(WorkGiver_GrowerHarvest.HasJobOnCell));
+        _miGrowerSowJobOnCell = AccessTools.Method(typeof(WorkGiver_GrowerSow), nameof(WorkGiver_GrowerSow.JobOnCell));
         if (_miGrowerPotentialWorkCells != null)
         {
             harmony.Patch(
@@ -3677,8 +3691,7 @@ public static class FastWorkAndSearchPatches
         cellBuf.Clear();
         segBuf.Clear();
 
-        MapSpatialCache.MapData data = MapSpatialCache.GetOrCreate(map);
-        List<Building_PlantGrower> growers = data?.PlantGrowers;
+        List<Building_PlantGrower> growers = MapSpatialCache.EnsurePlantGrowers(map);
         if (growers != null && growers.Count > 0)
         {
             for (int i = 0; i < growers.Count; i++)
@@ -3773,9 +3786,9 @@ public static class FastWorkAndSearchPatches
         {
             for (int i = 0; i < list.Count; i++)
             {
-                if (list[i] is Plant plant)
+                if (list[i] is Plant plant && (_extGrowerHarvestHasJob || (plant.HarvestableNow && plant.LifeStage == PlantLifeStage.Mature)))
                 {
-                    return plant.HarvestableNow && plant.LifeStage == PlantLifeStage.Mature;
+                    return true;
                 }
             }
             return false;
@@ -3783,12 +3796,15 @@ public static class FastWorkAndSearchPatches
 
         if (isSow && wanted != null)
         {
-            for (int i = 0; i < list.Count; i++)
+            if (!_extGrowerSowJobOnCell)
             {
-                Thing th = list[i];
-                if (th.def == wanted && !(th is Plant && c.GetFirstBlight(map) != null))
+                for (int i = 0; i < list.Count; i++)
                 {
-                    return false;
+                    Thing th = list[i];
+                    if (th.def == wanted && !(th is Plant && c.GetFirstBlight(map) != null))
+                    {
+                        return false;
+                    }
                 }
             }
             if (checkSeasonPerCell)

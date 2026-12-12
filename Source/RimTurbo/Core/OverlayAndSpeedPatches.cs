@@ -1496,7 +1496,7 @@ public static class OverlayAndSpeedPatches
             return true;
         }
 
-        ColonistBar bar = Find.ColonistBar;
+        ColonistBar bar = UI.ColonistBarGrouping.TryGetPlayColonistBar();
         if (bar == null) return true;
 
         float alpha = bar.GetEntryRectAlpha(rect);
@@ -1815,7 +1815,7 @@ public static class OverlayAndSpeedPatches
 
         if (n == 0) return false;
 
-        ColonistBar bar = Find.ColonistBar;
+        ColonistBar bar = UI.ColonistBarGrouping.TryGetPlayColonistBar();
         float scale = bar?.Scale ?? 1f;
         float baseAreaWidth = ColonistBarColonistDrawer.PawnTextureSize.x;
         float iconSize = Mathf.Min(baseAreaWidth / n, 20f) * scale;

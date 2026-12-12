@@ -101,7 +101,7 @@ public class RimTurboMod : Mod
         if (!Settings.enableOptimizations || !Settings.enableColonistBarGrouping)
         {
             ColonistBarGrouping.ResetAll();
-            Find.ColonistBar?.MarkColonistsDirty();
+            ColonistBarGrouping.MarkColonistsDirtySafe();
         }
     }
 }

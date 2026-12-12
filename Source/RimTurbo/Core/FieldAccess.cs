@@ -204,6 +204,9 @@ internal static class FieldAccess
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "flightCooldownTicks")]
     public static extern ref int FlightCooldownTicks(Pawn_FlightTracker instance);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "playing")]
+    public static extern ref AnimationDef FlightPlaying(Pawn_FlightTracker instance);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
     public static extern ref Pawn ObserverPawn(PawnObserver instance);
 

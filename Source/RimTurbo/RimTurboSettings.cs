@@ -81,7 +81,7 @@ public class RimTurboSettings : ModSettings
             {
                 ColonistBarGrouping.ResetAll();
             }
-            Find.ColonistBar?.MarkColonistsDirty();
+            ColonistBarGrouping.MarkColonistsDirtySafe();
         }
         listing.GapLine();
         listing.CheckboxLabeled(
@@ -129,7 +129,7 @@ public class RimTurboSettings : ModSettings
             {
                 ColonistBarGrouping.ResetAll();
             }
-            Find.ColonistBar?.MarkColonistsDirty();
+            ColonistBarGrouping.MarkColonistsDirtySafe();
         }
         if (enableColonistBarGrouping)
         {
@@ -140,7 +140,7 @@ public class RimTurboSettings : ModSettings
                 WorkAutoAssigner.Tr("RimTurbo_Settings_SepAlertsDesc", "Separates downed, bleeding, burning, or severe break-risk colonists into a dedicated Alerts priority group."));
             if (prevSepAlerts != separateAlertGroup)
             {
-                Find.ColonistBar?.MarkColonistsDirty();
+                ColonistBarGrouping.MarkColonistsDirtySafe();
             }
 
             bool prevAutoAlerts = autoExpandAlertGroup;
@@ -150,7 +150,7 @@ public class RimTurboSettings : ModSettings
                 WorkAutoAssigner.Tr("RimTurbo_Settings_AutoAlertsDesc", "Automatically reveals downed, bleeding, burning, or mental-break colonists even when all other portrait groups are collapsed."));
             if (prevAutoAlerts != autoExpandAlertGroup)
             {
-                Find.ColonistBar?.MarkColonistsDirty();
+                ColonistBarGrouping.MarkColonistsDirtySafe();
             }
 
             string modeName = ColonistBarGrouping.GetModeShortLabel(colonistGroupMode);
@@ -166,7 +166,7 @@ public class RimTurboSettings : ModSettings
             if (newSq != squadSize)
             {
                 squadSize = newSq;
-                Find.ColonistBar?.MarkColonistsDirty();
+                ColonistBarGrouping.MarkColonistsDirtySafe();
             }
         }
 

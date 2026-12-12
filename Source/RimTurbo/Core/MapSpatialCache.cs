@@ -859,19 +859,38 @@ public static class MapSpatialCache
         }
 
         // 6. Refresh PlantGrower building cache every 120 ticks (unsigned handles rollback safely)
-        if ((uint)(ticksGame - data.PlantGrowersSyncTick) >= 120u)
+        EnsurePlantGrowers(data, map, ticksGame);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static List<Building_PlantGrower> EnsurePlantGrowers(Map map)
+    {
+        if (map == null) return null;
+        int ticksGame = FieldAccess.TryGetPlayingTicks(out int t) ? t : 0;
+        return EnsurePlantGrowers(GetOrCreate(map), map, ticksGame);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static List<Building_PlantGrower> EnsurePlantGrowers(MapData data, Map map, int ticksGame)
+    {
+        if (data == null || map == null) return null;
+        if (data.PlantGrowersSyncTick < 0 || (uint)(ticksGame - data.PlantGrowersSyncTick) >= 120u)
         {
-            data.PlantGrowersSyncTick = ticksGame;
+            data.PlantGrowersSyncTick = ticksGame >= 0 ? ticksGame : 0;
             data.PlantGrowers.Clear();
-            List<Building> bList = map.listerBuildings.allBuildingsColonist;
-            for (int i = 0; i < bList.Count; i++)
+            List<Building> bList = map.listerBuildings?.allBuildingsColonist;
+            if (bList != null)
             {
-                if (bList[i] is Building_PlantGrower pg)
+                for (int i = 0; i < bList.Count; i++)
                 {
-                    data.PlantGrowers.Add(pg);
+                    if (bList[i] is Building_PlantGrower pg)
+                    {
+                        data.PlantGrowers.Add(pg);
+                    }
                 }
             }
         }
+        return data.PlantGrowers;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1620,6 +1639,11 @@ public static class MapSpatialCache
         }
         if (map != null)
         {
+            if (t is Building_PlantGrower)
+            {
+                MapData pgData = GetOrCreate(map);
+                if (pgData != null) pgData.PlantGrowersSyncTick = -999;
+            }
             if (t is Fire)
             {
                 MapData fData = GetOrCreate(map);
@@ -1828,7 +1852,7 @@ public static class MapSpatialCache
             FastFrameRenderPatches.RemoveMap(targetMap);
             ReindexMap(targetMap);
         }
-        Find.ColonistBar?.MarkColonistsDirty();
+        UI.ColonistBarGrouping.MarkColonistsDirtySafe();
     }
 
     public static void OnGenerateGravshipPrefix(object __0, out Map __state)

@@ -13833,6 +13833,180 @@ public static class BenchmarkRunner
                 _errorCount == errBefore62 && ok62,
                 $"{details62}, ErrorsDelta={_errorCount - errBefore62}");
 
+            // Test 63: Main Menu Settings Close (UIRoot_Entry), Hydroponics Cold/ExtTickList Sync, FlightPlaying Clear & Verb.VerbTick Harmony Compatibility
+            int errBefore63 = _errorCount;
+            bool ok63 = false;
+            string details63 = "";
+            {
+                bool mainMenuCloseOk = false;
+                bool hydroHarvestAndSowOk = false;
+                bool flightPlayingClearedOk = false;
+                bool extVerbTickIdleOk = false;
+
+                // 63a. Main Menu (ProgramState.Entry) WriteSettings / MarkColonistsDirtySafe / SetMode must never touch Find.MapUI (UIRoot_Play cast)
+                ProgramState prevProgState63 = Current.ProgramState;
+                bool prevGrp63 = RimTurboMod.Settings.enableColonistBarGrouping;
+                ColonistGroupMode prevMode63 = RimTurboMod.Settings.colonistGroupMode;
+                try
+                {
+                    Current.ProgramState = ProgramState.Entry;
+                    RimTurboMod.Settings.enableColonistBarGrouping = false;
+                    ColonistBarGrouping.MarkColonistsDirtySafe();
+                    ColonistBarGrouping.SetMode(prevMode63);
+                    LoadedModManager.GetMod<RimTurboMod>()?.WriteSettings();
+                    mainMenuCloseOk = ColonistBarGrouping.TryGetPlayColonistBar() == null;
+                }
+                catch (Exception ex63a)
+                {
+                    details63 += $"MainMenuEx={ex63a.GetType().Name} ";
+                }
+                finally
+                {
+                    Current.ProgramState = prevProgState63;
+                    RimTurboMod.Settings.enableColonistBarGrouping = prevGrp63;
+                    ColonistBarGrouping.SetMode(prevMode63);
+                    ColonistBarGrouping.MarkColonistsDirtySafe();
+                }
+
+                // 63b. Building_PlantGrower (PlantPot / HydroponicsBasin) sow & harvest with cold PlantGrowers cache (simulating external TickList.Tick patch / paused load)
+                bool prevWg63 = RimTurboMod.Settings.enableWorkGiverOptimizations;
+                Building_PlantGrower testGrower63 = null;
+                Plant testPlant63 = null;
+                try
+                {
+                    RimTurboMod.Settings.enableWorkGiverOptimizations = true;
+                    Pawn farmer63 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p =>
+                        !p.Dead && !p.Downed && !p.WorkTypeIsDisabled(WorkTypeDefOf.Growing));
+                    ThingDef potDef63 = DefDatabase<ThingDef>.GetNamedSilentFail("PlantPot") ??
+                                        DefDatabase<ThingDef>.GetNamedSilentFail("HydroponicsBasin");
+                    ThingDef riceDef63 = DefDatabase<ThingDef>.GetNamedSilentFail("Plant_Rice") ?? ThingDefOf.Plant_Potato;
+                    if (farmer63 != null && potDef63 != null && riceDef63 != null)
+                    {
+                        IntVec3 spawnCell63 = IntVec3.Invalid;
+                        foreach (IntVec3 cand in GenRadial.RadialCellsAround(farmer63.Position, 10f, useCenter: false))
+                        {
+                            if (!cand.InBounds(map) || !cand.Standable(map) || cand.GetEdifice(map) != null ||
+                                cand.GetZone(map) != null || cand.GetPlant(map) != null ||
+                                !farmer63.CanReach(cand, PathEndMode.OnCell, Danger.Deadly))
+                            {
+                                continue;
+                            }
+                            bool rectClear = true;
+                            foreach (IntVec3 rc in GenAdj.OccupiedRect(cand, Rot4.North, potDef63.size))
+                            {
+                                if (!rc.InBounds(map) || !rc.Standable(map) || rc.GetEdifice(map) != null ||
+                                    rc.GetZone(map) != null || rc.GetPlant(map) != null)
+                                {
+                                    rectClear = false;
+                                    break;
+                                }
+                            }
+                            if (rectClear)
+                            {
+                                spawnCell63 = cand;
+                                break;
+                            }
+                        }
+
+                        if (spawnCell63.IsValid)
+                        {
+                            ThingDef stuff63 = potDef63.MadeFromStuff ? ThingDefOf.WoodLog : null;
+                            testGrower63 = (Building_PlantGrower)GenSpawn.Spawn(ThingMaker.MakeThing(potDef63, stuff63), spawnCell63, map, Rot4.North);
+                            testGrower63.SetFaction(Faction.OfPlayer);
+                            CompPowerTrader pwr63 = testGrower63.GetComp<CompPowerTrader>();
+                            if (pwr63 != null) pwr63.PowerOn = true;
+                            ThingDef growCrop63 = testGrower63.GetPlantDefToGrow() ?? riceDef63;
+                            testGrower63.SetPlantDefToGrow(growCrop63);
+
+                            // Force cold cache state (as when external TickList.Tick prefix bypassed PrepareMapForTick)
+                            var mData63 = MapSpatialCache.GetOrCreate(map);
+                            mData63.PlantGrowers.Clear();
+                            mData63.PlantGrowersSyncTick = -999;
+
+                            var sowGiver63 = new WorkGiver_GrowerSow { def = DefDatabase<WorkGiverDef>.GetNamedSilentFail("GrowerSow") };
+                            bool sowContains63 = sowGiver63.PotentialWorkCellsGlobal(farmer63).Contains(spawnCell63);
+
+                            testPlant63 = (Plant)GenSpawn.Spawn(ThingMaker.MakeThing(growCrop63), spawnCell63, map);
+                            testPlant63.Growth = 1.0f;
+
+                            mData63.PlantGrowers.Clear();
+                            mData63.PlantGrowersSyncTick = -999;
+                            var harvGiver63 = new WorkGiver_GrowerHarvest { def = DefDatabase<WorkGiverDef>.GetNamedSilentFail("GrowerHarvest") };
+                            bool harvContains63 = harvGiver63.PotentialWorkCellsGlobal(farmer63).Contains(spawnCell63);
+
+                            hydroHarvestAndSowOk = sowContains63 && harvContains63;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (testPlant63 != null && !testPlant63.Destroyed) testPlant63.Destroy();
+                    if (testGrower63 != null && !testGrower63.Destroyed) testGrower63.Destroy();
+                    RimTurboMod.Settings.enableWorkGiverOptimizations = prevWg63;
+                }
+
+                // 63c. Pawn_FlightTracker.playing != null while Grounded & flightCooldownTicks == 0 must run FlightTick() and clear CurAnimation
+                Pawn flyer63 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => !p.Dead && p.Spawned && p.flight != null && !p.Flying && p.Drawer?.renderer != null);
+                AnimationDef anyAnim63 = DefDatabase<AnimationDef>.AllDefsListForReading.FirstOrDefault();
+                if (flyer63 != null && anyAnim63 != null)
+                {
+                    AnimationDef prevCurAnim63 = flyer63.Drawer.renderer.CurAnimation;
+                    AnimationDef prevPlaying63 = FieldAccess.FlightPlaying(flyer63.flight);
+                    int prevCd63 = FieldAccess.FlightCooldownTicks(flyer63.flight);
+                    try
+                    {
+                        FieldAccess.FlightCooldownTicks(flyer63.flight) = 0;
+                        flyer63.Drawer.renderer.SetAnimation(anyAnim63);
+                        FieldAccess.FlightPlaying(flyer63.flight) = anyAnim63;
+
+                        bool specialFlagged = !FastPawnTickPatches.PawnHasNoPerTickSpecials(flyer63, isMoving: false, Find.TickManager.TicksGame, out _);
+                        FastPawnTickPatches.ExecuteFusedPawnTick(flyer63, Find.TickManager.TicksGame);
+                        flightPlayingClearedOk = specialFlagged &&
+                                                 FieldAccess.FlightPlaying(flyer63.flight) == null &&
+                                                 flyer63.Drawer.renderer.CurAnimation == null;
+                    }
+                    finally
+                    {
+                        FieldAccess.FlightCooldownTicks(flyer63.flight) = prevCd63;
+                        FieldAccess.FlightPlaying(flyer63.flight) = prevPlaying63;
+                        flyer63.Drawer.renderer.SetAnimation(prevCurAnim63);
+                    }
+                }
+
+                // 63d. External Harmony Postfix on Verse.Verb.VerbTick (e.g. CeleTech weapon magazine reload) must tick while weapon is Idle (not Bursting)
+                Pawn armed63 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p =>
+                    !p.Dead && p.Spawned && p.equipment?.PrimaryEq?.AllVerbs != null && p.equipment.PrimaryEq.AllVerbs.Count > 0);
+                MethodInfo miVerbTick63 = AccessTools.Method(typeof(Verb), nameof(Verb.VerbTick));
+                if (armed63 != null && miVerbTick63 != null)
+                {
+                    const string verbHarmId63 = "test.celetech.verbtick63";
+                    var vh63 = new Harmony(verbHarmId63);
+                    _extVerbTickHits63 = 0;
+                    try
+                    {
+                        vh63.Patch(miVerbTick63, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtVerbTickPostfix63)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+
+                        bool flaggedSpecial = !FastPawnTickPatches.PawnHasNoPerTickSpecials(armed63, isMoving: false, Find.TickManager.TicksGame, out _);
+                        FastPawnTickPatches.ExecuteFusedPawnTick(armed63, Find.TickManager.TicksGame);
+                        int afterPawnTickHits = _extVerbTickHits63;
+                        armed63.equipment.PrimaryEq.verbTracker.VerbsTick();
+                        extVerbTickIdleOk = flaggedSpecial && afterPawnTickHits > 0 && _extVerbTickHits63 > afterPawnTickHits;
+                    }
+                    finally
+                    {
+                        vh63.UnpatchAll(verbHarmId63);
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+                }
+
+                ok63 = mainMenuCloseOk && hydroHarvestAndSowOk && flightPlayingClearedOk && extVerbTickIdleOk;
+                details63 += $"MainMenuClose={mainMenuCloseOk}, HydroSowHarvest={hydroHarvestAndSowOk}, FlightPlayingClear={flightPlayingClearedOk}, ExtVerbTickIdle={extVerbTickIdleOk}";
+            }
+            RecordTest("63_MainMenuSettingsHydroponicsFlightPlayingAndVerbTickCompat",
+                _errorCount == errBefore63 && ok63,
+                $"{details63}, ErrorsDelta={_errorCount - errBefore63}");
+
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
             List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();
@@ -14793,6 +14967,7 @@ public static class BenchmarkRunner
     private static int _extStoreCellHits48;
     private static int _extDoBillSkipHits48;
     private static int _extTickListHits48;
+    private static int _extVerbTickHits63;
 
     private static void ExtHediffHasPrefix43() => _extHediffHasHits43++;
     private static void ExtGeneActivePrefix43() => _extGeneActiveHits43++;
@@ -14821,6 +14996,7 @@ public static class BenchmarkRunner
     private static void ExtStoreCellPrefix48() => _extStoreCellHits48++;
     private static void ExtDoBillSkipPrefix48() => _extDoBillSkipHits48++;
     private static void ExtTickListPrefix48() => _extTickListHits48++;
+    private static void ExtVerbTickPostfix63() => _extVerbTickHits63++;
 
     private static void ExtStyleDomPrefix38() => _extStyleDomHits38++;
     private static void ExtBestTargetPrefix38() => _extBestTargetHits38++;

@@ -333,8 +333,13 @@ public static class ParallelPreTickEngine
 
     public static void Install(Harmony harmony)
     {
+        MethodInfo miTickListTick = AccessTools.Method(typeof(TickList), nameof(TickList.Tick));
         harmony.Patch(
-            AccessTools.Method(typeof(TickList), nameof(TickList.Tick)),
+            miTickListTick,
+            prefix: new HarmonyMethod(typeof(ParallelPreTickEngine), nameof(EnsureMapsPreparedOnTickListPrefix)) { priority = Priority.First });
+
+        harmony.Patch(
+            miTickListTick,
             prefix: new HarmonyMethod(typeof(ParallelPreTickEngine), nameof(TickListTickPrefix)) { priority = Priority.Last });
 
         harmony.Patch(
@@ -547,6 +552,21 @@ public static class ParallelPreTickEngine
         }
 
         return false;
+    }
+
+    public static void EnsureMapsPreparedOnTickListPrefix(TickList __instance)
+    {
+        if (!_hasExtTickListTick || !RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive) return;
+        if (__instance == null || FieldAccess.TickListType(__instance) != TickerType.Normal) return;
+        if (DebugSettings.fastEcology) return;
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return;
+
+        List<Map> maps = Find.Maps;
+        if (maps == null) return;
+        for (int i = 0; i < maps.Count; i++)
+        {
+            MapSpatialCache.PrepareMapForTick(maps[i], ticksGame);
+        }
     }
 
     // --- Fused Multi-Core TickList.Tick() for TickerType.Normal ---

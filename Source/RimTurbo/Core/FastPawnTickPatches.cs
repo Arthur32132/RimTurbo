@@ -25,6 +25,7 @@ public static class FastPawnTickPatches
     private static readonly ConcurrentDictionary<Type, bool> HediffCompOverridesPostTickInterval = new();
     private static readonly ConcurrentDictionary<Type, bool> AbilityOverridesTick = new();
     private static readonly ConcurrentDictionary<Type, bool> AbilityCompOverridesTick = new();
+    private static readonly ConcurrentDictionary<Type, bool> VerbOverridesTick = new();
     private static readonly Func<PawnRenderer, System.Collections.IList> GetRendererEffecterPairs = BuildEffecterPairsGetter();
 
     private static bool[] _thoughtWorkerNeedsLock;
@@ -317,9 +318,14 @@ public static class FastPawnTickPatches
         _extComfyTempRange = ModCompatibility.HasExternalHarmonyPatch(_miComfyTempRange);
 
         _extPatherTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), nameof(Pawn_PathFollower.PatherTick)));
-        _extVerbsTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(VerbTracker), nameof(VerbTracker.VerbsTick)));
+        _extVerbsTick =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(VerbTracker), nameof(VerbTracker.VerbsTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Verb), nameof(Verb.VerbTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Verb), nameof(Verb.BurstingTick)));
         _extRopingTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_RopeTracker), nameof(Pawn_RopeTracker.RopingTick)));
-        _extFlightTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_FlightTracker), nameof(Pawn_FlightTracker.FlightTick)));
+        _extFlightTick =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_FlightTracker), nameof(Pawn_FlightTracker.FlightTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_FlightTracker), "CheckFlyAnimation"));
         _extNativeVerbsTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_NativeVerbs), nameof(Pawn_NativeVerbs.NativeVerbsTick)));
         _extStanceTrackerTick =
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_StanceTracker), nameof(Pawn_StanceTracker.StanceTrackerTick))) ||
@@ -3342,7 +3348,12 @@ public static class FastPawnTickPatches
                 {
                     pawn.roping.RopingTick();
                 }
-                if (pawn.flight != null && (_extFlightTick || pawn.Flying || FieldAccess.FlightCooldownTicks(pawn.flight) > 0 || (pawn.CurJob != null && pawn.CurJob.flying)))
+                if (pawn.flight != null &&
+                    (_extFlightTick ||
+                     pawn.Flying ||
+                     FieldAccess.FlightCooldownTicks(pawn.flight) > 0 ||
+                     FieldAccess.FlightPlaying(pawn.flight) != null ||
+                     (pawn.CurJob != null && pawn.CurJob.flying)))
                 {
                     pawn.flight.FlightTick();
                     if (pawn.Destroyed) return;
@@ -3927,15 +3938,43 @@ public static class FastPawnTickPatches
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool DoesVerbOverrideTick(Verb v)
+    {
+        Type t = v.GetType();
+        if (t == typeof(Verb) || t == typeof(Verb_Shoot) || t == typeof(Verb_MeleeAttackDamage) || t == typeof(Verb_CastAbility))
+        {
+            return false;
+        }
+        return VerbOverridesTick.GetOrAdd(t, static type =>
+        {
+            MethodInfo mTick = type.GetMethod(nameof(Verb.VerbTick), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+            if (mTick != null && mTick.DeclaringType != typeof(Verb)) return true;
+            MethodInfo mBurst = type.GetMethod(nameof(Verb.BurstingTick), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+            return mBurst != null && mBurst.DeclaringType != typeof(Verb);
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void VerbsTickInline(VerbTracker vt)
     {
         List<Verb> verbs = FieldAccess.VerbTrackerVerbs(vt);
         if (verbs == null) return;
         int count = verbs.Count;
+        if (_extVerbsTick)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                verbs[i]?.VerbTick();
+            }
+            return;
+        }
         for (int i = 0; i < count; i++)
         {
             Verb v = verbs[i];
-            if (FieldAccess.VerbStateField(v) == VerbState.Bursting || FieldAccess.VerbMaintainedEffecters(v).Count > 0)
+            if (v != null &&
+                (FieldAccess.VerbStateField(v) == VerbState.Bursting ||
+                 FieldAccess.VerbMaintainedEffecters(v).Count > 0 ||
+                 DoesVerbOverrideTick(v)))
             {
                 v.VerbTick();
             }
@@ -4613,7 +4652,12 @@ public static class FastPawnTickPatches
 
         // 5. Roping, flight, mutant verbs, inventory unload, race sustainers
         if (pawn.roping != null && (pawn.roping.IsRoped || pawn.roping.HasAnyRope)) return false;
-        if (pawn.flight != null && (pawn.Flying || FieldAccess.FlightCooldownTicks(pawn.flight) > 0 || (pawn.CurJob != null && pawn.CurJob.flying))) return false;
+        if (pawn.flight != null &&
+            (_extFlightTick ||
+             pawn.Flying ||
+             FieldAccess.FlightCooldownTicks(pawn.flight) > 0 ||
+             FieldAccess.FlightPlaying(pawn.flight) != null ||
+             (pawn.CurJob != null && pawn.CurJob.flying))) return false;
         if (pawn.mutant?.verbTracker != null && HasActiveVerb(pawn.mutant.verbTracker)) return false;
         if (pawn.inventory != null && FieldAccess.InventoryUnloadEverything(pawn.inventory)) return false;
 
@@ -4626,11 +4670,15 @@ public static class FastPawnTickPatches
     private static bool HasActiveVerb(VerbTracker vt)
     {
         List<Verb> verbs = FieldAccess.VerbTrackerVerbs(vt);
-        if (verbs == null) return false;
+        if (verbs == null || verbs.Count == 0) return false;
+        if (_extVerbsTick) return true;
         for (int i = 0; i < verbs.Count; i++)
         {
             Verb v = verbs[i];
-            if (FieldAccess.VerbStateField(v) == VerbState.Bursting || FieldAccess.VerbMaintainedEffecters(v).Count > 0)
+            if (v != null &&
+                (FieldAccess.VerbStateField(v) == VerbState.Bursting ||
+                 FieldAccess.VerbMaintainedEffecters(v).Count > 0 ||
+                 DoesVerbOverrideTick(v)))
             {
                 return true;
             }
