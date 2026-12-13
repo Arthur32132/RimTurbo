@@ -295,8 +295,13 @@ public static class FastPawnTickPatches
     private static volatile bool _extAttackStaticIntervalFastPath;
     private static volatile bool _extPawnTickIntervalAnyPatch;
     private static volatile bool _anyExtIntervalWorkerBlockingPatch;
+    private static volatile bool _extPatherCellTransition;
+    private static volatile bool _extTryCreateThought;
+    private static volatile bool _extCanGetThought;
 
     internal static bool HasExternalCheckCurrentToilEndOrFail => _extCheckCurrentToilEndOrFail;
+    internal static bool HasExternalPatherCellTransitionPatch => _extPatherCellTransition;
+    internal static bool HasExternalSituationalThoughtCreationPatch => _extTryCreateThought || _extCanGetThought;
 
     internal static bool HasExternalParallelBlockingTickPatch =>
         _extPawnTickAnyPatch || FastThingCompPatches.HasExternalThingWithCompsTick || _extPatherTick || _extStanceTrackerTick || _extStunHandlerTick || _extStaggerHandlerTick || _extJobTrackerTick || _extCheckCurrentToilEndOrFail;
@@ -398,7 +403,19 @@ public static class FastPawnTickPatches
         _extRecentMemoryInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(PawnRecentMemory), nameof(PawnRecentMemory.RecentMemoryInterval)));
         _extBuildingBlocksPawn =
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building), nameof(Building.BlocksPawn))) ||
-            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building_Door), nameof(Building_Door.BlocksPawn)));
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building_Door), nameof(Building_Door.BlocksPawn))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building_Door), nameof(Building_Door.PawnCanOpen), new[] { typeof(Pawn) }));
+        _extPatherCellTransition =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "TryEnterNextPathCell")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "SetupMoveIntoNextCell")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "AtDestinationPosition")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn), "TicksPerMove", new[] { typeof(bool) })) ||
+            _extBuildingBlocksPawn;
+        _extTryCreateThought =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(SituationalThoughtHandler), "TryCreateThought", new[] { typeof(ThoughtDef) }));
+        _extCanGetThought =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThoughtUtility), nameof(ThoughtUtility.CanGetThought), new[] { typeof(Pawn), typeof(ThoughtDef), typeof(bool) })) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThoughtUtility), nameof(ThoughtUtility.CanGetThought), new[] { typeof(Pawn), typeof(ThoughtDef) }));
         BuildingOverridesBlocksPawnCache.Clear();
         RefreshCertaintyCurveSign();
 
@@ -1053,7 +1070,7 @@ public static class FastPawnTickPatches
     // --- Fused Single-Pass Pawn.Tick() & Pawn.TickInterval(int) ---
     public static bool PawnTickPrefix(Pawn __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPawnTickTranspiler || FastThingCompPatches.HasExternalThingWithCompsTick || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPawnTickTranspiler || FastThingCompPatches.HasExternalThingWithCompsTick || __instance == null || __instance.GetType() != typeof(Pawn)) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         ExecuteFusedPawnTick(__instance, ticksGame);
@@ -1062,7 +1079,7 @@ public static class FastPawnTickPatches
 
     public static bool PawnTickIntervalPrefix(Pawn __instance, int delta)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPawnTickIntervalTranspiler || FastThingCompPatches.HasExternalThingWithCompsTickInterval || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPawnTickIntervalTranspiler || FastThingCompPatches.HasExternalThingWithCompsTickInterval || __instance == null || __instance.GetType() != typeof(Pawn)) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         ExecuteFusedPawnTickInterval(__instance, delta, ticksGame);
@@ -3166,6 +3183,7 @@ public static class FastPawnTickPatches
             mapData != null &&
             !mapData.HasAnyExtraFactionQuestParts &&
             pawn.Spawned &&
+            pawn.Map == mapData.Map &&
             pawn.carryTracker != null &&
             !pawn.GetPosture().InBed())
         {
@@ -3824,7 +3842,9 @@ public static class FastPawnTickPatches
                                     }
 
                                     // Fast inline cell transition (TryEnterNextPathCell + SetupMoveIntoNextCell) — eliminates 3x redundant blocker/door/collision checks!
-                                    if (pather.GetType() == typeof(Pawn_PathFollower) &&
+                                    // Yield cleanly when mods patch SetupMoveIntoNextCell / TryEnterNextPathCell / AtDestinationPosition / PawnCanOpen (e.g. Dubs Bad Hygiene, LightsOut, VEF, Locks).
+                                    if (!_extPatherCellTransition &&
+                                        pather.GetType() == typeof(Pawn_PathFollower) &&
                                         pather.nextCellCostLeft > 0f &&
                                         pather.nextCellCostLeft <= cost &&
                                         map.edificeGrid[cellIdx] == null &&
@@ -5539,8 +5559,9 @@ public static class FastPawnTickPatches
         {
             expIdx = 0;
         }
-        int mapPart = (map.uniqueID ^ (map.Index << 16)) & 0x7FFFFF;
-        return (mapPart << 8) | (expIdx & 0xFF);
+        int stageBits = (int)pawn.DevelopmentalStage & 0xF;
+        int mapPart = (map.uniqueID ^ (map.Index << 12)) & 0x7FFFF;
+        return (mapPart << 12) | (stageBits << 8) | (expIdx & 0xFF);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -5558,7 +5579,7 @@ public static class FastPawnTickPatches
 
     public static bool UpdateAllMoodThoughtsPrefix(SituationalThoughtHandler __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extUpdateMoodTranspiler)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extUpdateMoodTranspiler || _extTryCreateThought)
         {
             return true;
         }
@@ -5634,6 +5655,11 @@ public static class FastPawnTickPatches
         try
         {
         int bitLen = needsLock.Length;
+        for (int i = 0; i < cachedThoughts.Count; i++)
+        {
+            int cIdx = cachedThoughts[i].def.index;
+            if (cIdx >= bitLen) bitLen = cIdx + 1;
+        }
         bool[] present;
         if (reentrantMood)
         {
@@ -5648,7 +5674,7 @@ public static class FastPawnTickPatches
             }
             else
             {
-                Array.Clear(present, 0, bitLen);
+                Array.Clear(present, 0, present.Length);
             }
         }
 
@@ -5835,6 +5861,21 @@ public static class FastPawnTickPatches
     internal static ThoughtDef[] GetApplicableNonSocialThoughtDefs(Pawn pawn, List<ThoughtDef> allDefs, int ticksGame)
     {
         if (pawn == null || ticksGame < 0) return allDefs.ToArray();
+        if (_extCanGetThought)
+        {
+            HashSet<ThoughtDef> ideoPossibleLive = ModsConfig.IdeologyActive ? pawn.Ideo?.cachedPossibleSituationalThoughts : null;
+            List<ThoughtDef> liveFiltered = _tFilteredThoughts ??= new List<ThoughtDef>(48);
+            liveFiltered.Clear();
+            for (int i = 0; i < allDefs.Count; i++)
+            {
+                ThoughtDef d = allDefs[i];
+                if (d.Worker is ThoughtWorker_Precept && (ideoPossibleLive == null || !ideoPossibleLive.Contains(d))) continue;
+                if (ThoughtUtility.CanGetThought(pawn, d)) liveFiltered.Add(d);
+            }
+            ThoughtDef[] liveArr = liveFiltered.Count == 0 ? Array.Empty<ThoughtDef>() : liveFiltered.ToArray();
+            liveFiltered.Clear();
+            return liveArr;
+        }
         int slotIdx = SlotOf(pawn.thingIDNumber);
         int ver = FastStatCache.GetThingVersion(pawn);
         Ideo ideo = ModsConfig.IdeologyActive ? pawn.Ideo : null;

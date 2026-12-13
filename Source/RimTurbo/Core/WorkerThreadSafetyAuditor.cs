@@ -108,6 +108,8 @@ internal static class WorkerThreadSafetyAuditor
     }
 
     private static volatile int _trivialHolderGettersState; // 0 = unknown, 1 = safe, -1 = unsafe
+    private static volatile int _jobEndableGetActorState;   // 0 = unknown, 1 = safe, -1 = unsafe
+    private static volatile int _buildableDriverRectState;  // 0 = unknown, 1 = safe, -1 = unsafe
 
     public static void ClearCache()
     {
@@ -115,6 +117,8 @@ internal static class WorkerThreadSafetyAuditor
         SafeToilPredicateMethodCache.Clear();
         RejectReasonCache.Clear();
         _trivialHolderGettersState = 0;
+        _jobEndableGetActorState = 0;
+        _buildableDriverRectState = 0;
     }
 
     public static bool IsMethodGraphWorkerSafe(MethodBase root)
@@ -625,6 +629,21 @@ internal static class WorkerThreadSafetyAuditor
                                 !sawNonCacheDelegateSource &&
                                 !ModCompatibility.HasExternalHarmonyPatch(callee);
 
+                            // 3) GenCollection.Any<T>(List<T>, Predicate<T>): pure `list.FindIndex(predicate) != -1` wrapper.
+                            //    When the vanilla caller constructs its Predicate<T> inline via ldftn (no Delegate params/fields/returns),
+                            //    every ldftn lambda target in this method is ALREADY enqueued & audited by this InlineMethod branch.
+                            bool isAuditedInlineListAnyHelper =
+                                callee.DeclaringType == typeof(GenCollection) &&
+                                callee.Name == nameof(GenCollection.Any) &&
+                                callee.GetParameters().Length == 2 &&
+                                (op == OpCodes.Call || op == OpCodes.Callvirt) &&
+                                sawLdftnInMethod &&
+                                !methodHasDelegateParam &&
+                                !sawNonCacheDelegateSource &&
+                                !ModCompatibility.HasExternalHarmonyPatch(callee) &&
+                                !(callee is MethodInfo miAnyGen && miAnyGen.IsGenericMethod &&
+                                  ModCompatibility.HasExternalHarmonyPatch(miAnyGen.GetGenericMethodDefinition()));
+
                             Type calleeDecl = callee.DeclaringType;
                             if (calleeDecl != null && calleeDecl.Assembly == VanillaAsm)
                             {
@@ -639,6 +658,7 @@ internal static class WorkerThreadSafetyAuditor
 
                                 if (!isNullPredicateDirectRelationScan &&
                                     !isAuditedInlineStatDelegateHelper &&
+                                    !isAuditedInlineListAnyHelper &&
                                     !IsAuditedSafeBoundary(callee))
                                 {
                                     if (visited.Add(callee))
@@ -768,6 +788,22 @@ internal static class WorkerThreadSafetyAuditor
 
     private static bool IsVerifiedTrivialHolderGetter(Type decl, string methodName)
     {
+        if (decl == typeof(IJobEndable) && methodName == nameof(IJobEndable.GetActor))
+        {
+            int jState = _jobEndableGetActorState;
+            if (jState != 0) return jState > 0;
+            bool jSafe = VerifyAllLoadedInterfaceMethodImpls(typeof(IJobEndable), nameof(IJobEndable.GetActor));
+            _jobEndableGetActorState = jSafe ? 1 : -1;
+            return jSafe;
+        }
+        if (decl == typeof(IBuildableDriver) && methodName == nameof(IBuildableDriver.TryGetBuildableRect))
+        {
+            int bState = _buildableDriverRectState;
+            if (bState != 0) return bState > 0;
+            bool bSafe = VerifyAllLoadedInterfaceMethodImpls(typeof(IBuildableDriver), nameof(IBuildableDriver.TryGetBuildableRect));
+            _buildableDriverRectState = bSafe ? 1 : -1;
+            return bSafe;
+        }
         if (!((decl == typeof(IThingHolder) && methodName == "get_ParentHolder") ||
               (decl == typeof(ThingOwner) && (methodName == "get_Count" || methodName == "GetAt")) ||
               (decl == typeof(IThingHolderWithDrawnPawn) && methodName == "get_HeldPawnPosture")))
@@ -781,6 +817,41 @@ internal static class WorkerThreadSafetyAuditor
         bool allSafe = VerifyAllLoadedTrivialHolderGetters();
         _trivialHolderGettersState = allSafe ? 1 : -1;
         return allSafe;
+    }
+
+    private static bool VerifyAllLoadedInterfaceMethodImpls(Type iface, string methodName)
+    {
+        try
+        {
+            Assembly[] asms = AppDomain.CurrentDomain.GetAssemblies();
+            for (int ai = 0; ai < asms.Length; ai++)
+            {
+                Assembly asm = asms[ai];
+                if (asm == null || asm == RimTurboAsm) continue;
+                bool isVanilla = asm == VanillaAsm;
+                if (!isVanilla && !IsModdedAssembly(asm)) continue;
+
+                Type[] types;
+                try { types = asm.GetTypes(); }
+                catch (ReflectionTypeLoadException ex) { types = ex.Types; }
+                if (types == null) continue;
+
+                for (int ti = 0; ti < types.Length; ti++)
+                {
+                    Type t = types[ti];
+                    if (t == null || t.IsAbstract || t.IsInterface) continue;
+                    if (iface.IsAssignableFrom(t))
+                    {
+                        if (!VerifyInterfaceGetterImpl(t, iface, methodName, isVanilla)) return false;
+                    }
+                }
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool VerifyAllLoadedTrivialHolderGetters()
@@ -850,7 +921,7 @@ internal static class WorkerThreadSafetyAuditor
         if (ModCompatibility.HasExternalHarmonyPatch(impl)) return false;
         if (impl.DeclaringType.Assembly == VanillaAsm)
         {
-            return AnalyzeMethodGraph(impl, 4, allowRootToilClosureDelegateFields: false, out _, concreteSelfType: null);
+            return AnalyzeMethodGraph(impl, 6, allowRootToilClosureDelegateFields: false, out _, concreteSelfType: null);
         }
         // For a modded IThingHolder / ThingOwner override, accept ONLY provably pure read-only field/local/branch getters
         // (no static field writes, no instance field writes, and no calls except ThingOwner.get_Owner or List<T>.get_Count).
@@ -967,6 +1038,14 @@ internal static class WorkerThreadSafetyAuditor
              method.Name == nameof(ReservationManager.ReleaseClaimedBy) ||
              method.Name == nameof(ReservationManager.ReleaseAllForTarget) ||
              method.Name == nameof(ReservationManager.ReleaseAllClaimedBy)) &&
+            !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
+        // FastModdedLookupsPatches guards Pawn_GeneTracker.GenesListForReading and Job.GetCachedDriver with Priority.First
+        // DeferToMainThreadSignal prefixes on cache miss; on cache hit they are pure read-only field returns (yield if externally patched!).
+        if (((decl == typeof(Pawn_GeneTracker) && method.Name == "get_GenesListForReading") ||
+             (decl == typeof(Job) && method.Name == nameof(Job.GetCachedDriver))) &&
             !ModCompatibility.HasExternalHarmonyPatch(method))
         {
             return true;
@@ -1147,8 +1226,7 @@ internal static class WorkerThreadSafetyAuditor
             return true;
         }
         if (decl == typeof(Pawn_GeneTracker) &&
-            (method.Name == "get_GenesListForReading" ||
-             method.Name == "get_CustomXenotype" ||
+            (method.Name == "get_CustomXenotype" ||
              method.Name == "get_TattoosVisible" ||
              method.Name == "get_WaterCellCost" ||
              method.Name == nameof(Pawn_GeneTracker.FactorForDamage) ||
@@ -1167,7 +1245,7 @@ internal static class WorkerThreadSafetyAuditor
             (decl == typeof(CompFacility) && method.Name == "get_CanBeActive") ||
             (decl == typeof(Precept_Weapon) && (method.Name == "get_NobleWeapons" || method.Name == "get_DespisedWeapons")) ||
             (decl == typeof(ResearchManager) && method.Name == "EnsureKnowledgeProjectsInitialized") ||
-            (decl == typeof(Job) && (method.Name == nameof(Job.GetTargetQueue) || method.Name == nameof(Job.GetCachedDriver) || method.Name == nameof(Job.MakeDriver))) ||
+            (decl == typeof(Job) && (method.Name == nameof(Job.GetTargetQueue) || method.Name == nameof(Job.MakeDriver))) ||
             decl.Name == "CachedTileTemperatureData")
         {
             reason = $"PolymorphicOrSharedLazyCache:{decl.Name}.{method.Name}";

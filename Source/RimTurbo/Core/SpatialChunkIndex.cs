@@ -141,6 +141,7 @@ public static class SpatialChunkIndex
     private static MethodInfo _miDrawSilhouettes;
     private static MethodInfo _miThingDynamicDrawPhase;
     private static MethodInfo _miThingDynamicDrawPhaseAt;
+    private static MethodInfo _miPawnDynamicDrawPhaseAt;
     private static MethodInfo _miThingGetDrawPos;
     private static MethodInfo _miThingGetDrawSize;
     private static MethodInfo _miOccupiedDrawRect;
@@ -173,6 +174,7 @@ public static class SpatialChunkIndex
         _miDrawSilhouettes = AccessTools.Method(typeof(DynamicDrawManager), "DrawSilhouettes");
         _miThingDynamicDrawPhase = AccessTools.Method(typeof(Thing), nameof(Thing.DynamicDrawPhase), new[] { typeof(DrawPhase) });
         _miThingDynamicDrawPhaseAt = AccessTools.Method(typeof(Thing), nameof(Thing.DynamicDrawPhaseAt), new[] { typeof(DrawPhase), typeof(Vector3), typeof(bool) });
+        _miPawnDynamicDrawPhaseAt = AccessTools.Method(typeof(Pawn), "DynamicDrawPhaseAt", new[] { typeof(DrawPhase), typeof(Vector3), typeof(bool) });
         _miThingGetDrawPos = AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.DrawPos));
         _miThingGetDrawSize = AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.DrawSize));
         _miOccupiedDrawRect = AccessTools.Method(typeof(GenAdj), nameof(GenAdj.OccupiedDrawRect), new[] { typeof(Thing) });
@@ -194,8 +196,10 @@ public static class SpatialChunkIndex
 
     public static void RefreshExternalPatchFlags()
     {
+        // Note: Postfixes on DynamicDrawManager.DrawDynamicThings (e.g. Camera+ DotDrawer.DrawDots) ALWAYS run even when
+        // RimTurbo's DrawDynamicThingsPrefix returns false; only yield on external Prefixes/Transpilers or internal culling hooks!
         _extDrawPatch =
-            ModCompatibility.HasExternalHarmonyPatch(_miDrawDynamicThings) ||
+            ModCompatibility.HasExternalPrefixOrTranspiler(_miDrawDynamicThings) ||
             ModCompatibility.HasExternalHarmonyPatch(_miComputeCulledThings) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPreDrawVisibleThings) ||
             ModCompatibility.HasExternalHarmonyPatch(_miDrawSilhouettes) ||
@@ -204,6 +208,7 @@ public static class SpatialChunkIndex
         _extDynamicDrawPhasePatch =
             ModCompatibility.HasExternalHarmonyPatch(_miThingDynamicDrawPhase) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingDynamicDrawPhaseAt) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPawnDynamicDrawPhaseAt) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingGetDrawPos);
     }
 

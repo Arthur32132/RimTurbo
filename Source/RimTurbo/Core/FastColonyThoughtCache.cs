@@ -440,9 +440,9 @@ public static class FastColonyThoughtCache
         Region reg = rGrid.GetValidRegionAt_NoRebuild(item.Position);
         if (reg != null && visitedIds.Contains(reg.id)) return true;
 
-        // Impassable / multi-tile artificial buildings register into touching passable regions (RegionListersUpdater.GetTouchableRegions)
+        // Match vanilla RegionListersUpdater.GetTouchableRegions unconditionally (CanRegisterInAdjacentRegions is always true)
         CellRect occ = item.OccupiedRect();
-        CellRect rect = item.def.passability == Traversability.Impassable ? occ.ExpandedBy(1) : occ;
+        CellRect rect = occ.ExpandedBy(1);
         int sizeX = map.Size.x;
         int sizeZ = map.Size.z;
         for (int z = rect.minZ; z <= rect.maxZ; z++)

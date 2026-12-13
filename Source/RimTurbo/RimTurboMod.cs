@@ -97,7 +97,7 @@ public class RimTurboMod : Mod
         {
             OptimizationsActive = Settings.enableOptimizations;
         }
-        TurboSpinPool.ApplyRuntimeOptimizationState(Settings.enableOptimizations && Settings.enableParallelTicking && Settings.maxWorkerThreads != 1 && OptimizationsActive);
+        TurboSpinPool.ApplyRuntimeOptimizationState(Settings.enableOptimizations && Settings.enableParallelTicking && !ModCompatibility.IncompatibleMultiThreaderActive && Settings.maxWorkerThreads != 1 && OptimizationsActive);
         if (!Settings.enableOptimizations || !Settings.enableColonistBarGrouping)
         {
             ColonistBarGrouping.ResetAll();

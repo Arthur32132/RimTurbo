@@ -116,6 +116,8 @@
   <RimTurbo_Settings_ChangelogNotify>模组更新后提示更新内容</RimTurbo_Settings_ChangelogNotify>
   <RimTurbo_Settings_ChangelogNotifyDesc>RimTurbo 更新后，右侧信件栏中会出现一封附有简要更新说明的信件。没有提示音，也不会暂停游戏。</RimTurbo_Settings_ChangelogNotifyDesc>
   <RimTurbo_Settings_ChangelogOpen>打开更新日志</RimTurbo_Settings_ChangelogOpen>
+  <RimTurbo_Settings_CopyDiag>复制兼容性与诊断报告</RimTurbo_Settings_CopyDiag>
+  <RimTurbo_Settings_CopyDiagDone>已将 RimTurbo 兼容性与诊断报告复制到剪贴板。</RimTurbo_Settings_CopyDiagDone>
 
   <!-- Player-facing release notes (one key per version: RimTurbo_Changelog_X_Y_Z) -->
   <RimTurbo_Changelog_1_3_1>• 修复了在主界面（未进入存档时）打开本模组设置页面后无法关闭窗口的问题。\n• 修复了主殖民地存在处于冷却中的腐化方尖碑（或次级核心扫描仪、迫击炮、血肉喷吐者）时，切到其他任务地图触发循环红字报错的问题。\n• 修复了与修改刻处理的优化模组（如 WOWGAG's Performance Patch、Overclock）同时使用时，殖民者、园艺机以及右键强制命令无法在水培仓播种或收获作物的问题。\n• 米莉拉（Milira Race）与天工铸造（CeleTech Arsenal MKIII）：修复了角色落地/征召后翅膀一直扇动，以及武器在待机状态下无法换弹的问题。\n• “工作”标签的“自动分配”现在会保留暂时倒地、麻醉或死眠殖民者的原有工作优先级，并包含多项多核引擎与属性/空间缓存的稳定性修复。</RimTurbo_Changelog_1_3_1>

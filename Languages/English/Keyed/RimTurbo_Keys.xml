@@ -116,6 +116,8 @@
   <RimTurbo_Settings_ChangelogNotify>Notify About Changes After Mod Updates</RimTurbo_Settings_ChangelogNotify>
   <RimTurbo_Settings_ChangelogNotifyDesc>After a RimTurbo update, a single letter with a short list of changes appears in the letter stack on the right. No sound, the game is not paused.</RimTurbo_Settings_ChangelogNotifyDesc>
   <RimTurbo_Settings_ChangelogOpen>Open Changelog</RimTurbo_Settings_ChangelogOpen>
+  <RimTurbo_Settings_CopyDiag>Copy Compatibility &amp; Diagnostics Report</RimTurbo_Settings_CopyDiag>
+  <RimTurbo_Settings_CopyDiagDone>RimTurbo compatibility &amp; diagnostics report copied to clipboard.</RimTurbo_Settings_CopyDiagDone>
 
   <!-- Player-facing release notes (one key per version: RimTurbo_Changelog_X_Y_Z) -->
   <RimTurbo_Changelog_1_3_1>• Fixed RimTurbo's Mod Settings window failing to close when opened from the Main Menu outside of a loaded game.\n• Fixed repeating red errors when viewing another quest map while a Corrupted Obelisk (or Subcore Scanner, Mortar, Fleshmass Spitter) is on cooldown or active in the colony.\n• Fixed colonists, Agrihands and right-click orders not sowing or harvesting Hydroponics Basins when used alongside other tick-patching mods (such as WOWGAG's Performance Patch and Overclock).\n• Milira Race &amp; CeleTech Arsenal MKIII: fixed wings staying stuck after landing/drafting and idle weapon magazine reloads.\n• Work tab "Auto-Assign" now preserves priorities of temporarily downed, anesthetized or deathresting colonists, plus multi-core, stat-cache and spatial-cache stability fixes.</RimTurbo_Changelog_1_3_1>

@@ -50,6 +50,19 @@ public static class OverlayAndSpeedPatches
     private static MethodInfo _miAlertsOnGui;
     private static MethodInfo _miCfgDrawPawnList;
     private static MethodInfo _miDrawDynamicThings;
+    private static MethodInfo _miTickRateMultiplier;
+    private static MethodInfo _miPortraitsCacheGet;
+    private static MethodInfo _miPreDrawPosCalc;
+    private static MethodInfo _miDrawTrackerPostTickVis;
+    private static MethodInfo _miPawnPostTickVis;
+    private static MethodInfo _miGlowGridUpdateFirst;
+    private static MethodInfo _miIdeoGetRole;
+    private static MethodInfo _miFireIsBurning;
+    private static MethodInfo _miMoodThresholdFor;
+    private static MethodInfo _miShouldSpawnMotes;
+    private static MethodInfo _miMakeMote;
+    private static MethodInfo _miSubEffProgressBar;
+    private static MethodInfo _miSubEffInteractSymbol;
     private static Action<ColonistBarColonistDrawer, Rect, Pawn> _invokeDrawIcons;
 
     private const int ExternalPatchRecheckIntervalFrames = 120;
@@ -66,6 +79,18 @@ public static class OverlayAndSpeedPatches
     private static bool _hasExternalAlertsGuiLayoutPatch;
     private static bool _hasExternalCfgDrawPawnListPatch;
     private static bool _hasExternalDrawDynamicThingsPatch;
+    private static bool _hasExternalTickRateMultiplierPatch;
+    private static bool _hasExternalPortraitsCacheGetPatch;
+    private static bool _hasExternalPreDrawPosPatch;
+    private static bool _hasExternalPostTickVisualsPatch;
+    private static bool _hasExternalGlowGridPatch;
+    private static bool _hasExternalIdeoGetRolePatch;
+    private static bool _hasExternalIsBurningPatch;
+    private static bool _hasExternalMoodThreshPatch;
+    private static bool _hasExternalShouldSpawnMotesPatch;
+    private static bool _hasExternalMakeMotePatch;
+    private static bool _hasExternalProgressBarPatch;
+    private static bool _hasExternalInteractSymbolPatch;
 
     internal static bool HasExternalDrawColonistPatch => _hasExternalDrawColonistPatch;
     internal static bool HasExternalDrawIconsPatch => _hasExternalDrawIconsPatch;
@@ -73,6 +98,7 @@ public static class OverlayAndSpeedPatches
     internal static bool HasExternalColonistBarOnGuiPatch => _hasExternalColonistBarOnGuiPatch;
     internal static bool HasExternalWeaponThingIconPatch => _hasExternalWeaponThingIconPatch;
     internal static bool HasExternalMapBeforeLayoutPatch => _hasExternalMapBeforeLayoutPatch;
+    internal static bool HasExternalPortraitsPatch => _hasExternalPortraitsCacheGetPatch;
 
     private struct RoleCacheSlot
     {
@@ -652,7 +678,7 @@ public static class OverlayAndSpeedPatches
     public static bool SubEffecterProgressBarTickPrefix(SubEffecter_ProgressBar __instance, TargetInfo A, TargetInfo B)
     {
         if (__instance == null) return true;
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || IsEffecterTargetVisible(A, B))
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalProgressBarPatch || IsEffecterTargetVisible(A, B))
         {
             if (IsOffscreenProgressBarStub(__instance.mote))
             {
@@ -672,7 +698,7 @@ public static class OverlayAndSpeedPatches
 
     public static bool SubEffecterInteractSymbolTickPrefix(SubEffecter_InteractSymbol __instance, TargetInfo A, TargetInfo B)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalInteractSymbolPatch || __instance == null) return true;
         if (IsEffecterTargetVisible(A, B)) return true;
 
         ref Mote existing = ref FieldAccess.SubEffecterInteractMote(__instance);
@@ -716,6 +742,7 @@ public static class OverlayAndSpeedPatches
         __state = __instance != null && (FieldAccess.GlowGridAnyDirtyCell(__instance) || FieldAccess.GlowGridAnyDirtyLight(__instance));
         if (!RimTurboMod.Settings.enableOptimizations ||
             ModCompatibility.MultiFloorSingleMapActive ||
+            _hasExternalGlowGridPatch ||
             __instance == null ||
             !FastPathFinderPatches.BitPtrVerified ||
             GetGlowPoolList == null ||
@@ -936,7 +963,7 @@ public static class OverlayAndSpeedPatches
 
     public static bool MakeMotePrefix(SubEffecter_Sprayer __instance, TargetInfo A, TargetInfo B)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null || __instance.def == null)
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalMakeMotePatch || __instance == null || __instance.def == null)
         {
             return true;
         }
@@ -991,14 +1018,14 @@ public static class OverlayAndSpeedPatches
 
     public static bool PreDrawPosCalculationPrefix(PawnTweener __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalPreDrawPosPatch || __instance == null) return true;
         int curFrame = RealTime.frameCount;
         if (FieldAccess.TweenerLastDrawFrame(__instance) == curFrame)
         {
             return false;
         }
         Pawn pawn = FieldAccess.TweenerPawn(__instance);
-        if (pawn == null || !pawn.Spawned || WorldComponent_GravshipController.GravshipRenderInProgess)
+        if (pawn == null || !pawn.Spawned || pawn.GetType() != typeof(Pawn) || WorldComponent_GravshipController.GravshipRenderInProgess)
         {
             return true;
         }
@@ -1025,9 +1052,9 @@ public static class OverlayAndSpeedPatches
 
     public static bool ProcessPostTickVisualsPrefix(Pawn_DrawTracker __instance, int ticksPassed)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalPostTickVisualsPatch || __instance == null) return true;
         Pawn pawn = FieldAccess.DrawTrackerPawn(__instance);
-        if (pawn == null || !pawn.Spawned || WorldComponent_GravshipController.GravshipRenderInProgess)
+        if (pawn == null || !pawn.Spawned || pawn.GetType() != typeof(Pawn) || WorldComponent_GravshipController.GravshipRenderInProgess)
         {
             return true;
         }
@@ -1080,6 +1107,7 @@ public static class OverlayAndSpeedPatches
     {
         __state = false;
         if (!RimTurboMod.Settings.enableOptimizations ||
+            _hasExternalPortraitsCacheGetPatch ||
             pawn == null ||
             rotation != Rot4.South ||
             !supersample ||
@@ -1186,6 +1214,19 @@ public static class OverlayAndSpeedPatches
         _miAlertsOnGui ??= AccessTools.Method(typeof(AlertsReadout), nameof(AlertsReadout.AlertsReadoutOnGUI));
         _miCfgDrawPawnList ??= AccessTools.Method(typeof(Page_ConfigureStartingPawns), "DrawPawnList", new[] { typeof(Rect) });
         _miDrawDynamicThings ??= AccessTools.Method(typeof(DynamicDrawManager), nameof(DynamicDrawManager.DrawDynamicThings));
+        _miTickRateMultiplier ??= AccessTools.PropertyGetter(typeof(TickManager), nameof(TickManager.TickRateMultiplier));
+        _miPortraitsCacheGet ??= AccessTools.Method(typeof(PortraitsCache), nameof(PortraitsCache.Get));
+        _miPreDrawPosCalc ??= AccessTools.Method(typeof(PawnTweener), nameof(PawnTweener.PreDrawPosCalculation));
+        _miDrawTrackerPostTickVis ??= AccessTools.Method(typeof(Pawn_DrawTracker), nameof(Pawn_DrawTracker.ProcessPostTickVisuals));
+        _miPawnPostTickVis ??= AccessTools.Method(typeof(Pawn), nameof(Pawn.ProcessPostTickVisuals));
+        _miGlowGridUpdateFirst ??= AccessTools.Method(typeof(GlowGrid), nameof(GlowGrid.GlowGridUpdate_First));
+        _miIdeoGetRole ??= AccessTools.Method(typeof(Ideo), nameof(Ideo.GetRole), new[] { typeof(Pawn) });
+        _miFireIsBurning ??= AccessTools.Method(typeof(FireUtility), nameof(FireUtility.IsBurning), new[] { typeof(Thing) });
+        _miMoodThresholdFor ??= AccessTools.Method(typeof(MoodThresholdExtensions), nameof(MoodThresholdExtensions.CurrentMoodThresholdFor), new[] { typeof(Pawn) });
+        _miShouldSpawnMotes ??= AccessTools.Method(typeof(GenView), nameof(GenView.ShouldSpawnMotesAt), new[] { typeof(IntVec3), typeof(Map), typeof(bool) });
+        _miMakeMote ??= AccessTools.Method(typeof(SubEffecter_Sprayer), "MakeMote");
+        _miSubEffProgressBar ??= AccessTools.Method(typeof(SubEffecter_ProgressBar), nameof(SubEffecter_ProgressBar.SubEffectTick));
+        _miSubEffInteractSymbol ??= AccessTools.Method(typeof(SubEffecter_InteractSymbol), nameof(SubEffecter_InteractSymbol.SubEffectTick));
 
         _hasExternalDrawColonistPatch = HasExternalHarmonyPatch(_miDrawColonist);
         _hasExternalDrawIconsPatch = HasExternalHarmonyPatch(_miDrawIcons);
@@ -1204,7 +1245,20 @@ public static class OverlayAndSpeedPatches
         _hasExternalMainButtonsLayoutPatch = HasExternalHarmonyPatch(_miMainButtonsOnGui);
         _hasExternalAlertsGuiLayoutPatch = HasExternalHarmonyPatch(_miAlertsOnGui);
         _hasExternalCfgDrawPawnListPatch = HasExternalHarmonyPatch(_miCfgDrawPawnList);
-        _hasExternalDrawDynamicThingsPatch = HasExternalHarmonyPatch(_miDrawDynamicThings);
+        // Postfixes on DrawDynamicThings (e.g. Camera+ DotDrawer.DrawDots) still execute when our Prefix returns false!
+        _hasExternalDrawDynamicThingsPatch = ModCompatibility.HasExternalPrefixOrTranspiler(_miDrawDynamicThings);
+        _hasExternalTickRateMultiplierPatch = HasExternalHarmonyPatch(_miTickRateMultiplier);
+        _hasExternalPortraitsCacheGetPatch = HasExternalHarmonyPatch(_miPortraitsCacheGet);
+        _hasExternalPreDrawPosPatch = HasExternalHarmonyPatch(_miPreDrawPosCalc);
+        _hasExternalPostTickVisualsPatch = HasExternalHarmonyPatch(_miDrawTrackerPostTickVis) || HasExternalHarmonyPatch(_miPawnPostTickVis);
+        _hasExternalGlowGridPatch = ModCompatibility.HasExternalPrefixOrTranspiler(_miGlowGridUpdateFirst);
+        _hasExternalIdeoGetRolePatch = HasExternalHarmonyPatch(_miIdeoGetRole);
+        _hasExternalIsBurningPatch = HasExternalHarmonyPatch(_miFireIsBurning);
+        _hasExternalMoodThreshPatch = HasExternalHarmonyPatch(_miMoodThresholdFor);
+        _hasExternalShouldSpawnMotesPatch = HasExternalHarmonyPatch(_miShouldSpawnMotes);
+        _hasExternalMakeMotePatch = HasExternalHarmonyPatch(_miMakeMote);
+        _hasExternalProgressBarPatch = HasExternalHarmonyPatch(_miSubEffProgressBar);
+        _hasExternalInteractSymbolPatch = HasExternalHarmonyPatch(_miSubEffInteractSymbol);
         SpatialChunkIndex.RefreshExternalPatchFlags();
     }
 
@@ -1391,7 +1445,7 @@ public static class OverlayAndSpeedPatches
 
     public static bool ShouldSpawnMotesAtPrefix(IntVec3 loc, Map map, bool drawOffscreen, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalShouldSpawnMotesPatch) return true;
         if (map == null || map != Find.CurrentMap || !loc.InBounds(map))
         {
             __result = false;
@@ -1431,7 +1485,7 @@ public static class OverlayAndSpeedPatches
 
     public static bool CurrentMoodThresholdForPrefix(Pawn pawn, ref MoodThreshold __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || pawn == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _hasExternalMoodThreshPatch || pawn == null) return true;
         Pawn_MindState ms = pawn.mindState;
         if (ms == null || pawn.MentalStateDef != null || !ms.mentalBreaker.CanDoRandomMentalBreaks)
         {
@@ -1570,7 +1624,14 @@ public static class OverlayAndSpeedPatches
         float alpha = bar.GetEntryRectAlpha(rect);
         bool showMood = Prefs.VisibleMood && colonist.needs?.mood != null && colonist.mindState.mentalBreaker.CanDoRandomMentalBreaks && !colonist.Dead && !colonist.Downed;
         MoodThreshold moodThreshold = MoodThreshold.None;
-        CurrentMoodThresholdForPrefix(colonist, ref moodThreshold);
+        if (_hasExternalMoodThreshPatch)
+        {
+            moodThreshold = MoodThresholdExtensions.CurrentMoodThresholdFor(colonist);
+        }
+        else
+        {
+            CurrentMoodThresholdForPrefix(colonist, ref moodThreshold);
+        }
         Color moodColor = moodThreshold != MoodThreshold.None ? moodThreshold.GetColor() : Color.clear;
         moodColor.a *= alpha;
 
@@ -1923,7 +1984,7 @@ public static class OverlayAndSpeedPatches
 
     public static bool IsBurningThingPrefix(Thing t, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || t == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalIsBurningPatch || t == null) return true;
         if (t.Destroyed || !t.Spawned)
         {
             __result = false;
@@ -1945,7 +2006,7 @@ public static class OverlayAndSpeedPatches
     public static bool IdeoGetRolePrefix(Ideo __instance, Pawn p, ref Precept_Role __result, out bool __state)
     {
         __state = false;
-        if (!RimTurboMod.Settings.enableOptimizations || __instance == null || p == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _hasExternalIdeoGetRolePatch || __instance == null || p == null) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         int curEpoch = System.Threading.Volatile.Read(ref _roleEpoch);
@@ -2001,9 +2062,21 @@ public static class OverlayAndSpeedPatches
         if (RimTurboMod.BenchMode != null) return;
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableUncappedSpeed4) return;
 
-        if (__instance.CurTimeSpeed == TimeSpeed.Ultrafast && !__instance.slower.ForcedNormalSpeed && __result >= 15f && __result < 1000f)
+        if (__instance.CurTimeSpeed == TimeSpeed.Ultrafast && !__instance.slower.ForcedNormalSpeed)
         {
-            __result = 20000f;
+            // When another speed mod (e.g. Smart Speed) patches TickRateMultiplier, respect custom user Speed 4 settings
+            // and only uncap when still at vanilla/default 15x!
+            if (_hasExternalTickRateMultiplierPatch)
+            {
+                if (Mathf.Approximately(__result, 15f))
+                {
+                    __result = 20000f;
+                }
+            }
+            else if (__result >= 15f && __result < 1000f)
+            {
+                __result = 20000f;
+            }
         }
     }
 

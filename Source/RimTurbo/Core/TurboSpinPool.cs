@@ -417,6 +417,7 @@ public static class TurboSpinPool
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int GetDesiredWorkerCount()
     {
+        if (ModCompatibility.IncompatibleMultiThreaderActive) return 0;
         int configured = RimTurboMod.Settings?.maxWorkerThreads ?? 0;
         if (configured <= 0) return AutoWorkerCount;
         if (configured == 1) return 0; // maxWorkerThreads == 1 means single-threaded (Main Thread only)

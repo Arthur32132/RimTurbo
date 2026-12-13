@@ -116,6 +116,8 @@
   <RimTurbo_Settings_ChangelogNotify>Сообщать об изменениях после обновления мода</RimTurbo_Settings_ChangelogNotify>
   <RimTurbo_Settings_ChangelogNotifyDesc>После обновления RimTurbo в списке событий справа появится одно письмо с кратким списком изменений. Без звука, игра не ставится на паузу.</RimTurbo_Settings_ChangelogNotifyDesc>
   <RimTurbo_Settings_ChangelogOpen>Открыть список изменений</RimTurbo_Settings_ChangelogOpen>
+  <RimTurbo_Settings_CopyDiag>Скопировать отчёт о совместимости и диагностике</RimTurbo_Settings_CopyDiag>
+  <RimTurbo_Settings_CopyDiagDone>Отчёт RimTurbo о совместимости и диагностике скопирован в буфер обмена.</RimTurbo_Settings_CopyDiagDone>
 
   <!-- Player-facing release notes (one key per version: RimTurbo_Changelog_X_Y_Z) -->
   <RimTurbo_Changelog_1_3_1>• Исправлена ошибка, из-за которой окно настроек RimTurbo не закрывалось при открытии из Главного меню (вне загруженного сохранения).\n• Исправлен цикл красных ошибок при переключении камеры на другую квестовую карту, пока в основной колонии откатывается искажённый обелиск (а также сканер субъядер, миномёт или плеватель биомассы).\n• Исправлены посев, сбор урожая и приказы ПКМ для гидропоники (у колонистов и механоидов Agrihand) при игре с модами, патчащими тики (WOWGAG's Performance Patch, Overclock и др.).\n• Milira Race и CeleTech Arsenal MKIII: исправлены зависание крыльев после посадки/призыва и перезарядка магазинов вне боя.\n• «Авто-назначение» во вкладке «Работа» сохраняет приоритеты временно раненых, находящихся под наркозом или в смертном сне колонистов + исправления стабильности ядра и кэшей.</RimTurbo_Changelog_1_3_1>

@@ -189,10 +189,20 @@ public static class ParallelPreTickEngine
     private static readonly MethodInfo MiMoteTimeInterval = AccessTools.Method(typeof(Mote), "TimeInterval", new[] { typeof(float) });
     private static readonly MethodInfo MiMoteAttachedTimeInterval = AccessTools.Method(typeof(MoteAttached), "TimeInterval", new[] { typeof(float) });
     private static readonly MethodInfo MiMoteThrownTimeInterval = AccessTools.Method(typeof(MoteThrown), "TimeInterval", new[] { typeof(float) });
+    private static readonly MethodInfo MiPawnUpdateRateTicks = AccessTools.PropertyGetter(typeof(Pawn), nameof(Pawn.UpdateRateTicks));
+    private static readonly MethodInfo MiThingUpdateRateTicks = AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.UpdateRateTicks));
+    private static readonly MethodInfo MiThingMinTickIntervalRate = AccessTools.PropertyGetter(typeof(Thing), "MinTickIntervalRate");
+    private static readonly MethodInfo MiThingMaxTickIntervalRate = AccessTools.PropertyGetter(typeof(Thing), "MaxTickIntervalRate");
+    private static readonly MethodInfo MiThingUpdateRateTickOffset = AccessTools.PropertyGetter(typeof(Thing), "UpdateRateTickOffset");
+    private static readonly Func<Thing, int> CallThingMinTickIntervalRate =
+        MiThingMinTickIntervalRate?.CreateDelegate<Func<Thing, int>>();
+    private static readonly Func<Thing, int> CallThingMaxTickIntervalRate =
+        MiThingMaxTickIntervalRate?.CreateDelegate<Func<Thing, int>>();
     private static volatile bool _hasExtDriverTick;
     private static volatile bool _hasExtThingDoTick;
     private static volatile bool _hasExtWorldPawnsTick;
     private static volatile bool _hasExtWorldPawnsMothball;
+    private static volatile bool _hasExtPawnUpdateRate;
 
     public static void RefreshExternalPatchFlags()
     {
@@ -206,6 +216,12 @@ public static class ParallelPreTickEngine
             ModCompatibility.HasExternalHarmonyPatch(MiDriverTickInterval);
         _hasExtThingDoTick = ModCompatibility.HasExternalHarmonyPatch(MiThingDoTick);
         _hasExtTickListTick = ModCompatibility.HasExternalHarmonyPatch(MiTickListTick);
+        _hasExtPawnUpdateRate =
+            ModCompatibility.HasExternalHarmonyPatch(MiPawnUpdateRateTicks) ||
+            ModCompatibility.HasExternalHarmonyPatch(MiThingUpdateRateTicks) ||
+            ModCompatibility.HasExternalHarmonyPatch(MiThingMinTickIntervalRate) ||
+            ModCompatibility.HasExternalHarmonyPatch(MiThingMaxTickIntervalRate) ||
+            ModCompatibility.HasExternalHarmonyPatch(MiThingUpdateRateTickOffset);
         _hasExtCurrentInstantBeauty =
             ModCompatibility.HasExternalHarmonyPatch(MiCurrentInstantBeauty) ||
             ModCompatibility.HasExternalHarmonyPatch(MiBeautyCurInstantLevel) ||
@@ -588,7 +604,7 @@ public static class ParallelPreTickEngine
     // --- Fused Multi-Core TickList.Tick() for TickerType.Normal ---
     public static bool TickListTickPrefix(TickList __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExtTickListTick) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || ModCompatibility.IncompatibleMultiThreaderActive || _hasExtTickListTick) return true;
         if (FieldAccess.TickListType(__instance) != TickerType.Normal) return true;
         if (DebugSettings.fastEcology) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
@@ -972,6 +988,13 @@ public static class ParallelPreTickEngine
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int GetPawnRateFast(Pawn pawn, MapSpatialCache.MapData mapData)
     {
+        if (_hasExtPawnUpdateRate || pawn.GetType() != typeof(Pawn))
+        {
+            int extRate = pawn.UpdateRateTicks;
+            int minRate = CallThingMinTickIntervalRate != null ? CallThingMinTickIntervalRate(pawn) : 1;
+            int maxRate = CallThingMaxTickIntervalRate != null ? CallThingMaxTickIntervalRate(pawn) : 15;
+            return extRate < minRate ? minRate : (extRate > maxRate ? maxRate : extRate);
+        }
         if (pawn.RaceProps.Animal) return 15;
         if (!ModCompatibility.MultiFloorSingleMapActive)
         {
@@ -989,7 +1012,7 @@ public static class ParallelPreTickEngine
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void FastDoPawnTick(Pawn pawn, int ticksGame)
     {
-        if (_hasExtThingDoTick)
+        if (_hasExtThingDoTick || pawn.GetType() != typeof(Pawn))
         {
             pawn.DoTick();
             return;
@@ -1945,7 +1968,7 @@ public static class ParallelPreTickEngine
     {
         work = default;
         needsMainCommit = true;
-        if (!pawn.Spawned || pawn.Dead || pawn.Suspended) return false;
+        if (!pawn.Spawned || pawn.Dead || pawn.Suspended || pawn.GetType() != typeof(Pawn)) return false;
 
         Map map = pawn.Map;
         MapSpatialCache.MapData mapData = MapSpatialCache.GetOrCreate(map);
@@ -2139,7 +2162,7 @@ public static class ParallelPreTickEngine
                                     stepWarm |= WarmFlags.Beauty;
                                 if (!multiFloor && !FastColonyThoughtCache.HasExternalRoomSizePatch && pawn.needs?.roomsize != null)
                                     stepWarm |= WarmFlags.RoomSize;
-                                if (!multiFloor && pawn.needs?.mood?.thoughts?.situational != null)
+                                if (!multiFloor && !FastPawnTickPatches.HasExternalSituationalThoughtCreationPatch && pawn.needs?.mood?.thoughts?.situational != null)
                                     stepWarm |= WarmFlags.SituationalThoughts;
                             }
                             if (!multiFloor && !MapSpatialCache.HasExternalStyleDominancePatch && ModsConfig.IdeologyActive && pawn.Ideo != null && pawn.IsHashIntervalTick(900, nextDelta))
@@ -2239,7 +2262,7 @@ public static class ParallelPreTickEngine
                     {
                         flags |= WarmFlags.RoomSize;
                     }
-                    if (!multiFloor && pawn.needs?.mood?.thoughts?.situational != null)
+                    if (!multiFloor && !FastPawnTickPatches.HasExternalSituationalThoughtCreationPatch && pawn.needs?.mood?.thoughts?.situational != null)
                     {
                         flags |= WarmFlags.SituationalThoughts;
                     }

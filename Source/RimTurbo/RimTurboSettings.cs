@@ -76,7 +76,7 @@ public class RimTurboSettings : ModSettings
             {
                 RimTurboMod.OptimizationsActive = enableOptimizations;
             }
-            Core.TurboSpinPool.ApplyRuntimeOptimizationState(enableOptimizations && enableParallelTicking && maxWorkerThreads != 1 && RimTurboMod.OptimizationsActive);
+            Core.TurboSpinPool.ApplyRuntimeOptimizationState(enableOptimizations && enableParallelTicking && !Core.ModCompatibility.IncompatibleMultiThreaderActive && maxWorkerThreads != 1 && RimTurboMod.OptimizationsActive);
             if (!enableOptimizations)
             {
                 ColonistBarGrouping.ResetAll();
@@ -91,7 +91,7 @@ public class RimTurboSettings : ModSettings
             WorkAutoAssigner.Tr("RimTurbo_Settings_ParallelDesc", "Parallelizes thread-safe pawn & map computations across CPU cores (e.g. 14600KF P-cores) with deterministic commit."));
         if (prevParallel != enableParallelTicking)
         {
-            Core.TurboSpinPool.ApplyRuntimeOptimizationState(enableOptimizations && enableParallelTicking && maxWorkerThreads != 1 && RimTurboMod.OptimizationsActive);
+            Core.TurboSpinPool.ApplyRuntimeOptimizationState(enableOptimizations && enableParallelTicking && !Core.ModCompatibility.IncompatibleMultiThreaderActive && maxWorkerThreads != 1 && RimTurboMod.OptimizationsActive);
         }
         listing.CheckboxLabeled(
             WorkAutoAssigner.Tr("RimTurbo_Settings_Stats", "Dirty-Tracked / Same-Tick Stat Value Cache"),
@@ -195,6 +195,15 @@ public class RimTurboSettings : ModSettings
         {
             Find.WindowStack.Add(new Dialog_RimTurboChangelog(null, false));
         }
+        if (listing.ButtonText(WorkAutoAssigner.Tr("RimTurbo_Settings_CopyDiag", "Copy Compatibility & Diagnostics Report")))
+        {
+            Core.ModCompatibility.RefreshAllExternalPatchFlags();
+            GUIUtility.systemCopyBuffer = Core.ModCompatibility.BuildCompatibilityDiagnosticReport();
+            Messages.Message(
+                WorkAutoAssigner.Tr("RimTurbo_Settings_CopyDiagDone", "RimTurbo compatibility & diagnostics report copied to clipboard."),
+                RimWorld.MessageTypeDefOf.TaskCompletion,
+                historical: false);
+        }
         listing.Gap();
         int maxTotalThreads = Core.TurboSpinPool.MaxSupportedWorkers + 1;
         string threadLabel = maxWorkerThreads <= 0
@@ -215,7 +224,7 @@ public class RimTurboSettings : ModSettings
         maxWorkerThreads = Mathf.RoundToInt(listing.Slider(maxWorkerThreads, 0f, maxTotalThreads));
         if (prevMaxThreads != maxWorkerThreads)
         {
-            Core.TurboSpinPool.ApplyRuntimeOptimizationState(enableOptimizations && enableParallelTicking && maxWorkerThreads != 1 && RimTurboMod.OptimizationsActive);
+            Core.TurboSpinPool.ApplyRuntimeOptimizationState(enableOptimizations && enableParallelTicking && !Core.ModCompatibility.IncompatibleMultiThreaderActive && maxWorkerThreads != 1 && RimTurboMod.OptimizationsActive);
         }
         _lastViewHeight = listing.CurHeight + 12f;
         listing.End();

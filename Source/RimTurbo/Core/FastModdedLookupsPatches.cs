@@ -456,6 +456,11 @@ public static class FastModdedLookupsPatches
         {
             harmony.Patch(miGetDisabledWork, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(GetDisabledWorkTypesWorkerGuardPrefix)) { priority = Priority.First });
         }
+        MethodInfo miJobGetCachedDriver = AccessTools.Method(typeof(Verse.AI.Job), nameof(Verse.AI.Job.GetCachedDriver), new[] { typeof(Pawn) });
+        if (miJobGetCachedDriver != null)
+        {
+            harmony.Patch(miJobGetCachedDriver, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(JobGetCachedDriverWorkerGuardPrefix)) { priority = Priority.First });
+        }
 
         if (canReadGeneVer)
         {
@@ -1077,6 +1082,16 @@ public static class FastModdedLookupsPatches
         if (ParallelPreTickEngine.ShouldDeferToMainThread &&
             __instance != null &&
             FieldAccess.SkillRecordCachedPermanentlyDisabled(__instance) == BoolUnknown.Unknown)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+    }
+
+    public static void JobGetCachedDriverWorkerGuardPrefix(Verse.AI.Job __instance)
+    {
+        if (ParallelPreTickEngine.ShouldDeferToMainThread &&
+            __instance != null &&
+            __instance.GetCachedDriverDirect == null)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }

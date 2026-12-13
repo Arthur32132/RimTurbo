@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Text;
 using HarmonyLib;
 using Verse;
 
@@ -17,6 +18,55 @@ public static class ModCompatibility
     public static bool MultiFloorSingleMapActive { get; internal set; }
 
     public static string DetectedMultiFloorModName { get; private set; }
+
+    /// <summary>
+    /// True when an incompatible full-simulation multi-threader (such as RimThreaded) is active.
+    /// Automatically disables RimTurbo's own parallel worker ticking to prevent unsafe dual-multithreading crashes.
+    /// </summary>
+    public static bool IncompatibleMultiThreaderActive { get; internal set; }
+
+    public static string DetectedIncompatibleMultiThreaderName { get; private set; }
+
+    public static readonly List<string> DetectedOverlappingPerfMods = new();
+    public static readonly List<string> DetectedMajorFrameworkMods = new();
+
+    private static readonly (string Token, string DisplayName)[] KnownOverlappingPerfMods =
+    {
+        ("bs.performance", "Performance Fish"),
+        ("performancefish", "Performance Fish"),
+        ("krkr.rocketman", "RocketMan"),
+        ("taranchuk.performanceoptimizer", "Performance Optimizer"),
+        ("arkymn.performanceesmolas", "Performance Esmolas"),
+        ("arkymn.slowerpawntickrate", "Slower Pawn Tick Rate"),
+        ("dubwise.dubsperformanceanalyzer", "Dubs Performance Analyzer"),
+        ("taranchuk.fastergameloading", "Faster Game Loading"),
+        ("wowgag", "WOWGAG Performance Patch")
+    };
+
+    private static readonly (string Token, string DisplayName)[] KnownMajorFrameworkMods =
+    {
+        ("ceteam.combatextended", "Combat Extended"),
+        ("oskarpotocki.vanillafactionsexpanded.core", "Vanilla Expanded Framework"),
+        ("dubwise.dubsbadhygiene", "Dubs Bad Hygiene"),
+        ("erdelf.humanoidalienraces", "Humanoid Alien Races"),
+        ("smashphil.vehicleframework", "Vehicle Framework"),
+        ("mehni.pickupandhaul", "Pick Up And Haul"),
+        ("avius.locks", "Locks"),
+        ("locks2", "Locks 2"),
+        ("avius.prisonlabor", "Prison Labor"),
+        ("brrainz.cameraplus", "Camera+"),
+        ("brrainz.achtung", "Achtung!"),
+        ("sarg.smartspeed", "Smart Speed"),
+        ("jaxe.rimhud", "RimHUD"),
+        ("orion.hospitality", "Hospitality"),
+        ("nals.facialanimation", "[NL] Facial Animation"),
+        ("co.uk.epicguru.meleeanimation", "Melee Animation"),
+        ("mlie.showmeyourhands", "Show Me Your Hands"),
+        ("juanlopez2008.lightsout", "LightsOut"),
+        ("kentington.saveourship2", "Save Our Ship 2"),
+        ("adaptive.storage.framework", "Adaptive Storage Framework"),
+        ("lwm.deepstorage", "LWM's Deep Storage")
+    };
 
     public static bool IsMultiFloorModIdentifier(string packageId, string modName, string assemblyName)
     {
@@ -53,10 +103,35 @@ public static class ModCompatibility
         return false;
     }
 
+    public static bool IsIncompatibleMultiThreaderIdentifier(string packageId, string modName, string assemblyName)
+    {
+        if (!string.IsNullOrEmpty(packageId) && packageId.Contains("rimthreaded", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrEmpty(modName) && modName.Contains("rimthreaded", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrEmpty(assemblyName) && assemblyName.Contains("RimThreaded", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    private static void AddUnique(List<string> target, string item)
+    {
+        if (string.IsNullOrEmpty(item)) return;
+        for (int i = 0; i < target.Count; i++)
+        {
+            if (string.Equals(target[i], item, StringComparison.OrdinalIgnoreCase)) return;
+        }
+        target.Add(item);
+    }
+
     public static void DetectLoadedMods()
     {
         MultiFloorSingleMapActive = false;
         DetectedMultiFloorModName = null;
+        IncompatibleMultiThreaderActive = false;
+        DetectedIncompatibleMultiThreaderName = null;
+        DetectedOverlappingPerfMods.Clear();
+        DetectedMajorFrameworkMods.Clear();
 
         try
         {
@@ -70,11 +145,36 @@ public static class ModCompatibility
 
                     string pkg = mod.PackageIdPlayerFacing ?? mod.PackageId ?? "";
                     string name = mod.Name ?? "";
-                    if (IsMultiFloorModIdentifier(pkg, name, null))
+
+                    if (!MultiFloorSingleMapActive && IsMultiFloorModIdentifier(pkg, name, null))
                     {
                         MultiFloorSingleMapActive = true;
                         DetectedMultiFloorModName = !string.IsNullOrWhiteSpace(name) ? $"{name} ({pkg})" : pkg;
-                        break;
+                    }
+
+                    if (!IncompatibleMultiThreaderActive && IsIncompatibleMultiThreaderIdentifier(pkg, name, null))
+                    {
+                        IncompatibleMultiThreaderActive = true;
+                        DetectedIncompatibleMultiThreaderName = !string.IsNullOrWhiteSpace(name) ? $"{name} ({pkg})" : pkg;
+                    }
+
+                    for (int k = 0; k < KnownOverlappingPerfMods.Length; k++)
+                    {
+                        string tok = KnownOverlappingPerfMods[k].Token;
+                        if ((!string.IsNullOrEmpty(pkg) && pkg.Contains(tok, StringComparison.OrdinalIgnoreCase)) ||
+                            (!string.IsNullOrEmpty(name) && name.Contains(KnownOverlappingPerfMods[k].DisplayName, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            AddUnique(DetectedOverlappingPerfMods, KnownOverlappingPerfMods[k].DisplayName);
+                        }
+                    }
+
+                    for (int k = 0; k < KnownMajorFrameworkMods.Length; k++)
+                    {
+                        string tok = KnownMajorFrameworkMods[k].Token;
+                        if (!string.IsNullOrEmpty(pkg) && pkg.Contains(tok, StringComparison.OrdinalIgnoreCase))
+                        {
+                            AddUnique(DetectedMajorFrameworkMods, KnownMajorFrameworkMods[k].DisplayName);
+                        }
                     }
 
                     List<Assembly> modAsms = mod.assemblies?.loadedAssemblies;
@@ -83,29 +183,36 @@ public static class ModCompatibility
                         for (int a = 0; a < modAsms.Count; a++)
                         {
                             string asmName = modAsms[a]?.GetName().Name;
-                            if (IsMultiFloorModIdentifier(null, null, asmName))
+                            if (!MultiFloorSingleMapActive && IsMultiFloorModIdentifier(null, null, asmName))
                             {
                                 MultiFloorSingleMapActive = true;
                                 DetectedMultiFloorModName = !string.IsNullOrWhiteSpace(name) ? $"{name} [{asmName}]" : asmName;
-                                break;
+                            }
+                            if (!IncompatibleMultiThreaderActive && IsIncompatibleMultiThreaderIdentifier(null, null, asmName))
+                            {
+                                IncompatibleMultiThreaderActive = true;
+                                DetectedIncompatibleMultiThreaderName = !string.IsNullOrWhiteSpace(name) ? $"{name} [{asmName}]" : asmName;
                             }
                         }
-                        if (MultiFloorSingleMapActive) break;
                     }
                 }
             }
 
-            if (!MultiFloorSingleMapActive)
+            if (!MultiFloorSingleMapActive || !IncompatibleMultiThreaderActive)
             {
                 Assembly[] domainAsms = AppDomain.CurrentDomain.GetAssemblies();
                 for (int i = 0; i < domainAsms.Length; i++)
                 {
                     string asmName = domainAsms[i]?.GetName().Name;
-                    if (IsMultiFloorModIdentifier(null, null, asmName))
+                    if (!MultiFloorSingleMapActive && IsMultiFloorModIdentifier(null, null, asmName))
                     {
                         MultiFloorSingleMapActive = true;
                         DetectedMultiFloorModName = asmName;
-                        break;
+                    }
+                    if (!IncompatibleMultiThreaderActive && IsIncompatibleMultiThreaderIdentifier(null, null, asmName))
+                    {
+                        IncompatibleMultiThreaderActive = true;
+                        DetectedIncompatibleMultiThreaderName = asmName;
                     }
                 }
             }
@@ -119,6 +226,59 @@ public static class ModCompatibility
         {
             Log.Message($"[RimTurbo 1.7] Multi-floor single-Map mod detected ('{DetectedMultiFloorModName}'): automatically enabling 3D/Z-level safe mode (Waylith door/barrier worker isolation active; 2D cell/path/tick/reservation caches yield to Z-level floor context; non-positional FastStatCache, O(1) Hediff/Gene/Skill/Need lookups & UI remain active).");
         }
+        if (IncompatibleMultiThreaderActive)
+        {
+            Log.Warning($"[RimTurbo 1.7] Incompatible multi-threading mod detected ('{DetectedIncompatibleMultiThreaderName}'): automatically disabling RimTurbo parallel worker ticking to prevent thread conflicts. Remove one of the two multi-threaders for full performance.");
+        }
+        if (DetectedOverlappingPerfMods.Count > 0 || DetectedMajorFrameworkMods.Count > 0)
+        {
+            string perfList = DetectedOverlappingPerfMods.Count > 0 ? string.Join(", ", DetectedOverlappingPerfMods) : "none";
+            string fwList = DetectedMajorFrameworkMods.Count > 0 ? string.Join(", ", DetectedMajorFrameworkMods) : "none";
+            Log.Message($"[RimTurbo 1.7] Compatibility profile — Major frameworks: [{fwList}]; Overlapping performance mods: [{perfList}] (auto-yielding on conflicting Harmony hooks).");
+        }
+    }
+
+    public static string BuildCompatibilityDiagnosticReport()
+    {
+        var sb = new StringBuilder(1024);
+        sb.AppendLine("=== RimTurbo 1.7 Compatibility & Diagnostics Report ===");
+        sb.AppendLine($"RimWorld: {RimWorld.VersionControl.CurrentVersionStringWithRev} | .NET: {Environment.Version} | CPUs: {Environment.ProcessorCount}");
+        int modCount = LoadedModManager.RunningModsListForReading?.Count ?? 0;
+        sb.AppendLine($"Active Mods: {modCount} | Master: {RimTurboMod.Settings?.enableOptimizations} | Parallel: {RimTurboMod.Settings?.enableParallelTicking} | Workers: {TurboSpinPool.WorkerCount}");
+        sb.AppendLine($"MultiFloorSafeMode: {MultiFloorSingleMapActive} ({DetectedMultiFloorModName ?? "none"})");
+        sb.AppendLine($"IncompatibleMultiThreader: {IncompatibleMultiThreaderActive} ({DetectedIncompatibleMultiThreaderName ?? "none"})");
+        sb.AppendLine($"Detected Frameworks: {(DetectedMajorFrameworkMods.Count > 0 ? string.Join(", ", DetectedMajorFrameworkMods) : "none")}");
+        sb.AppendLine($"Overlapping Perf Mods: {(DetectedOverlappingPerfMods.Count > 0 ? string.Join(", ", DetectedOverlappingPerfMods) : "none")}");
+
+        var yielded = new List<string>(16);
+        if (FastStatCache.HasExternalOuterStatPatch) yielded.Add("FastStatCache(OuterWorkerDefer)");
+        else if (FastStatCache.HasExternalStatWorkerPatch) yielded.Add("FastStatCache(InnerMissDefer)");
+        if (FastStatCache.HasExternalUncacheableStatPatch) yielded.Add("FastStatCache(SameTickTTL)");
+        if (FastPawnTickPatches.HasExternalParallelBlockingTickPatch) yielded.Add("ParallelPawnStep");
+        if (FastPawnTickPatches.HasExternalPatherCellTransitionPatch) yielded.Add("PatherInlineCellTransition");
+        if (FastPawnTickPatches.HasExternalSituationalThoughtCreationPatch) yielded.Add("SituationalThoughtsFast");
+        if (FastWorkAndSearchPatches.HasExternalCanReachOrDoorPatch) yielded.Add("CanReachCache");
+        if (FastWorkAndSearchPatches.HasExternalBillIngredientsPatch) yielded.Add("BillIngredientsFastSkip");
+        if (FastWorkAndSearchPatches.HasExternalStoreCellPatch) yielded.Add("StoreCellFastSkip");
+        if (FastWorkAndSearchPatches.HasExternalVerbCanHitPatch) yielded.Add("VerbLOSCache");
+        if (FastPathFinderPatches.HasExternalPathFinderPatch) yielded.Add("SparsePathFinder");
+        if (SpatialChunkIndex.HasExternalDrawPatch) yielded.Add("SpatialDynamicDraw");
+        if (OverlayAndSpeedPatches.HasExternalPortraitsPatch) yielded.Add("PortraitsFastCache");
+        if (OverlayAndSpeedPatches.HasExternalDrawColonistPatch || UI.ColonistBarGrouping.HasExternalBarOverhaulPatch) yielded.Add("ColonistBarFastDraw");
+        sb.AppendLine($"Auto-Yielded Hooks: {(yielded.Count > 0 ? string.Join(", ", yielded) : "none (100% active)")}");
+
+        List<ModContentPack> running = LoadedModManager.RunningModsListForReading;
+        if (running != null && running.Count > 0)
+        {
+            sb.Append("Mod Load Order (PackageIds): ");
+            for (int i = 0; i < running.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append(running[i]?.PackageIdPlayerFacing ?? running[i]?.PackageId ?? "?");
+            }
+            sb.AppendLine();
+        }
+        return sb.ToString();
     }
 
     public static void RefreshAllExternalPatchFlags()
@@ -155,6 +315,16 @@ public static class ModCompatibility
                HasPatchFromExternalOwner(info.InnerPrefixes) ||
                HasPatchFromExternalOwner(info.InnerPostfixes) ||
                HasPatchFromExternalOwner(info.InnerFinalizers);
+    }
+
+    public static bool HasExternalPrefixOrTranspiler(MethodBase method)
+    {
+        if (method == null) return false;
+        Patches info = Harmony.GetPatchInfo(method);
+        if (info == null) return false;
+        return HasPatchFromExternalOwner(info.Prefixes) ||
+               HasPatchFromExternalOwner(info.Transpilers) ||
+               HasPatchFromExternalOwner(info.InnerPrefixes);
     }
 
     public static bool HasExternalTranspiler(MethodBase method)

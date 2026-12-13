@@ -13698,7 +13698,11 @@ public static class BenchmarkRunner
                     {
                         tempWp61 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(
                             PawnKindDefOf.Villager, null, PawnGenerationContext.NonPlayer, -1,
-                            forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false));
+                            forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false,
+                            allowAddictions: false, allowPregnant: false,
+                            forcedXenotype: ModsConfig.BiotechActive ? XenotypeDefOf.Baseliner : null,
+                            developmentalStages: DevelopmentalStage.Adult));
+                        tempWp61.health?.hediffSet?.Clear();
                         wpMgr61.PassToWorld(tempWp61, PawnDiscardDecideMode.Decide);
                         passedToWorld61 = true;
                         if ((bool)miShouldMothball61.Invoke(wpMgr61, new object[] { tempWp61 }))
@@ -14181,12 +14185,20 @@ public static class BenchmarkRunner
                         Faction nonHostileFac64 = Find.FactionManager.AllFactionsListForReading.FirstOrDefault(f =>
                             f != null && !f.IsPlayer && !f.Hidden && !f.HostileTo(Faction.OfPlayer) && f.def.humanlikeFaction);
                         IntVec3 rebelCell64 = GenRadial.RadialCellsAround(col64.Position, 3f, useCenter: false)
-                            .FirstOrDefault(c => c.InBounds(map) && c.Standable(map) && c.GetEdifice(map) == null);
+                            .FirstOrDefault(c => c.InBounds(map) && c.Standable(map) && c.GetEdifice(map) == null && c.GetRoom(map) == col64.Position.GetRoom(map));
+                        if (!rebelCell64.IsValid)
+                        {
+                            rebelCell64 = GenRadial.RadialCellsAround(col64.Position, 3f, useCenter: false)
+                                .FirstOrDefault(c => c.InBounds(map) && c.Standable(map) && c.GetEdifice(map) == null);
+                        }
                         if (nonHostileFac64 != null && rebelCell64.IsValid)
                         {
                             rebel64 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(
                                 PawnKindDefOf.Villager, nonHostileFac64, PawnGenerationContext.NonPlayer, map.Tile,
-                                forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false));
+                                forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false,
+                                mustBeCapableOfViolence: true, allowFood: false, allowAddictions: false,
+                                forcedXenotype: ModsConfig.BiotechActive ? XenotypeDefOf.Baseliner : null,
+                                developmentalStages: DevelopmentalStage.Adult));
                             rebel64.guest?.SetGuestStatus(Faction.OfPlayer, GuestStatus.Prisoner);
                             GenSpawn.Spawn(rebel64, rebelCell64, map);
                             rebelLord64 = Verse.AI.Group.LordMaker.MakeNewLord(
@@ -14272,8 +14284,9 @@ public static class BenchmarkRunner
                 _errorCount == errBefore64 && ok64,
                 $"{details64}, ErrorsDelta={_errorCount - errBefore64}");
 
-            // Test 65: Cross-Audit Hardening — PawnCapacities Defer Unwind, Reservation Worker Defer & _version ABA,
-            //          WorkerThreadSafetyAuditor Polymorphic/Stateful Guards, BuildReachKey 32-bit Non-Collision & IdeoStyleTracker.CopyTo Invalidation
+            // Test 65: Adversarial Audit Hardening — PawnCapacities Defer Unwind, Reservation Worker Defer & _version ABA,
+            //          WorkerThreadSafetyAuditor Polymorphic/Safe-Boundary Guards (IJobEndable, Genes, Beauty),
+            //          BuildReachKey 32-bit Non-Collision, IdeoStyleTracker.CopyTo Invalidation, CompCanBeDormant.TickRareWorker & Building.MinTickIntervalRate == 6
             int errBefore65 = _errorCount;
             bool ok65 = false;
             string details65 = "";
@@ -14283,6 +14296,8 @@ public static class BenchmarkRunner
                 bool auditorGuardsOk = false;
                 bool reachKeyDistinctOk = false;
                 bool styleReformInvalidatedOk = false;
+                bool dormantRareOk = false;
+                bool buildingMinRateOk = false;
 
                 Pawn testPawn65 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p != null && !p.Dead && !p.Downed && p.health?.capacities != null);
                 if (testPawn65 != null)
@@ -14357,11 +14372,46 @@ public static class BenchmarkRunner
                     }
                 }
 
-                // 65c. WorkerThreadSafetyAuditor rejects polymorphic CompStatOffsetBase / StatPart_ContentsBeauty
+                // 65c. WorkerThreadSafetyAuditor rejects polymorphic CompStatOffsetBase / StatPart_ContentsBeauty while keeping
+                //      StatPart_Quality, StatPart_Glow (guarded GenesListForReading), IJobEndable.GetActor(), and non-container Beauty worker-safe
                 bool compOffsetsUnsafe = !WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(typeof(StatWorker_PossibleCompOffsets), out _);
                 bool contentsBeautyUnsafe = !WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(typeof(StatPart_ContentsBeauty), out _);
                 bool qualitySafe = WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(typeof(StatPart_Quality), out _);
-                auditorGuardsOk = compOffsetsUnsafe && contentsBeautyUnsafe && qualitySafe;
+                bool glowSafe = WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(typeof(StatPart_Glow), out _);
+                bool beautyWarmAllowed = FastStatCache.CanWarmStatOnWorker(StatDefOf.Beauty) &&
+                                         FastStatCache.CanWarmStatOnWorker(StatDefOf.MoveSpeed) &&
+                                         FastStatCache.CanWarmStatOnWorker(StatDefOf.ComfyTemperatureMin);
+                Toil probeToil65 = ToilMaker.MakeToil("Test65IJobEndableProbe");
+                probeToil65.FailOnDespawnedOrNull(TargetIndex.A);
+                probeToil65.FailOnForbidden(TargetIndex.A);
+                bool jobEndableSafe = probeToil65.endConditions.Count >= 2 &&
+                                      WorkerThreadSafetyAuditor.IsToilPredicateMethodGraphWorkerSafe(probeToil65.endConditions[0].Method) &&
+                                      WorkerThreadSafetyAuditor.IsToilPredicateMethodGraphWorkerSafe(probeToil65.endConditions[1].Method);
+                bool nonContainerBeautyOnWorkerOk = false;
+                Thing nonContainerThing65 = map.listerBuildings.allBuildingsColonist.FirstOrDefault(b => b != null && b.Spawned && b is not IBeautyContainer && b.thingIDNumber >= 0);
+                if (nonContainerThing65 != null)
+                {
+                    FastStatCache.BumpThingVersion(nonContainerThing65);
+                    ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
+                    try
+                    {
+                        _ = nonContainerThing65.GetStatValue(StatDefOf.Beauty);
+                        nonContainerBeautyOnWorkerOk = true;
+                    }
+                    catch
+                    {
+                        nonContainerBeautyOnWorkerOk = false;
+                    }
+                    finally
+                    {
+                        ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
+                    }
+                }
+                else
+                {
+                    nonContainerBeautyOnWorkerOk = true;
+                }
+                auditorGuardsOk = compOffsetsUnsafe && contentsBeautyUnsafe && qualitySafe && glowSafe && beautyWarmAllowed && jobEndableSafe && nonContainerBeautyOnWorkerOk;
 
                 // 65d. BuildReachKey 32-bit startRegId (>= 1M) & flag non-collision
                 TraverseParms tpA = TraverseParms.For(TraverseMode.ByPawn, Danger.Deadly, canBashDoors: false);
@@ -14385,12 +14435,219 @@ public static class BenchmarkRunner
                     styleReformInvalidatedOk = true;
                 }
 
-                ok65 = capUnwindOk && resDeferAndAbaOk && auditorGuardsOk && reachKeyDistinctOk && styleReformInvalidatedOk;
-                details65 = $"CapUnwind={capUnwindOk}, ResDeferAndAba={resDeferAndAbaOk}, AuditorGuards={auditorGuardsOk}, ReachKey32={reachKeyDistinctOk}, StyleReform={styleReformInvalidatedOk}";
+                // 65f. CompCanBeDormant.TickRareWorker is preserved on IsHashIntervalTick(250) while !Awake
+                {
+                    Pawn dormantProbe = new Pawn { thingIDNumber = 1 };
+                    int idHit = -1, idMiss = -1;
+                    for (int candId = 1; candId <= 1024 && (idHit < 0 || idMiss < 0); candId++)
+                    {
+                        dormantProbe.thingIDNumber = candId;
+                        if (dormantProbe.IsHashIntervalTick(250)) { if (idHit < 0) idHit = candId; }
+                        else { if (idMiss < 0) idMiss = candId; }
+                    }
+                    var dormComp = new CompCanBeDormant { parent = dormantProbe, wokeUpTick = int.MinValue, wakeUpOnTick = int.MinValue };
+                    dormComp.Initialize(new CompProperties_CanBeDormant { startsDormant = true });
+                    bool notIdleOn250 = false, idleOff250 = false;
+                    if (idHit > 0 && idMiss > 0)
+                    {
+                        dormantProbe.thingIDNumber = idHit;
+                        notIdleOn250 = !FastThingCompPatches.IsPawnCompIdleNow(dormComp, dormantProbe, pawnSpawned: true);
+                        dormantProbe.thingIDNumber = idMiss;
+                        idleOff250 = FastThingCompPatches.IsPawnCompIdleNow(dormComp, dormantProbe, pawnSpawned: true);
+                    }
+                    dormantRareOk = notIdleOn250 && idleOff250;
+                }
+
+                // 65g. Building.MinTickIntervalRate == 6 clamp in FastThingCompPatches.TryFastSkipNonPawnNormalTick
+                {
+                    Building clampBld = null;
+                    int clampBldOffset = 0;
+                    foreach (Building b in map.listerBuildings.allBuildingsColonist)
+                    {
+                        if (b != null && b.Spawned &&
+                            FastThingCompPatches.DiagGetScheduleClampInfo(b, out bool stdClamp, out int minR, out int maxR, out bool ivOnly, out int tOff) &&
+                            stdClamp && ivOnly && minR == 6 && maxR == 15)
+                        {
+                            clampBld = b;
+                            clampBldOffset = tOff;
+                            break;
+                        }
+                    }
+                    if (clampBld != null && md65 != null)
+                    {
+                        int savedDelta = FieldAccess.ThingTickDelta(clampBld);
+                        int savedCamRate = md65.CameraUpdateRate;
+                        CellRect savedRect = md65.PaddedCameraRect;
+                        bool savedDrawn = md65.IsCurrentDrawnMap;
+                        try
+                        {
+                            md65.IsCurrentDrawnMap = true;
+                            md65.CameraUpdateRate = 1;
+                            md65.PaddedCameraRect = CellRect.CenteredOn(clampBld.Position, 5);
+                            // Even with CameraUpdateRate == 1, Building MinTickIntervalRate == 6 must clamp rate to 6:
+                            // at delta == 5 -> nextDelta == 6 must NOT skip; at delta == 0 on non-6-interval tick MUST skip!
+                            FieldAccess.ThingTickDelta(clampBld) = 5;
+                            bool runsAt6 = !FastThingCompPatches.TryFastSkipNonPawnNormalTick(clampBld);
+                            FieldAccess.ThingTickDelta(clampBld) = 0;
+                            bool skippedUnder6 = GenTicks.IsTickInterval(clampBldOffset, 6)
+                                ? true
+                                : FastThingCompPatches.TryFastSkipNonPawnNormalTick(clampBld);
+                            buildingMinRateOk = runsAt6 && skippedUnder6;
+                        }
+                        finally
+                        {
+                            FieldAccess.ThingTickDelta(clampBld) = savedDelta;
+                            md65.CameraUpdateRate = savedCamRate;
+                            md65.PaddedCameraRect = savedRect;
+                            md65.IsCurrentDrawnMap = savedDrawn;
+                        }
+                    }
+                    else
+                    {
+                        buildingMinRateOk = true;
+                    }
+                }
+
+                ok65 = capUnwindOk && resDeferAndAbaOk && auditorGuardsOk && reachKeyDistinctOk && styleReformInvalidatedOk && dormantRareOk && buildingMinRateOk;
+                details65 = $"CapUnwind={capUnwindOk}, ResDeferAndAba={resDeferAndAbaOk}, AuditorGuards={auditorGuardsOk}(glow={glowSafe},jobEnd={jobEndableSafe},btyW={nonContainerBeautyOnWorkerOk}), ReachKey32={reachKeyDistinctOk}, StyleReform={styleReformInvalidatedOk}, DormantRare={dormantRareOk}, BldMin6={buildingMinRateOk}";
             }
-            RecordTest("65_CrossAuditCapacitiesDeferReservationRaceReachKeyAndStyleReform",
+            RecordTest("65_AdversarialAuditCapacitiesReachKeyDormantAndAuditor",
                 _errorCount == errBefore65 && ok65,
                 $"{details65}, ErrorsDelta={_errorCount - errBefore65}");
+
+            // Test 66: Top-Mod Compatibility Guards (Camera+ Postfix vs Prefix, Locks PawnCanOpen, DBH/LightsOut SetupMoveIntoNextCell,
+            // HAR TryCreateThought, VEF/CE Verb/DoBill, PUAH/Storage IsGoodStoreCell, SlowerPawnTickRate UpdateRateTicks, PortraitsCache, RimThreaded & Diagnostics)
+            int errBefore66 = _errorCount;
+            bool ok66 = false;
+            string details66 = "";
+            {
+                const string hId66 = "rimturbo.test.topmod66";
+                var h66 = new Harmony(hId66);
+                bool camPostfixOk = false, camPrefixOk = false, locksGuardOk = false, dbhPatherOk = false, harThoughtOk = false,
+                     vefCePuahOk = false, perfAndPortraitsOk = false, rimThreadedAndDiagOk = false;
+                try
+                {
+                    // 66a: Camera+ Postfix on DrawDynamicThings MUST NOT disable SpatialChunkIndex fast-draw AND MUST still execute!
+                    var miDynDraw66 = AccessTools.Method(typeof(DynamicDrawManager), nameof(DynamicDrawManager.DrawDynamicThings));
+                    if (miDynDraw66 != null)
+                    {
+                        _extDynDrawPostfixHits66 = 0;
+                        h66.Patch(miDynDraw66, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtDynDrawPostfix66)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        long fastBeforePost = OverlayAndSpeedPatches.DiagFastDynamicDrawFrames;
+                        map.dynamicDrawManager.DrawDynamicThings();
+                        camPostfixOk = !SpatialChunkIndex.HasExternalDrawPatch &&
+                                       _extDynDrawPostfixHits66 > 0 &&
+                                       OverlayAndSpeedPatches.DiagFastDynamicDrawFrames > fastBeforePost;
+                        h66.UnpatchAll(hId66);
+
+                        h66.Patch(miDynDraw66, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        long fastBeforePre = OverlayAndSpeedPatches.DiagFastDynamicDrawFrames;
+                        map.dynamicDrawManager.DrawDynamicThings();
+                        camPrefixOk = SpatialChunkIndex.HasExternalDrawPatch &&
+                                      OverlayAndSpeedPatches.DiagFastDynamicDrawFrames == fastBeforePre;
+                        h66.UnpatchAll(hId66);
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+
+                    // 66b: Locks / Hospitality Building_Door.PawnCanOpen -> yields faction-shared CanReach & inline pather door assumptions
+                    var miPawnCanOpen66 = AccessTools.Method(typeof(Building_Door), nameof(Building_Door.PawnCanOpen), new[] { typeof(Pawn) });
+                    if (miPawnCanOpen66 != null)
+                    {
+                        h66.Patch(miPawnCanOpen66, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        locksGuardOk = FastWorkAndSearchPatches.HasExternalCanReachOrDoorPatch &&
+                                       FastPawnTickPatches.HasExternalPatherCellTransitionPatch;
+                        h66.UnpatchAll(hId66);
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+
+                    // 66c: Dubs Bad Hygiene / LightsOut Pawn_PathFollower.SetupMoveIntoNextCell -> yields inline open-cell pather transition
+                    var miSetupMove66 = AccessTools.Method(typeof(Pawn_PathFollower), "SetupMoveIntoNextCell");
+                    if (miSetupMove66 != null)
+                    {
+                        h66.Patch(miSetupMove66, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        dbhPatherOk = FastPawnTickPatches.HasExternalPatherCellTransitionPatch;
+                        h66.UnpatchAll(hId66);
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+
+                    // 66d: HAR SituationalThoughtHandler.TryCreateThought -> yields UpdateAllMoodThoughtsFast & worker situational pre-eval
+                    var miTryCreate66 = AccessTools.Method(typeof(SituationalThoughtHandler), "TryCreateThought", new[] { typeof(ThoughtDef) });
+                    if (miTryCreate66 != null)
+                    {
+                        h66.Patch(miTryCreate66, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        harThoughtOk = FastPawnTickPatches.HasExternalSituationalThoughtCreationPatch;
+                        h66.UnpatchAll(hId66);
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+
+                    // 66e: VEF / CE Verb.TryFindShootLineFromTo, DoBill._AllowMix, PUAH/Storage StoreUtility.IsGoodStoreCell
+                    var miShootLine66 = AccessTools.Method(typeof(Verb), nameof(Verb.TryFindShootLineFromTo));
+                    var miAllowMix66 = AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestBillIngredientsInSet_AllowMix");
+                    var miGoodStore66 = AccessTools.Method(typeof(StoreUtility), nameof(StoreUtility.IsGoodStoreCell));
+                    if (miShootLine66 != null && miAllowMix66 != null && miGoodStore66 != null)
+                    {
+                        h66.Patch(miShootLine66, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        h66.Patch(miAllowMix66, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        h66.Patch(miGoodStore66, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        vefCePuahOk = FastWorkAndSearchPatches.HasExternalVerbCanHitPatch &&
+                                      FastWorkAndSearchPatches.HasExternalBillIngredientsPatch &&
+                                      FastWorkAndSearchPatches.HasExternalStoreCellPatch;
+                        h66.UnpatchAll(hId66);
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+
+                    // 66f: SlowerPawnTickRate / RocketMan Thing.UpdateRateTicks & PortraitsCache.Get
+                    var miThingRate66 = AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.UpdateRateTicks));
+                    var miPortraits66 = AccessTools.Method(typeof(PortraitsCache), nameof(PortraitsCache.Get));
+                    if (miThingRate66 != null && miPortraits66 != null)
+                    {
+                        h66.Patch(miThingRate66, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        h66.Patch(miPortraits66, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        perfAndPortraitsOk = FastThingCompPatches.HasExternalThingUpdateRate &&
+                                             OverlayAndSpeedPatches.HasExternalPortraitsPatch;
+                        h66.UnpatchAll(hId66);
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+
+                    // 66g: RimThreaded hard-conflict worker disable & Compatibility Diagnostics Report
+                    bool prevMultiTh = ModCompatibility.IncompatibleMultiThreaderActive;
+                    try
+                    {
+                        bool rtIdMatch = ModCompatibility.IsIncompatibleMultiThreaderIdentifier("majorhoff.rimthreaded", "RimThreaded", null);
+                        ModCompatibility.IncompatibleMultiThreaderActive = true;
+                        bool rtZeroWorkers = TurboSpinPool.GetDesiredWorkerCount() == 0;
+                        ModCompatibility.IncompatibleMultiThreaderActive = false;
+                        string diagReport = ModCompatibility.BuildCompatibilityDiagnosticReport();
+                        rimThreadedAndDiagOk = rtIdMatch && rtZeroWorkers &&
+                                               !string.IsNullOrEmpty(diagReport) &&
+                                               diagReport.Contains("RimTurbo 1.7 Compatibility & Diagnostics Report") &&
+                                               diagReport.Contains("Auto-Yielded Hooks:");
+                    }
+                    finally
+                    {
+                        ModCompatibility.IncompatibleMultiThreaderActive = prevMultiTh;
+                    }
+                }
+                finally
+                {
+                    h66.UnpatchAll(hId66);
+                    ModCompatibility.RefreshAllExternalPatchFlags();
+                }
+
+                ok66 = camPostfixOk && camPrefixOk && locksGuardOk && dbhPatherOk && harThoughtOk &&
+                       vefCePuahOk && perfAndPortraitsOk && rimThreadedAndDiagOk;
+                details66 = $"CamPost={camPostfixOk}, CamPre={camPrefixOk}, Locks={locksGuardOk}, DbhPather={dbhPatherOk}, HarThought={harThoughtOk}, VefCePuah={vefCePuahOk}, RatePort={perfAndPortraitsOk}, RtDiag={rimThreadedAndDiagOk}";
+            }
+            RecordTest("66_TopModCompatibilityGuardsAndDiagnostics",
+                _errorCount == errBefore66 && ok66,
+                $"{details66}, ErrorsDelta={_errorCount - errBefore66}");
 
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
@@ -15385,6 +15642,8 @@ public static class BenchmarkRunner
     private static void ExtDoBillSkipPrefix48() => _extDoBillSkipHits48++;
     private static void ExtTickListPrefix48() => _extTickListHits48++;
     private static void ExtVerbTickPostfix63() => _extVerbTickHits63++;
+    private static int _extDynDrawPostfixHits66;
+    private static void ExtDynDrawPostfix66() => _extDynDrawPostfixHits66++;
 
     private static void ExtStyleDomPrefix38() => _extStyleDomHits38++;
     private static void ExtBestTargetPrefix38() => _extBestTargetHits38++;
@@ -15460,6 +15719,7 @@ public static class BenchmarkRunner
         public bool VerbsStillUsableBy(Pawn p) => false;
     }
 
+#pragma warning disable CA1416
     private static void ReadLanguageDataElementNames(string path, HashSet<string> target)
     {
         var xmlDoc = new System.Xml.XmlDocument();
@@ -15474,4 +15734,5 @@ public static class BenchmarkRunner
             }
         }
     }
+#pragma warning restore CA1416
 }

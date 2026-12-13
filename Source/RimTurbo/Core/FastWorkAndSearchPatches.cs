@@ -117,6 +117,7 @@ public static class FastWorkAndSearchPatches
     private static volatile bool _extGravship;
     private static volatile bool _extAnimalFlee;
     private static volatile bool _extCanReach;
+    private static volatile bool _extCanReachImmediate;
     private static volatile bool _extVerbCanHitTargetFrom;
     private static volatile bool _extPawnBlockingPathAt;
     private static volatile bool _extTryFindBestBetterStoreCellFor;
@@ -125,6 +126,10 @@ public static class FastWorkAndSearchPatches
     private static volatile bool _extScannerPotentialWorkThings;
 
     internal static bool HasExternalEnemiesAreNearbyPatch => _extEnemiesAreNearby;
+    internal static bool HasExternalCanReachOrDoorPatch => _extCanReach;
+    internal static bool HasExternalBillIngredientsPatch => _extTryFindBestBillIngredients;
+    internal static bool HasExternalStoreCellPatch => _extTryFindBestBetterStoreCellFor;
+    internal static bool HasExternalVerbCanHitPatch => _extVerbCanHitTargetFrom;
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<ThingDef, byte> DefCombatCompFlagsCache = new();
 
@@ -205,7 +210,10 @@ public static class FastWorkAndSearchPatches
         _extTryFindCastPosition = ModCompatibility.HasExternalHarmonyPatch(_miTryFindCastPosition);
         _extTryFindBestBillIngredients =
             ModCompatibility.HasExternalHarmonyPatch(_miTryFindBestBillIngredients) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miTryFindBestBillIngredientsInSet);
+            ModCompatibility.HasExternalHarmonyPatch(_miTryFindBestBillIngredientsInSet) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestBillIngredientsInSet_AllowMix")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestIngredientsInSet_NoMixHelper")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestBillIngredientsInSet_NoMix"));
         _extTryRebuildDirtyRegions = ModCompatibility.HasExternalHarmonyPatch(_miTryRebuildDirtyRegions);
         _extShouldIgnoreNoncombatant = ModCompatibility.HasExternalHarmonyPatch(_miShouldIgnoreNoncombatant);
         _extFriendlyFireCone = ModCompatibility.HasExternalHarmonyPatch(_miFriendlyFireCone);
@@ -222,7 +230,9 @@ public static class FastWorkAndSearchPatches
         _extClosestGlobalReachable = ModCompatibility.HasExternalHarmonyPatch(_miClosestGlobalReachable);
         _extClosestReachable = ModCompatibility.HasExternalHarmonyPatch(_miClosestReachable) ||
                                ModCompatibility.HasExternalHarmonyPatch(_miRegionwiseBfs);
-        _extIsForbiddenThingPawn = ModCompatibility.HasExternalHarmonyPatch(_miIsForbiddenThingPawn);
+        _extIsForbiddenThingPawn =
+            ModCompatibility.HasExternalHarmonyPatch(_miIsForbiddenThingPawn) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ForbidUtility), nameof(ForbidUtility.CaresAboutForbidden), new[] { typeof(Pawn), typeof(bool) }));
         _extGrowerPotentialWorkCells =
             ModCompatibility.HasExternalHarmonyPatch(_miGrowerPotentialWorkCells) ||
             ModCompatibility.HasExternalHarmonyPatch(_miGrowerPotentialWorkCellsMoveNext) ||
@@ -238,10 +248,26 @@ public static class FastWorkAndSearchPatches
         _extFindOxygen = ModCompatibility.HasExternalHarmonyPatch(_miFindOxygen);
         _extGravship = ModCompatibility.HasExternalHarmonyPatch(_miGravship);
         _extAnimalFlee = ModCompatibility.HasExternalHarmonyPatch(_miAnimalFlee);
-        _extCanReach = ModCompatibility.HasExternalHarmonyPatch(_miCanReach);
-        _extVerbCanHitTargetFrom = ModCompatibility.HasExternalHarmonyPatch(_miVerbCanHitTargetFrom);
+        // Yield faction-shared Reachability.CanReach cache when Building_Door.PawnCanOpen is patched (e.g. Locks, Locks 2, Hospitality, Prison Labor)
+        // because individual pawns in the same faction can have distinct per-door lock permissions!
+        _extCanReach =
+            ModCompatibility.HasExternalHarmonyPatch(_miCanReach) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building_Door), nameof(Building_Door.PawnCanOpen), new[] { typeof(Pawn) }));
+        _extCanReachImmediate =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ReachabilityImmediate), nameof(ReachabilityImmediate.CanReachImmediate), new[] { typeof(IntVec3), typeof(LocalTargetInfo), typeof(Map), typeof(PathEndMode), typeof(Pawn) }));
+        // Yield Verb.CanHitTargetFrom LOS cache when mods patch TryFindShootLineFromTo / CanHitCellFromCellIgnoringRange / Available (e.g. VEF, Combat Extended).
+        _extVerbCanHitTargetFrom =
+            ModCompatibility.HasExternalHarmonyPatch(_miVerbCanHitTargetFrom) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Verb), nameof(Verb.TryFindShootLineFromTo))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Verb), "CanHitCellFromCellIgnoringRange")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Verb), nameof(Verb.Available)));
         _extPawnBlockingPathAt = ModCompatibility.HasExternalHarmonyPatch(_miPawnBlockingPathAt);
-        _extTryFindBestBetterStoreCellFor = ModCompatibility.HasExternalHarmonyPatch(_miTryFindBestBetterStoreCellFor);
+        // Yield StoreUtility unstorable short-circuit when storage mods patch worker/IsGoodStoreCell/NoStorageBlockersIn (e.g. Pick Up And Haul, Adaptive Storage, Deep Storage, VFE Factory).
+        _extTryFindBestBetterStoreCellFor =
+            ModCompatibility.HasExternalHarmonyPatch(_miTryFindBestBetterStoreCellFor) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(StoreUtility), "TryFindBestBetterStoreCellForWorker")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(StoreUtility), nameof(StoreUtility.IsGoodStoreCell))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(StoreUtility), "NoStorageBlockersIn"));
         _extPawnCanUseWorkGiver = ModCompatibility.HasExternalHarmonyPatch(_miPawnCanUseWorkGiver);
         _extDoBillShouldSkip = ModCompatibility.HasExternalHarmonyPatch(_miDoBillShouldSkip);
         _extScannerPotentialWorkThings = ModCompatibility.HasExternalHarmonyPatch(_miScannerPotentialWorkThings);
@@ -4700,6 +4726,10 @@ public static class FastWorkAndSearchPatches
             return false;
         }
 
+        if (_extCanReachImmediate && ParallelPreTickEngine.ShouldDeferToMainThread)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
         if (ReachabilityImmediate.CanReachImmediate(start, dest, map, peMode, traverseParams.pawn))
         {
             __result = true;

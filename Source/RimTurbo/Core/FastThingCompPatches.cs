@@ -39,14 +39,20 @@ public static class FastThingCompPatches
     private static MethodInfo _miBuildingDoorFreePassage;
     private static MethodInfo _miFireTick;
     private static MethodInfo _miFireTickInterval;
+    private static MethodInfo _miThingUpdateRateTicks;
+    private static MethodInfo _miThingMinTickIntervalRate;
+    private static MethodInfo _miThingMaxTickIntervalRate;
+    private static MethodInfo _miThingUpdateRateTickOffset;
     private static volatile bool _hasExtThingWithCompsTick;
     private static volatile bool _hasExtThingWithCompsTickInterval;
     private static volatile bool _hasExtGatherableCompTick;
     private static volatile bool _hasExtBuildingDoorTick;
     private static volatile bool _hasExtFireTick;
+    private static volatile bool _hasExtThingUpdateRate;
 
     internal static bool HasExternalThingWithCompsTick => _hasExtThingWithCompsTick;
     internal static bool HasExternalThingWithCompsTickInterval => _hasExtThingWithCompsTickInterval;
+    internal static bool HasExternalThingUpdateRate => _hasExtThingUpdateRate;
 
     public static void RefreshExternalPatchFlags()
     {
@@ -66,6 +72,11 @@ public static class FastThingCompPatches
             extDoTick ||
             ModCompatibility.HasExternalHarmonyPatch(_miFireTick) ||
             ModCompatibility.HasExternalHarmonyPatch(_miFireTickInterval);
+        _hasExtThingUpdateRate =
+            ModCompatibility.HasExternalHarmonyPatch(_miThingUpdateRateTicks) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miThingMinTickIntervalRate) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miThingMaxTickIntervalRate) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miThingUpdateRateTickOffset);
     }
 
     public static void Install(Harmony harmony)
@@ -78,6 +89,10 @@ public static class FastThingCompPatches
         _miBuildingDoorFreePassage = AccessTools.PropertyGetter(typeof(RimWorld.Building_Door), nameof(RimWorld.Building_Door.FreePassage));
         _miFireTick = AccessTools.Method(typeof(RimWorld.Fire), "Tick");
         _miFireTickInterval = AccessTools.Method(typeof(RimWorld.Fire), "TickInterval", new[] { typeof(int) });
+        _miThingUpdateRateTicks = AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.UpdateRateTicks));
+        _miThingMinTickIntervalRate = AccessTools.PropertyGetter(typeof(Thing), "MinTickIntervalRate");
+        _miThingMaxTickIntervalRate = AccessTools.PropertyGetter(typeof(Thing), "MaxTickIntervalRate");
+        _miThingUpdateRateTickOffset = AccessTools.PropertyGetter(typeof(Thing), "UpdateRateTickOffset");
 
         harmony.Patch(
             _miThingWithCompsTick,
@@ -303,6 +318,25 @@ public static class FastThingCompPatches
         return true;
     }
 
+    internal static bool DiagGetScheduleClampInfo(ThingWithComps twc, out bool usesStdClamp, out int minRate, out int maxRate, out bool hasIntervalOnly, out int tickOffset)
+    {
+        usesStdClamp = false;
+        minRate = 0;
+        maxRate = 0;
+        hasIntervalOnly = false;
+        tickOffset = 0;
+        if (twc == null || twc.def == null) return false;
+        List<ThingComp> comps = twc.AllComps;
+        DefCompSchedule sched = GetOrBuildSchedule(twc, comps);
+        if (sched == null) return false;
+        usesStdClamp = sched.UsesStandardIntervalClamp;
+        minRate = sched.MinIntervalRate;
+        maxRate = sched.MaxIntervalRate;
+        hasIntervalOnly = sched.UsesBaseThingWithCompsTick && sched.TickIndices.Length == 0 && sched.TickIntervalIndices.Length > 0;
+        tickOffset = CallUpdateRateTickOffset(twc);
+        return true;
+    }
+
     internal static bool TryFastSkipNonPawnNormalTick(Thing t)
     {
         if (ModCompatibility.MultiFloorSingleMapActive || _hasExtThingWithCompsTick || _hasExtThingWithCompsTickInterval) return false;
@@ -355,7 +389,8 @@ public static class FastThingCompPatches
 
                 // Has interval comps only — advance tickDelta inline using O(1) MapSpatialCache camera rect instead of CameraDriver.InViewOf!
                 // Exact vanilla Thing.DoTick() clamp: Mathf.Min(Mathf.Max(UpdateRateTicks, MinTickIntervalRate), MaxTickIntervalRate) (Building MinTickIntervalRate == 6!).
-                if (!sched.UsesStandardIntervalClamp)
+                // Respect external UpdateRateTicks/MaxTickIntervalRate mods (e.g. Slower Pawn Tick Rate, RocketMan Time Dilation).
+                if (!sched.UsesStandardIntervalClamp || _hasExtThingUpdateRate)
                 {
                     return false;
                 }

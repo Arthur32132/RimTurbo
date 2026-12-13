@@ -135,6 +135,7 @@ public static class FastPathFinderPatches
     private static volatile bool _hasExternalPathFinderPatch;
 
     internal static bool IsScheduleGridJobTranspilerInstalled => _scheduleSingleGridPatched;
+    internal static bool HasExternalPathFinderPatch => _hasExternalPathFinderPatch;
 
     public static void RefreshExternalPatchFlags()
     {
