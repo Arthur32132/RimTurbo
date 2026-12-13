@@ -17,6 +17,7 @@ using Verse.Glow;
 
 namespace RimTurbo.Core;
 
+[StaticConstructorOnStartup]
 public static class OverlayAndSpeedPatches
 {
     private const int RoleCacheTtl = 300;
@@ -590,17 +591,81 @@ public static class OverlayAndSpeedPatches
         return false;
     }
 
+    private static MoteProgressBar _offscreenProgressBarStub;
+    private static Dictionary<Type, MoteProgressBar> _offscreenProgressBarSubclassStubs;
+
+    private static bool IsOffscreenProgressBarStub(MoteProgressBar mote)
+    {
+        if (mote == null) return false;
+        if (ReferenceEquals(mote, _offscreenProgressBarStub)) return true;
+        return _offscreenProgressBarSubclassStubs != null && _offscreenProgressBarSubclassStubs.ContainsValue(mote);
+    }
+
+    private static MoteProgressBar GetOrCreateOffscreenProgressBarStub(ThingDef moteDef)
+    {
+        Type moteClass = moteDef?.thingClass;
+        if (moteClass == null || moteClass == typeof(MoteProgressBar) || !typeof(MoteProgressBar).IsAssignableFrom(moteClass))
+        {
+            MoteProgressBar stub = _offscreenProgressBarStub;
+            if (stub == null)
+            {
+                Rand.PushState(0x52545042);
+                try
+                {
+                    stub = new MoteProgressBar();
+                }
+                finally
+                {
+                    Rand.PopState();
+                }
+                FieldAccess.ThingMapIndexOrState(stub) = -2; // Destroyed == true, Spawned == false
+                stub.linearScale = new Vector3(0.68f, 1f, 0.12f);
+                _offscreenProgressBarStub = stub;
+            }
+            if (moteDef != null && stub.def == null) stub.def = moteDef;
+            FieldAccess.ThingMapIndexOrState(stub) = -2;
+            return stub;
+        }
+
+        _offscreenProgressBarSubclassStubs ??= new Dictionary<Type, MoteProgressBar>(2);
+        if (!_offscreenProgressBarSubclassStubs.TryGetValue(moteClass, out MoteProgressBar subStub) || subStub == null)
+        {
+            Rand.PushState(0x52545042 ^ moteClass.GetHashCode());
+            try
+            {
+                subStub = (MoteProgressBar)Activator.CreateInstance(moteClass);
+            }
+            finally
+            {
+                Rand.PopState();
+            }
+            FieldAccess.ThingMapIndexOrState(subStub) = -2;
+            subStub.linearScale = new Vector3(0.68f, 1f, 0.12f);
+            if (moteDef != null) subStub.def = moteDef;
+            _offscreenProgressBarSubclassStubs[moteClass] = subStub;
+        }
+        FieldAccess.ThingMapIndexOrState(subStub) = -2;
+        return subStub;
+    }
+
     public static bool SubEffecterProgressBarTickPrefix(SubEffecter_ProgressBar __instance, TargetInfo A, TargetInfo B)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null) return true;
-        if (IsEffecterTargetVisible(A, B)) return true;
+        if (__instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || IsEffecterTargetVisible(A, B))
+        {
+            if (IsOffscreenProgressBarStub(__instance.mote))
+            {
+                __instance.mote = null;
+            }
+            return true;
+        }
 
         MoteProgressBar existing = __instance.mote;
-        if (existing != null)
+        if (existing != null && !IsOffscreenProgressBarStub(existing))
         {
             if (!existing.Destroyed) existing.Destroy();
-            __instance.mote = null;
         }
+        __instance.mote = GetOrCreateOffscreenProgressBarStub(__instance.def?.moteDef);
         return false;
     }
 
@@ -1496,7 +1561,7 @@ public static class OverlayAndSpeedPatches
             return true;
         }
 
-        ColonistBar bar = Find.ColonistBar;
+        ColonistBar bar = UI.ColonistBarGrouping.TryGetPlayColonistBar();
         if (bar == null) return true;
 
         float alpha = bar.GetEntryRectAlpha(rect);
@@ -1815,7 +1880,7 @@ public static class OverlayAndSpeedPatches
 
         if (n == 0) return false;
 
-        ColonistBar bar = Find.ColonistBar;
+        ColonistBar bar = UI.ColonistBarGrouping.TryGetPlayColonistBar();
         float scale = bar?.Scale ?? 1f;
         float baseAreaWidth = ColonistBarColonistDrawer.PawnTextureSize.x;
         float iconSize = Mathf.Min(baseAreaWidth / n, 20f) * scale;

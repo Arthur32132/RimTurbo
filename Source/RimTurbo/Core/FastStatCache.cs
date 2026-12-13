@@ -30,6 +30,7 @@ public static class FastStatCache
         public uint Seq; // Even = valid, Odd = writing
         public int ExpireTick;
         public int Ttl;
+        public ushort Epoch;
         public float Value;
         public ulong Key;
     }
@@ -56,6 +57,7 @@ public static class FastStatCache
         public bool Active;
         public bool HasBypassFrame;
         public bool LockTaken;
+        public bool SharedLockTaken;
     }
 
     private static readonly SeqCacheSlot[] L2 = new SeqCacheSlot[L2Size];
@@ -94,11 +96,11 @@ public static class FastStatCache
     private static volatile bool _hasExternalReqPostfix;
 
     // Global epoch bumped on map reload / new game so stale thingIDNumbers never collide across saves
-    private static ushort _globalEpoch = 1;
-    private static ushort _envEpoch = 1;
+    private static int _globalEpoch = 1;
+    private static int _envEpoch = 1;
 
-    internal static ushort GlobalEpoch => _globalEpoch;
-    internal static ushort EnvEpoch => _envEpoch;
+    internal static ushort GlobalEpoch => (ushort)Volatile.Read(ref _globalEpoch);
+    internal static ushort EnvEpoch => (ushort)Volatile.Read(ref _envEpoch);
     internal static bool HasExternalStatWorkerPatch => _hasExternalStatWorkerPatch;
 
     public static void RefreshExternalPatchFlags()
@@ -169,8 +171,8 @@ public static class FastStatCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void BumpEnvEpoch()
     {
-        _envEpoch++;
-        if (_envEpoch == 0) _envEpoch = 1;
+        int next = Interlocked.Increment(ref _envEpoch);
+        if ((ushort)next == 0) Interlocked.Increment(ref _envEpoch);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -184,7 +186,14 @@ public static class FastStatCache
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int GetThingVersion(Thing t) =>
-        t != null ? (Volatile.Read(ref ThingVersions[t.thingIDNumber & VersionMask]) ^ _globalEpoch) : 0;
+        t != null ? (int)((uint)Volatile.Read(ref ThingVersions[t.thingIDNumber & VersionMask]) + (uint)GlobalEpoch * 40503u) : 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong DiagBuildThingKey(Thing thing, StatDef stat, bool applyPostProcess = true)
+    {
+        EnsureMetadataInitialized();
+        return thing != null && stat != null ? BuildThingKey(thing, stat.index, applyPostProcess, 0UL) : 0UL;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsThingStatCachedInL2(Thing thing, StatDef stat, int ticksGame)
@@ -289,10 +298,10 @@ public static class FastStatCache
 
     public static void ResetAll()
     {
-        _globalEpoch++;
-        if (_globalEpoch == 0) _globalEpoch = 1;
+        int next = Interlocked.Increment(ref _globalEpoch);
+        if ((ushort)next == 0) Interlocked.Increment(ref _globalEpoch);
         BumpEnvEpoch();
-        Array.Clear(L2, 0, L2.Length);
+        // Do NOT Array.Clear(L2): resetting Seq to 0 (even = valid) mid-write breaks SeqLock monotonicity; SeqCacheSlot.Epoch invalidates all L2 entries atomically!
         Array.Clear(ThingVersions, 0, ThingVersions.Length);
         Array.Clear(RoomVersions, 0, RoomVersions.Length);
         RefreshExternalPatchFlags();
@@ -417,7 +426,8 @@ public static class FastStatCache
                                 ptName.Contains("WorkTable", StringComparison.OrdinalIgnoreCase) ||
                                 ptName.Contains("Fertility", StringComparison.OrdinalIgnoreCase) ||
                                 ptName.Contains("Vacuum", StringComparison.OrdinalIgnoreCase) ||
-                                ptName.Contains("Nearby", StringComparison.OrdinalIgnoreCase))
+                                ptName.Contains("Nearby", StringComparison.OrdinalIgnoreCase) ||
+                                ptName.Contains("Bed", StringComparison.OrdinalIgnoreCase))
                             {
                                 hasFullCell = true;
                             }
@@ -707,7 +717,9 @@ public static class FastStatCache
     private static ulong BuildThingKey(Thing thing, int statIndex, bool applyPostProcess, ulong pawnAux)
     {
         uint tid = (uint)thing.thingIDNumber;
-        ushort ver = (ushort)(Volatile.Read(ref ThingVersions[tid & VersionMask]) ^ _globalEpoch);
+        ushort curGlobalEpoch = GlobalEpoch;
+        ushort curEnvEpoch = EnvEpoch;
+        ushort ver = (ushort)((uint)Volatile.Read(ref ThingVersions[tid & VersionMask]) + curGlobalEpoch * 40503u);
 
         ulong locHash = 0UL;
         byte[] posKinds = _statPosKind;
@@ -737,8 +749,8 @@ public static class FastStatCache
                         {
                             int roomId = map.regionGrid.GetValidRegionAt_NoRebuild(pos)?.Room?.ID ?? -1;
                             ushort roomVer = roomId >= 0
-                                ? (ushort)(Volatile.Read(ref RoomVersions[roomId & VersionMask]) ^ _envEpoch)
-                                : _envEpoch;
+                                ? (ushort)((uint)Volatile.Read(ref RoomVersions[roomId & VersionMask]) + curEnvEpoch * 40503u)
+                                : curEnvEpoch;
                             uint glowBits = BitConverter.SingleToUInt32Bits(map.glowGrid.GroundGlowAt(pos));
                             bool roofed = map.roofGrid.Roofed(pos);
                             uint roofSunBits = (roofed ? 1u : 0u) | ((!roofed && map.skyManager != null && map.skyManager.CurSkyGlow > 0.1f) ? 2u : 0u);
@@ -749,11 +761,12 @@ public static class FastStatCache
                     {
                         int roomId = map.regionGrid.GetValidRegionAt_NoRebuild(pos)?.Room?.ID ?? -1;
                         ushort roomVer = roomId >= 0
-                            ? (ushort)(Volatile.Read(ref RoomVersions[roomId & VersionMask]) ^ _envEpoch)
-                            : _envEpoch;
+                            ? (ushort)((uint)Volatile.Read(ref RoomVersions[roomId & VersionMask]) + curEnvEpoch * 40503u)
+                            : curEnvEpoch;
                         uint glowBits = BitConverter.SingleToUInt32Bits(map.glowGrid.GroundGlowAt(pos));
                         bool roofed = map.roofGrid.Roofed(pos);
-                        uint roofSunBits = (roofed ? 1u : 0u) | ((!roofed && map.skyManager != null && map.skyManager.CurSkyGlow > 0.1f) ? 2u : 0u);
+                        uint inBedBit = (thing is Pawn pBed && pBed.InBed()) ? 4u : 0u;
+                        uint roofSunBits = (roofed ? 1u : 0u) | ((!roofed && map.skyManager != null && map.skyManager.CurSkyGlow > 0.1f) ? 2u : 0u) | inBedBit;
                         locHash = (0x40000000UL | ((uint)((pos.x & 0x1FF) | ((pos.z & 0x1FF) << 9) | ((map.Index & 0xFF) << 18)) | (roofSunBits << 26))) ^
                                   ((ulong)roomVer << 32) ^
                                   ((ulong)glowBits << 16);
@@ -775,17 +788,21 @@ public static class FastStatCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static ulong BuildAbstractKey(Def def, Def stuffDef, int statIndex, bool applyPostProcess, ulong pawnAux)
     {
-        uint defHash = (uint)RuntimeHelpers.GetHashCode(def) ^ ((uint)def.GetType().MetadataToken * 2654435761u);
-        uint stuffHash = stuffDef != null
-            ? ((uint)RuntimeHelpers.GetHashCode(stuffDef) ^ ((uint)stuffDef.GetType().MetadataToken * 2246822519u))
-            : 0u;
-        ulong k = 0x8000000000000000UL;
-        k ^= defHash | (((ulong)stuffHash) << 32);
-        k *= 0x9E3779B97F4A7C15UL;
+        ulong defId = ((ulong)def.index)
+                    | ((ulong)def.shortHash << 16)
+                    | ((ulong)(uint)RuntimeHelpers.GetHashCode(def) << 32)
+                    ^ ((ulong)(uint)def.GetType().MetadataToken * 0x9E3779B97F4A7C15UL);
+        ulong stuffId = stuffDef != null
+            ? (((ulong)stuffDef.index)
+               | ((ulong)stuffDef.shortHash << 16)
+               | ((ulong)(uint)RuntimeHelpers.GetHashCode(stuffDef) << 32)
+               ^ ((ulong)(uint)stuffDef.GetType().MetadataToken * 0xBF58476D1CE4E5B9UL))
+            : 0UL;
+        ulong k = (defId * 0x9E3779B97F4A7C15UL) ^ (stuffId * 0x94D049BB133111EBUL);
         k ^= ((ulong)(ushort)statIndex) << 32;
-        k ^= ((ulong)_globalEpoch) << 48;
+        k ^= ((ulong)GlobalEpoch) << 48;
         if (applyPostProcess) k ^= 0x0000400000000000UL;
-        if (pawnAux != 0UL) k ^= (pawnAux * 0x94D049BB133111EBUL);
+        if (pawnAux != 0UL) k ^= (pawnAux * 0xD6E8FEB86659FD93UL);
         k |= 0x8000000000000000UL;
         return k == 0x8000000000000000UL ? 0x8000000000000001UL : k;
     }
@@ -813,10 +830,11 @@ public static class FastStatCache
         ulong k = slot.Key;
         int exp = slot.ExpireTick;
         int slotTtl = slot.Ttl;
+        ushort slotEpoch = slot.Epoch;
         float v = slot.Value;
         Thread.MemoryBarrier();
         uint seq2 = Volatile.Read(ref slot.Seq);
-        if (seq1 == seq2 && k == key && slotTtl > 0 && FieldAccess.IsTickValid(ticksGame, exp, slotTtl))
+        if (seq1 == seq2 && slotEpoch == GlobalEpoch && k == key && slotTtl > 0 && FieldAccess.IsTickValid(ticksGame, exp, slotTtl))
         {
             val = v;
             expireTick = exp;
@@ -841,12 +859,14 @@ public static class FastStatCache
         slot.Value = val;
         slot.ExpireTick = expireTick;
         slot.Ttl = ttl;
+        slot.Epoch = GlobalEpoch;
         Volatile.Write(ref slot.Seq, cur + 2u);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void StoreComputedStat(in PendingStatMiss miss, float computed)
     {
+        if (miss.Epoch != GlobalEpoch) return;
         int expire = miss.TicksGame + miss.Ttl;
         LocalCacheSlot[] l1 = _tL1 ??= new LocalCacheSlot[L1Size];
         ref LocalCacheSlot local = ref l1[miss.L1Idx];
@@ -857,7 +877,7 @@ public static class FastStatCache
         local.Ttl = miss.Ttl;
 
         ref SeqCacheSlot pSlot = ref L2[miss.L2Idx];
-        int targetSlot = (!FieldAccess.IsTickValid(miss.TicksGame, pSlot.ExpireTick, pSlot.Ttl)) ? miss.L2Idx : (miss.L2Idx ^ 1);
+        int targetSlot = (pSlot.Epoch != miss.Epoch || !FieldAccess.IsTickValid(miss.TicksGame, pSlot.ExpireTick, pSlot.Ttl)) ? miss.L2Idx : (miss.L2Idx ^ 1);
         WriteL2(targetSlot, miss.Key, computed, expire, miss.Ttl);
     }
 
@@ -882,7 +902,8 @@ public static class FastStatCache
         harmony.Patch(
             _miGetValueReq,
             prefix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueReqPrefix)) { priority = Priority.Last - 100 },
-            postfix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueReqPostfix)) { priority = Priority.First + 100 });
+            postfix: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueReqPostfix)) { priority = Priority.First + 100 },
+            finalizer: new HarmonyMethod(typeof(FastStatCache), nameof(GetValueReqFinalizer)));
 
         // Exact state-change & game-lifecycle invalidation hooks
         TryPatchInvalidation(harmony, typeof(HediffSet), nameof(HediffSet.DirtyCache), nameof(OnHediffDirty));
@@ -1197,11 +1218,14 @@ public static class FastStatCache
 
     public static void OnRoomChanged(Room __instance)
     {
-        if (__instance != null)
+        if (__instance != null && __instance.ID >= 0)
         {
             BumpRoomVersion(__instance.ID);
         }
-        BumpEnvEpoch();
+        else
+        {
+            BumpEnvEpoch();
+        }
     }
 
     public static void OnClearCaches() => ResetAllCachesGlobal();
@@ -1336,6 +1360,12 @@ public static class FastStatCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool FallbackGetValueThing(StatWorker instance, ref PendingStatMiss state)
     {
+        // Strict lock hierarchy on non-main threads: always acquire SharedMutableStatLock BEFORE per-worker Monitor,
+        // preventing ABBA deadlocks across nested stat evaluations (e.g. non-locked StatA -> locked StatB or StatA <-> StatB).
+        if (!ParallelPreTickEngine.IsMainThreadFast)
+        {
+            Monitor.Enter(SharedMutableStatLock, ref state.SharedLockTaken);
+        }
         if (instance != null)
         {
             Monitor.Enter(instance, ref state.LockTaken);
@@ -1406,8 +1436,10 @@ public static class FastStatCache
             return FallbackGetValueThing(__instance, ref __state);
         }
 
-        ushort curEpoch = _globalEpoch;
-        ulong key = BuildThingKey(targetThing, statIdx, applyPostProcess, 0);
+        // Vanilla StatWorker.GetValue(Thing, bool, int) forces applyPostProcess = true whenever !stat.immutable; match key with stored value!
+        bool effectivePostProcess = stat.immutable ? applyPostProcess : true;
+        ushort curEpoch = GlobalEpoch;
+        ulong key = BuildThingKey(targetThing, statIdx, effectivePostProcess, 0);
 
         LocalCacheSlot[] l1 = _tL1 ??= new LocalCacheSlot[L1Size];
         int l1Idx = HashSlot(key, L1Mask);
@@ -1450,8 +1482,6 @@ public static class FastStatCache
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
 
-            // Vanilla StatWorker.GetValue(Thing, bool, int) passes applyPostProcess only when stat.immutable; match it 100%!
-            bool effectivePostProcess = stat.immutable ? applyPostProcess : true;
             float computed = EvaluateStatSafe(__instance, StatRequest.For(targetThing), effectivePostProcess, statIdx);
             int expire = ticksGame + ttl;
 
@@ -1511,7 +1541,27 @@ public static class FastStatCache
         {
             Monitor.Exit(__instance);
         }
+        if (__state.SharedLockTaken)
+        {
+            Monitor.Exit(SharedMutableStatLock);
+        }
         return __exception;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool FallbackGetValueReq(StatWorker instance, ref PendingStatMiss state)
+    {
+        // Strict lock hierarchy on non-main threads: always acquire SharedMutableStatLock BEFORE per-worker Monitor,
+        // preventing ABBA deadlocks across nested stat evaluations on background Waylith workers.
+        if (!ParallelPreTickEngine.IsMainThreadFast)
+        {
+            Monitor.Enter(SharedMutableStatLock, ref state.SharedLockTaken);
+            if (instance != null)
+            {
+                Monitor.Enter(instance, ref state.LockTaken);
+            }
+        }
+        return true;
     }
 
     public static bool GetValueReqPrefix(
@@ -1541,19 +1591,19 @@ public static class FastStatCache
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            return FallbackGetValueReq(__instance, ref __state);
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            return FallbackGetValueReq(__instance, ref __state);
         }
 
         StatDef stat = FieldAccess.StatWorkerStat(__instance);
         if (stat == null)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            return FallbackGetValueReq(__instance, ref __state);
         }
 
         if (!_metadataInitialized)
@@ -1561,7 +1611,7 @@ public static class FastStatCache
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             if (!ParallelPreTickEngine.IsMainThreadFast)
             {
-                return true;
+                return FallbackGetValueReq(__instance, ref __state);
             }
             EnsureMetadataInitialized();
         }
@@ -1570,7 +1620,7 @@ public static class FastStatCache
         if (uncacheable == null || (uint)statIdx >= (uint)uncacheable.Length || uncacheable[statIdx])
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            return FallbackGetValueReq(__instance, ref __state);
         }
         if (ModCompatibility.MultiFloorSingleMapActive &&
             _statPosKind != null &&
@@ -1578,10 +1628,10 @@ public static class FastStatCache
             _statPosKind[statIdx] != PosNone)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            return FallbackGetValueReq(__instance, ref __state);
         }
 
-        ushort curEpoch = _globalEpoch;
+        ushort curEpoch = GlobalEpoch;
         Pawn reqPawn = req.Pawn;
         ulong pawnAux = reqPawn != null
             ? (((ulong)(uint)GetThingVersion(reqPawn) << 32) | (uint)reqPawn.thingIDNumber)
@@ -1613,7 +1663,7 @@ public static class FastStatCache
         else
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return true;
+            return FallbackGetValueReq(__instance, ref __state);
         }
 
         LocalCacheSlot[] l1 = _tL1 ??= new LocalCacheSlot[L1Size];
@@ -1681,13 +1731,26 @@ public static class FastStatCache
             Epoch = curEpoch,
             Active = true
         };
-        return true;
+        return FallbackGetValueReq(__instance, ref __state);
     }
 
     public static void GetValueReqPostfix(float __result, ref PendingStatMiss __state)
     {
         if (!__state.Active) return;
         StoreComputedStat(in __state, __result);
+    }
+
+    public static Exception GetValueReqFinalizer(StatWorker __instance, Exception __exception, ref PendingStatMiss __state)
+    {
+        if (__state.LockTaken)
+        {
+            Monitor.Exit(__instance);
+        }
+        if (__state.SharedLockTaken)
+        {
+            Monitor.Exit(SharedMutableStatLock);
+        }
+        return __exception;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

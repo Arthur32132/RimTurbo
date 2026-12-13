@@ -37,6 +37,9 @@ internal static class FieldAccess
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "tickDelta")]
     public static extern ref int ThingTickDelta(Thing instance);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "mapIndexOrState")]
+    public static extern ref sbyte ThingMapIndexOrState(Thing instance);
+
     // TickList
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "tickType")]
     public static extern ref TickerType TickListType(TickList instance);
@@ -203,6 +206,9 @@ internal static class FieldAccess
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "flightCooldownTicks")]
     public static extern ref int FlightCooldownTicks(Pawn_FlightTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "playing")]
+    public static extern ref AnimationDef FlightPlaying(Pawn_FlightTracker instance);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
     public static extern ref Pawn ObserverPawn(PawnObserver instance);

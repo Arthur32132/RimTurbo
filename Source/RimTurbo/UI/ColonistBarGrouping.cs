@@ -32,6 +32,7 @@ public enum ChipSeverity : byte
     Critical = 4
 }
 
+[StaticConstructorOnStartup]
 public static class ColonistBarGrouping
 {
     // Stable category keys
@@ -427,11 +428,25 @@ public static class ColonistBarGrouping
 
     public static IEnumerable<CodeInstruction> LiftScenarioTenCapTranspiler(IEnumerable<CodeInstruction> instructions)
     {
-        foreach (CodeInstruction ci in instructions)
+        var list = new List<CodeInstruction>(instructions);
+        for (int i = 0; i < list.Count; i++)
         {
+            CodeInstruction ci = list[i];
             if (ci.operand is float f && Mathf.Approximately(f, 10f))
             {
-                ci.operand = 250f;
+                bool beforeNumericField = false;
+                for (int k = 1; k <= 3 && i + k < list.Count; k++)
+                {
+                    if (list[i + k].operand is MethodInfo mi && mi.Name.Contains("TextFieldNumeric", StringComparison.Ordinal))
+                    {
+                        beforeNumericField = true;
+                        break;
+                    }
+                }
+                if (beforeNumericField)
+                {
+                    ci.operand = 250f;
+                }
             }
             yield return ci;
         }
@@ -486,8 +501,23 @@ public static class ColonistBarGrouping
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ColonistBar TryGetPlayColonistBar()
+    {
+        return Current.ProgramState == ProgramState.Playing && Find.UIRoot is UIRoot_Play playRoot
+            ? playRoot.mapUI?.colonistBar
+            : null;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void MarkColonistsDirtySafe()
+    {
+        TryGetPlayColonistBar()?.MarkColonistsDirty();
+    }
+
     private static bool IsColonistBarVisibleNow()
     {
+        if (Current.ProgramState != ProgramState.Playing || Find.UIRoot is not UIRoot_Play) return false;
         if (Verse.UI.screenWidth < 800 || Verse.UI.screenHeight < 500) return false;
         if (Find.TilePicker != null && Find.TilePicker.Active) return false;
         if (Find.PlaySettings == null || !Find.PlaySettings.showColonistBar) return false;
@@ -612,7 +642,7 @@ public static class ColonistBarGrouping
         _initializedForContext = false;
         _dismissedAlertCount = 0;
         _cachedModeBtnLabel = null;
-        Find.ColonistBar?.MarkColonistsDirty();
+        MarkColonistsDirtySafe();
     }
 
     public static void ExpandOnlyGroup(int key)
@@ -670,7 +700,7 @@ public static class ColonistBarGrouping
             }
         }
 
-        Find.ColonistBar?.MarkColonistsDirty();
+        MarkColonistsDirtySafe();
     }
 
     public static void ToggleGroupMulti(int key)
@@ -711,7 +741,7 @@ public static class ColonistBarGrouping
                 }
             }
         }
-        Find.ColonistBar?.MarkColonistsDirty();
+        MarkColonistsDirtySafe();
     }
 
     public static void ToggleExpandOrCollapseAll()
@@ -747,7 +777,7 @@ public static class ColonistBarGrouping
             }
             _dismissedAlertCount = 0;
         }
-        Find.ColonistBar?.MarkColonistsDirty();
+        MarkColonistsDirtySafe();
     }
 
     private static int CountExpandedUnpinnedActive()
@@ -996,6 +1026,14 @@ public static class ColonistBarGrouping
         TmpMapPawns.Clear();
         TmpMaps.Clear();
         TmpCaravans.Clear();
+        for (int i = poolCursor; i < BucketPool.Count; i++)
+        {
+            GroupBucket unused = BucketPool[i];
+            unused.Pawns.Clear();
+            unused.TargetMap = null;
+            unused.TargetCaravan = null;
+            unused.Icon = null;
+        }
 
         // Apply smart initial auto-focus when entering a map or switching modes, or fallback if non-collapsed active bucket vanished
         int relevantCount = worldSelected ? AllOrderedColonists.Count : focusMapColonistCount;
@@ -1670,6 +1708,7 @@ public static class ColonistBarGrouping
     private static void CheckDynamicGroupStateOnRepaint(ColonistBar bar)
     {
         if (RimTurboMod.Settings.colonistGroupMode == ColonistGroupMode.Vanilla) return;
+        if (ReorderableWidget.Dragging) return;
         if (AccessEntriesDirty(bar)) return;
 
         int fastHash = ComputeFastStateHash();
@@ -2263,7 +2302,7 @@ public static class ColonistBarGrouping
         {
             SoundDefOf.ThingSelected.PlayOneShotOnCamera();
         }
-        Find.ColonistBar?.MarkColonistsDirty();
+        MarkColonistsDirtySafe();
         return selectedCount;
     }
 
@@ -2299,7 +2338,7 @@ public static class ColonistBarGrouping
                 {
                     RimTurboMod.Settings.separateAlertGroup = !RimTurboMod.Settings.separateAlertGroup;
                     _dismissedAlertCount = 0;
-                    Find.ColonistBar?.MarkColonistsDirty();
+                    MarkColonistsDirtySafe();
                     PersistSettingsSafe();
                 }),
             new FloatMenuOption(
@@ -2311,7 +2350,7 @@ public static class ColonistBarGrouping
                 {
                     RimTurboMod.Settings.autoExpandAlertGroup = !RimTurboMod.Settings.autoExpandAlertGroup;
                     _dismissedAlertCount = 0;
-                    Find.ColonistBar?.MarkColonistsDirty();
+                    MarkColonistsDirtySafe();
                     PersistSettingsSafe();
                 })
         };
@@ -2392,7 +2431,7 @@ public static class ColonistBarGrouping
                     PinnedKeys.Add(groupKey);
                     ExpandedKeys.Add(groupKey);
                 }
-                Find.ColonistBar?.MarkColonistsDirty();
+                MarkColonistsDirtySafe();
             }));
 
         Find.WindowStack.Add(new FloatMenu(opts));
@@ -2433,7 +2472,7 @@ public static class ColonistBarGrouping
             }
         }
 
-        if (movedPawn?.playerSettings == null || lastInGroup?.playerSettings == null || movedPawn == targetPawn)
+        if (from == to || to == from + 1 || movedPawn?.playerSettings == null || lastInGroup?.playerSettings == null || movedPawn == targetPawn)
         {
             return false;
         }

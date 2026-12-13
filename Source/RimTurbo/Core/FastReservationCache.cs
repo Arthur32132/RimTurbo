@@ -417,6 +417,7 @@ public static class FastReservationCache
             __result = false;
             return false;
         }
+        // exact vanilla 1.7 CanReserve check (carried/held things must stay reservable)
         if (target.HasThing && target.Thing.SpawnedOrAnyParentSpawned && target.Thing.MapHeld != map)
         {
             __result = false;

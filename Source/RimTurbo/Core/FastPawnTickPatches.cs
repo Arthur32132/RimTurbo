@@ -25,6 +25,7 @@ public static class FastPawnTickPatches
     private static readonly ConcurrentDictionary<Type, bool> HediffCompOverridesPostTickInterval = new();
     private static readonly ConcurrentDictionary<Type, bool> AbilityOverridesTick = new();
     private static readonly ConcurrentDictionary<Type, bool> AbilityCompOverridesTick = new();
+    private static readonly ConcurrentDictionary<Type, bool> VerbOverridesTick = new();
     private static readonly Func<PawnRenderer, System.Collections.IList> GetRendererEffecterPairs = BuildEffecterPairsGetter();
 
     private static bool[] _thoughtWorkerNeedsLock;
@@ -181,6 +182,12 @@ public static class FastPawnTickPatches
     private static float[] _tMoodOffsets;
     [ThreadStatic]
     private static bool[] _tMoodConsumed;
+    [ThreadStatic]
+    private static bool _tInTotalMoodOffset;
+    [ThreadStatic]
+    private static bool _tInUpdateMoodThoughts;
+    [ThreadStatic]
+    private static bool _tInHealthTick;
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
     private static extern ref Pawn RendererPawn(PawnRenderer instance);
@@ -218,6 +225,7 @@ public static class FastPawnTickPatches
     private static volatile bool _extTotalMoodTranspiler;
     private static volatile bool _extCheckCurrentToilEndOrFail;
     private static volatile bool _extThingOwnerDoTick;
+    private static volatile bool _extPawnGetChildHolders;
     private static volatile bool _extCombinedDisabledWorkTags;
     private static volatile bool _extJobTrackerFinalizeTick;
     private static volatile bool _extTryInteractRandomly;
@@ -303,6 +311,7 @@ public static class FastPawnTickPatches
         _extTotalMoodTranspiler = ModCompatibility.HasExternalTranspiler(_miTotalMoodOffset);
         _extCheckCurrentToilEndOrFail = ModCompatibility.HasExternalHarmonyPatch(_miCheckCurrentToilEndOrFail);
         _extThingOwnerDoTick = ModCompatibility.HasExternalHarmonyPatch(_miThingOwnerDoTick);
+        _extPawnGetChildHolders = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn), nameof(Pawn.GetChildHolders)));
         _extCombinedDisabledWorkTags = ModCompatibility.HasExternalHarmonyPatch(_miCombinedDisabledWorkTags);
         _extJobTrackerFinalizeTick = ModCompatibility.HasExternalHarmonyPatch(_miJobTrackerFinalizeTick);
         _extTryInteractRandomly = ModCompatibility.HasExternalHarmonyPatch(_miTryInteractRandomly);
@@ -311,9 +320,14 @@ public static class FastPawnTickPatches
         _extComfyTempRange = ModCompatibility.HasExternalHarmonyPatch(_miComfyTempRange);
 
         _extPatherTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), nameof(Pawn_PathFollower.PatherTick)));
-        _extVerbsTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(VerbTracker), nameof(VerbTracker.VerbsTick)));
+        _extVerbsTick =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(VerbTracker), nameof(VerbTracker.VerbsTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Verb), nameof(Verb.VerbTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Verb), nameof(Verb.BurstingTick)));
         _extRopingTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_RopeTracker), nameof(Pawn_RopeTracker.RopingTick)));
-        _extFlightTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_FlightTracker), nameof(Pawn_FlightTracker.FlightTick)));
+        _extFlightTick =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_FlightTracker), nameof(Pawn_FlightTracker.FlightTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_FlightTracker), "CheckFlyAnimation"));
         _extNativeVerbsTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_NativeVerbs), nameof(Pawn_NativeVerbs.NativeVerbsTick)));
         _extStanceTrackerTick =
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_StanceTracker), nameof(Pawn_StanceTracker.StanceTrackerTick))) ||
@@ -737,7 +751,7 @@ public static class FastPawnTickPatches
         int glowBits = BitConverter.SingleToInt32Bits(map.glowGrid.GroundGlowAt(pPos));
         bool carryingPawn = pawn.carryTracker?.CarriedThing != null && pawn.carryTracker.CarriedThing.def.category == ThingCategory.Pawn;
         bool inRestraints = RestraintsUtility.InRestraints(pawn);
-        int stateKey = glowBits ^ (weatherBits * 397) ^ (roofedPos ? 1 : 0) ^ (carryingPawn ? 2 : 0) ^ (inRestraints ? 4 : 0);
+        int stateKey = glowBits ^ (weatherBits * 397) ^ (FastStatCache.EnvEpoch * 16777619) ^ (roofedPos ? 1 : 0) ^ (carryingPawn ? 2 : 0) ^ (inRestraints ? 4 : 0);
 
         int ver = FastStatCache.GetThingVersion(pawn);
         ref PawnMoveTicksSlot mSlot = ref MoveTicksCache[SlotOf(pawn.thingIDNumber)];
@@ -760,8 +774,7 @@ public static class FastPawnTickPatches
         if (baseMoveTicks < 0f)
         {
             float card = pawn.TicksPerMoveCardinal;
-            float diag = Mathf.Clamp(card * 1.41421f, 1f, 450f);
-            if (card >= 450f) diag = pawn.TicksPerMoveDiagonal;
+            float diag = pawn.TicksPerMoveDiagonal;
             uint cur = Volatile.Read(ref mSlot.Seq);
             if ((cur & 1u) == 0u && Interlocked.CompareExchange(ref mSlot.Seq, cur + 1u, cur) == cur)
             {
@@ -991,11 +1004,11 @@ public static class FastPawnTickPatches
         }
 
         IntVec3 root = pawn.Position;
-        List<Pawn> facPawns = pawn.Map.mapPawns.SpawnedPawnsInFaction(pawn.Faction);
+        IReadOnlyList<Pawn> allPawns = pawn.Map.mapPawns.AllPawnsSpawned;
         bool anyWithin6 = false;
-        for (int i = 0; i < facPawns.Count; i++)
+        for (int i = 0; i < allPawns.Count; i++)
         {
-            Pawn other = facPawns[i];
+            Pawn other = allPawns[i];
             if (other != null && other != pawn && other.Spawned && (other.Position - root).LengthHorizontalSquared <= 36)
             {
                 anyWithin6 = true;
@@ -1628,8 +1641,8 @@ public static class FastPawnTickPatches
             if (hCount > 0)
             {
                 if (health.GetType() != typeof(Pawn_HealthTracker)) return false;
-                if ((health.CanBleed && health.hediffSet.BleedRateTotal >= 0.1f) ||
-                    (ModsConfig.AnomalyActive && pawn.IsHashIntervalTick(15, delta) && health.hediffSet.HasRegeneration))
+                if ((health.CanBleed && health.hediffSet.BleedRateTotal > 0f) ||
+                    (pawn.IsHashIntervalTick(15, delta) && health.hediffSet.HasRegeneration))
                 {
                     return false;
                 }
@@ -2030,9 +2043,12 @@ public static class FastPawnTickPatches
             {
                 NeedsTrackerTickIntervalInline(pawn.needs, pawn, delta, ticksGame);
             }
+            if (pawn.Destroyed) return;
+            spawned = pawn.Spawned;
+            suspended = pawn.Suspended;
         }
 
-        if (!suspended)
+        if (!suspended && !pawn.Dead)
         {
             Pawn_ApparelTracker app = pawn.apparel;
             if (app != null && (_extApparelInterval || app.AnyApparelLocked || (spawned && !pawn.Dead && pawn.IsColonist && pawn.IsHashIntervalTick(60000, delta))))
@@ -2853,8 +2869,8 @@ public static class FastPawnTickPatches
             !pawn.Crawling &&
             health.GetType() == typeof(Pawn_HealthTracker) &&
             health.immunity.ImmunityListForReading.Count == 0 &&
-            (!health.CanBleed || health.hediffSet.BleedRateTotal < 0.1f) &&
-            !(ModsConfig.AnomalyActive && count > 0 && pawn.IsHashIntervalTick(15, delta) && health.hediffSet.HasRegeneration))
+            (!health.CanBleed || health.hediffSet.BleedRateTotal <= 0f) &&
+            !(count > 0 && pawn.IsHashIntervalTick(15, delta) && health.hediffSet.HasRegeneration))
         {
             bool cleanInterval = true;
             bool hasIntervalCounter = false;
@@ -3288,6 +3304,8 @@ public static class FastPawnTickPatches
 
         // 1. base.Tick() -> ThingWithComps comps with precomputed TickIndices
         FastThingCompPatches.TickCompsInline(pawn);
+        if (pawn.Destroyed) return;
+        spawned = pawn.Spawned;
 
         // 2. Rare tick
         if (pawn.IsHashIntervalTick(250))
@@ -3316,6 +3334,8 @@ public static class FastPawnTickPatches
                 }
                 if (pawn.Destroyed) return;
                 spawned = pawn.Spawned;
+                suspended = pawn.Suspended;
+                isWorldPawn = pawn.IsWorldPawn();
             }
 
             if (spawned && pawn.verbTracker != null)
@@ -3330,7 +3350,12 @@ public static class FastPawnTickPatches
                 {
                     pawn.roping.RopingTick();
                 }
-                if (pawn.flight != null && (_extFlightTick || pawn.Flying || FieldAccess.FlightCooldownTicks(pawn.flight) > 0 || (pawn.CurJob != null && pawn.CurJob.flying)))
+                if (pawn.flight != null &&
+                    (_extFlightTick ||
+                     pawn.Flying ||
+                     FieldAccess.FlightCooldownTicks(pawn.flight) > 0 ||
+                     FieldAccess.FlightPlaying(pawn.flight) != null ||
+                     (pawn.CurJob != null && pawn.CurJob.flying)))
                 {
                     pawn.flight.FlightTick();
                     if (pawn.Destroyed) return;
@@ -3344,7 +3369,7 @@ public static class FastPawnTickPatches
                 }
             }
 
-            if (spawned && pawn.stances != null)
+            if (spawned && !suspended && pawn.stances != null)
             {
                 if (_extStanceTrackerTick || _extStunHandlerTick || _extStaggerHandlerTick)
                 {
@@ -3354,9 +3379,13 @@ public static class FastPawnTickPatches
                 {
                     StanceTrackerTickInline(pawn.stances, ticksGame);
                 }
+                if (pawn.Destroyed) return;
+                spawned = pawn.Spawned;
+                suspended = pawn.Suspended;
+                isWorldPawn = pawn.IsWorldPawn();
             }
 
-            if (!isWorldPawn && pawn.jobs != null)
+            if (!suspended && !isWorldPawn && pawn.jobs != null)
             {
                 pawn.jobs.JobTrackerTick();
                 if (pawn.Destroyed) return;
@@ -3911,15 +3940,43 @@ public static class FastPawnTickPatches
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool DoesVerbOverrideTick(Verb v)
+    {
+        Type t = v.GetType();
+        if (t == typeof(Verb) || t == typeof(Verb_Shoot) || t == typeof(Verb_MeleeAttackDamage) || t == typeof(Verb_CastAbility))
+        {
+            return false;
+        }
+        return VerbOverridesTick.GetOrAdd(t, static type =>
+        {
+            // BurstingTick() only runs inside Verb.VerbTick() when state == VerbState.Bursting (already handled by VerbStateField(v) == VerbState.Bursting),
+            // so idle verbs like Verb_ShootBeam must NOT trigger per-tick specials.
+            MethodInfo mTick = type.GetMethod(nameof(Verb.VerbTick), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+            return mTick != null && mTick.DeclaringType != typeof(Verb);
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void VerbsTickInline(VerbTracker vt)
     {
         List<Verb> verbs = FieldAccess.VerbTrackerVerbs(vt);
         if (verbs == null) return;
         int count = verbs.Count;
+        if (_extVerbsTick)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                verbs[i]?.VerbTick();
+            }
+            return;
+        }
         for (int i = 0; i < count; i++)
         {
             Verb v = verbs[i];
-            if (FieldAccess.VerbStateField(v) == VerbState.Bursting || FieldAccess.VerbMaintainedEffecters(v).Count > 0)
+            if (v != null &&
+                (FieldAccess.VerbStateField(v) == VerbState.Bursting ||
+                 FieldAccess.VerbMaintainedEffecters(v).Count > 0 ||
+                 DoesVerbOverrideTick(v)))
             {
                 v.VerbTick();
             }
@@ -4122,6 +4179,7 @@ public static class FastPawnTickPatches
         }
 
         List<Hediff> toTick = null;
+        bool reentrantHealth = _tInHealthTick;
         bool anyRemovable = false;
         bool anyCounterOnly = false;
         bool anyNon60Interval = false;
@@ -4132,7 +4190,7 @@ public static class FastPawnTickPatches
             byte kind = ClassifyHediffPerTick(h);
             if (kind == 2)
             {
-                toTick ??= (_tTickingHediffs ??= new List<Hediff>(8));
+                toTick ??= reentrantHealth ? new List<Hediff>(8) : (_tTickingHediffs ??= new List<Hediff>(8));
                 toTick.Add(h);
             }
             else if (kind == 1)
@@ -4166,7 +4224,7 @@ public static class FastPawnTickPatches
         if (anyCounterOnly)
         {
             // Also include pure-counter hediffs when full main-thread ticking runs so they never miss a decrement!
-            toTick ??= (_tTickingHediffs ??= new List<Hediff>(8));
+            toTick ??= reentrantHealth ? new List<Hediff>(8) : (_tTickingHediffs ??= new List<Hediff>(8));
             for (int i = 0; i < count; i++)
             {
                 Hediff h = hediffs[i];
@@ -4179,6 +4237,7 @@ public static class FastPawnTickPatches
 
         if (toTick != null)
         {
+            _tInHealthTick = true;
             try
             {
                 for (int i = 0; i < toTick.Count; i++)
@@ -4201,6 +4260,7 @@ public static class FastPawnTickPatches
             finally
             {
                 toTick.Clear();
+                if (!reentrantHealth) _tInHealthTick = false;
             }
         }
 
@@ -4393,8 +4453,21 @@ public static class FastPawnTickPatches
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasExtraCompHoldersOrSubclass(Pawn pawn)
+    {
+        if (_extPawnGetChildHolders || _extThingOwnerDoTick || pawn.GetType() != typeof(Pawn)) return true;
+        List<ThingComp> comps = pawn.AllComps;
+        for (int i = 0; i < comps.Count; i++)
+        {
+            if (comps[i] is IThingHolder) return true;
+        }
+        return false;
+    }
+
     internal static bool PawnHasTickableHeldThingThisTick(Pawn pawn, int ticksGame)
     {
+        if (HasExtraCompHoldersOrSubclass(pawn)) return true;
         GetUpdatedHeldCache(pawn, ticksGame, out byte normalMask, out byte rm);
         if (normalMask != 0) return true;
         if (rm == 0) return false;
@@ -4423,7 +4496,28 @@ public static class FastPawnTickPatches
 
     internal static void TickPawnHoldersFast(Pawn pawn, int ticksGame)
     {
-        if (pawn.Suspended) return;
+        if (pawn.Destroyed || pawn.Suspended) return;
+        if (HasExtraCompHoldersOrSubclass(pawn))
+        {
+            if (pawn is IThingHolderTickable tickable && !tickable.ShouldTickContents) return;
+            if (ThingOwnerUtility.ContentsSuspended(pawn)) return;
+            // Exact vanilla Thing.DoTick() holder pass: tick each direct/child holder ONCE (owner.DoTick() already recurses into nested IThingHolder things!).
+            List<IThingHolder> holders = new List<IThingHolder>(8);
+            holders.Add(pawn);
+            ((IThingHolder)pawn).GetChildHolders(holders);
+            for (int i = 0; i < holders.Count; i++)
+            {
+                IThingHolder h = holders[i];
+                if (h == null) continue;
+                ThingOwner owner = h.GetDirectlyHeldThings();
+                if (owner != null)
+                {
+                    owner.DoTick();
+                    if (pawn.Destroyed) return;
+                }
+            }
+            return;
+        }
         GetUpdatedHeldCache(pawn, ticksGame, out byte normalMask, out byte rareLongMask);
         byte allMask = (byte)(normalMask | rareLongMask);
         if (allMask == 0) return;
@@ -4566,7 +4660,12 @@ public static class FastPawnTickPatches
 
         // 5. Roping, flight, mutant verbs, inventory unload, race sustainers
         if (pawn.roping != null && (pawn.roping.IsRoped || pawn.roping.HasAnyRope)) return false;
-        if (pawn.flight != null && (pawn.Flying || FieldAccess.FlightCooldownTicks(pawn.flight) > 0 || (pawn.CurJob != null && pawn.CurJob.flying))) return false;
+        if (pawn.flight != null &&
+            (_extFlightTick ||
+             pawn.Flying ||
+             FieldAccess.FlightCooldownTicks(pawn.flight) > 0 ||
+             FieldAccess.FlightPlaying(pawn.flight) != null ||
+             (pawn.CurJob != null && pawn.CurJob.flying))) return false;
         if (pawn.mutant?.verbTracker != null && HasActiveVerb(pawn.mutant.verbTracker)) return false;
         if (pawn.inventory != null && FieldAccess.InventoryUnloadEverything(pawn.inventory)) return false;
 
@@ -4576,14 +4675,20 @@ public static class FastPawnTickPatches
         return true;
     }
 
+    internal static bool DiagHasActiveVerb(VerbTracker vt) => HasActiveVerb(vt);
+
     private static bool HasActiveVerb(VerbTracker vt)
     {
         List<Verb> verbs = FieldAccess.VerbTrackerVerbs(vt);
-        if (verbs == null) return false;
+        if (verbs == null || verbs.Count == 0) return false;
+        if (_extVerbsTick) return true;
         for (int i = 0; i < verbs.Count; i++)
         {
             Verb v = verbs[i];
-            if (FieldAccess.VerbStateField(v) == VerbState.Bursting || FieldAccess.VerbMaintainedEffecters(v).Count > 0)
+            if (v != null &&
+                (FieldAccess.VerbStateField(v) == VerbState.Bursting ||
+                 FieldAccess.VerbMaintainedEffecters(v).Count > 0 ||
+                 DoesVerbOverrideTick(v)))
             {
                 return true;
             }
@@ -4967,63 +5072,82 @@ public static class FastPawnTickPatches
             return true;
         }
 
-        List<Thought> all = _tAllMoodThoughts ??= new List<Thought>(32);
-        __instance.GetAllMoodThoughts(all);
-        int n = all.Count;
-        if (n == 0)
+        bool reentrant = _tInTotalMoodOffset;
+        _tInTotalMoodOffset = true;
+        List<Thought> all = reentrant ? new List<Thought>(32) : (_tAllMoodThoughts ??= new List<Thought>(32));
+        try
         {
-            __result = 0f;
-            return false;
-        }
-
-        float[] offsets = _tMoodOffsets;
-        bool[] consumed = _tMoodConsumed;
-        if (offsets == null || offsets.Length < n)
-        {
-            offsets = _tMoodOffsets = new float[Math.Max(n * 2, 64)];
-            consumed = _tMoodConsumed = new bool[Math.Max(n * 2, 64)];
-        }
-        else
-        {
-            Array.Clear(consumed, 0, n);
-        }
-
-        for (int i = 0; i < n; i++)
-        {
-            offsets[i] = all[i].MoodOffset();
-        }
-
-        float total = 0f;
-        for (int i = 0; i < n; i++)
-        {
-            if (consumed[i]) continue;
-            Thought groupRep = all[i];
-            consumed[i] = true;
-
-            float sumOffsets = offsets[i];
-            float curMult = 1f;
-            float sumMult = 1f;
-            float stackFactor = groupRep.def.stackedEffectMultiplier;
-            int groupCount = 1;
-
-            for (int j = i + 1; j < n; j++)
+            __instance.GetAllMoodThoughts(all);
+            int n = all.Count;
+            if (n == 0)
             {
-                if (!consumed[j] && all[j].GroupsWith(groupRep))
+                __result = 0f;
+                return false;
+            }
+
+            float[] offsets;
+            bool[] consumed;
+            if (reentrant)
+            {
+                offsets = new float[n];
+                consumed = new bool[n];
+            }
+            else
+            {
+                offsets = _tMoodOffsets;
+                consumed = _tMoodConsumed;
+                if (offsets == null || offsets.Length < n)
                 {
-                    consumed[j] = true;
-                    sumOffsets += offsets[j];
-                    curMult *= stackFactor;
-                    sumMult += curMult;
-                    groupCount++;
+                    offsets = _tMoodOffsets = new float[Math.Max(n * 2, 64)];
+                    consumed = _tMoodConsumed = new bool[Math.Max(n * 2, 64)];
+                }
+                else
+                {
+                    Array.Clear(consumed, 0, n);
                 }
             }
 
-            total += (sumOffsets / groupCount) * sumMult;
-        }
+            for (int i = 0; i < n; i++)
+            {
+                offsets[i] = all[i].MoodOffset();
+            }
 
-        all.Clear();
-        __result = total;
-        return false;
+            float total = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                if (consumed[i]) continue;
+                Thought groupRep = all[i];
+                consumed[i] = true;
+
+                float sumOffsets = offsets[i];
+                float curMult = 1f;
+                float sumMult = 1f;
+                float stackFactor = groupRep.def.stackedEffectMultiplier;
+                int groupCount = 1;
+
+                for (int j = i + 1; j < n; j++)
+                {
+                    if (!consumed[j] && all[j].GroupsWith(groupRep))
+                    {
+                        consumed[j] = true;
+                        sumOffsets += offsets[j];
+                        curMult *= stackFactor;
+                        sumMult += curMult;
+                        groupCount++;
+                    }
+                }
+
+                total += (sumOffsets / groupCount) * sumMult;
+            }
+
+            __result = total;
+            return false;
+        }
+        finally
+        {
+            all.Clear();
+            if (!reentrant) _tInTotalMoodOffset = false;
+        }
     }
 
     // --- SituationalThoughtHandler Parallel Pre-Pass + O(N) Commit ---
@@ -5479,15 +5603,27 @@ public static class FastPawnTickPatches
         List<ThoughtDef> nonSocialDefs = ThoughtUtility.situationalNonSocialThoughtDefs;
         bool[] needsLock = _thoughtWorkerNeedsLock;
 
-        int bitLen = needsLock.Length;
-        bool[] present = _tPresentThoughts;
-        if (present == null || present.Length < bitLen)
+        bool reentrantMood = _tInUpdateMoodThoughts;
+        _tInUpdateMoodThoughts = true;
+        try
         {
-            present = _tPresentThoughts = new bool[bitLen + 64];
+        int bitLen = needsLock.Length;
+        bool[] present;
+        if (reentrantMood)
+        {
+            present = new bool[bitLen];
         }
         else
         {
-            Array.Clear(present, 0, bitLen);
+            present = _tPresentThoughts;
+            if (present == null || present.Length < bitLen)
+            {
+                present = _tPresentThoughts = new bool[bitLen + 64];
+            }
+            else
+            {
+                Array.Clear(present, 0, bitLen);
+            }
         }
 
         ref PreEvalThoughtsSlot preSlot = ref PreEvalThoughtsCache[slotIdx];
@@ -5503,11 +5639,19 @@ public static class FastPawnTickPatches
         int[] preMap = null;
         if (hasPreEval)
         {
-            preMap = _tPreEvalIndexByDef;
-            if (preMap == null || preMap.Length < bitLen)
+            if (reentrantMood)
             {
-                preMap = _tPreEvalIndexByDef = new int[bitLen + 64];
+                preMap = new int[bitLen];
                 Array.Fill(preMap, -1);
+            }
+            else
+            {
+                preMap = _tPreEvalIndexByDef;
+                if (preMap == null || preMap.Length < bitLen)
+                {
+                    preMap = _tPreEvalIndexByDef = new int[bitLen + 64];
+                    Array.Fill(preMap, -1);
+                }
             }
             ThoughtDef[] pDefs = preSlot.Defs;
             byte[] pEval = preSlot.Evaluated;
@@ -5615,6 +5759,11 @@ public static class FastPawnTickPatches
                     cachedThoughts.Add(toAdd[k]);
                 }
             }
+        }
+        }
+        finally
+        {
+            if (!reentrantMood) _tInUpdateMoodThoughts = false;
         }
     }
 

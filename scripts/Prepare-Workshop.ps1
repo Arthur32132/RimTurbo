@@ -611,10 +611,10 @@ function Enter-WorkshopStaging {
     $restoreCmdContent = @(
         "@echo off",
         "chcp 65001 >nul",
-        "if /I not `"%~dp0`"==`"%TEMP%\`" (",
+        "if /I not `"%~1`"==`"--in-temp`" (",
         "    copy /Y `"%~f0`" `"%TEMP%\RimTurbo-Restore-Runner.cmd`" >nul",
         "    cd /d `"%TEMP%`"",
-        "    `"%TEMP%\RimTurbo-Restore-Runner.cmd`"",
+        "    `"%TEMP%\RimTurbo-Restore-Runner.cmd`" --in-temp",
         ")",
         "title RimTurbo 1.7 - Emergency Dev Workspace Restore",
         "set `"BACKUP_PS1=$restoreScriptInBackup`"",
