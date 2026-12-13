@@ -8,7 +8,7 @@ v1.3.1 — Исправления главного меню, гидропони�
 • CeleTech Arsenal MKIII (天工铸造) и оружейные моды: добавлена поддержка внешних Harmony-патчей на Verb.VerbTick и кастомных наследников Verb — магазины оружия корректно перезаряжаются в состоянии покоя.
 • Авто-назначение работ: сохраняются приоритеты временно сбитых с ног (Downed), находящихся под наркозом или в смертном сне (Deathrest) колонистов; улучшены защиты 2-Opt и учёт безопасной температуры / вакуума (Odyssey) в кэше сканеров.
 • Ядро и многопоточность: устранены редкий дедлок порядка блокировок в StatWorker на фоновых потоках Waylith, гонка поколений пула потоков, коллизия чётных изменений комнат, преждевременная консервация мировых пешек (WorldPawns) и нарушенный порядок тиков снарядов относительно пешек.
-• 63/63 автотестов внутри движка (0 ошибок).
+• 64/64 автотестов внутри движка (0 ошибок).
 
 [EN]
 • Main Menu: fixed an issue where RimTurbo's Mod Settings dialog could not be closed when opened from the Main Menu outside of a loaded game.
@@ -18,7 +18,7 @@ v1.3.1 — Исправления главного меню, гидропони�
 • CeleTech Arsenal MKIII & weapon mods: added external Harmony patch detection for Verb.VerbTick / BurstingTick and custom Verb subclasses so weapon magazine reload timers advance normally while idle.
 • Work Tab Auto-Assign: preserves work priorities of temporarily downed, anesthetized or deathresting colonists; hardened 2-Opt swap guards and scanner temperature / Odyssey vacuum cache keys.
 • Multi-core & cache engine hardening: resolved a worker lock-order deadlock in StatWorker fallbacks, spin-pool ring ABA races, even-change room version XOR collisions, premature WorldPawns mothballing, and projectile-vs-pawn TickList ordering.
-• 63/63 in-engine automated tests passing (0 errors).
+• 64/64 in-engine automated tests passing (0 errors).
 
 [ZH]
 • 主界面设置：修复了在主界面（未加载存档时）打开 RimTurbo 模组设置后无法关闭设置窗口的问题。
@@ -28,4 +28,4 @@ v1.3.1 — Исправления главного меню, гидропони�
 • 天工铸造（CeleTech Arsenal MKIII）及武器模组：新增对 Verb.VerbTick / BurstingTick 外部 Harmony 补丁及自定义 Verb 子类的识别，修复了武器在待机状态下无法换弹的问题。
 • 工作“自动分配”：保留暂时倒地、麻醉或死眠殖民者的原有工作优先级，并强化了温度与 Odyssey 真空环境的扫描缓存键。
 • 多核与缓存底层加固：修复了后台线程属性回退锁顺序死锁、线程池批次环竞争、房间偶数次变更缓存键碰撞、世界角色过早休眠以及投射物与角色刻顺序一致性问题。
-• 63/63 项引擎内自动化测试全部通过（0 错误）。
+• 64/64 项引擎内自动化测试全部通过（0 错误）。

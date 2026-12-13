@@ -75,5 +75,5 @@
 
 ### 2.4. Встроенный профилировщик и тестовый стенд (`RimTurbo.Benchmarks`)
 - **`ColonyScenarioBuilder.cs`** — детерминированный генератор эталонных сохранений (`Bench100_Colony`, `Bench100_Raid`, `Bench100_DLC_MultiMap`, а также стартовых лагерей сценария `RimTurbo_Colony100` в 4 биомах).
-- **`BenchmarkRunner.cs`** — автоматический прогонщик режимов `baseline`, `optimized`, `profile`, `fps` и `edgecases` (63 интеграционные проверки внутри живого движка RimWorld 1.7, в т.ч. на любом языке игры через `Run-Benchmark.ps1 -Language`) с выгрузкой JSON-телеметрии (`End-to-End TPS`, `Pure Sim TPS`, `Mean / P50 / P95 / P99`, `FPS`, `simulationParity`, поквартальные окна `tickWindows2500`).
+- **`BenchmarkRunner.cs`** — автоматический прогонщик режимов `baseline`, `optimized`, `profile`, `fps` и `edgecases` (64 интеграционные проверки внутри живого движка RimWorld 1.7, в т.ч. на любом языке игры через `Run-Benchmark.ps1 -Language`) с выгрузкой JSON-телеметрии (`End-to-End TPS`, `Pure Sim TPS`, `Mean / P50 / P95 / P99`, `FPS`, `simulationParity`, поквартальные окна `tickWindows2500`).
 - **`DeepTickProfiler.cs`** — инструментальный профилировщик горячих методов симуляции и UI с экспортом Markdown-отчётов.

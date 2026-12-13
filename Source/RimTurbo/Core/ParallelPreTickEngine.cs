@@ -809,7 +809,7 @@ public static class ParallelPreTickEngine
                     {
                         warmupCancelled = SafeReverifyWarmupTarget(item.Pawn);
                     }
-                    if (item.NeedsWarmupSustainerMaintain && item.Pawn?.stances?.curStance is Stance_Warmup swMaint)
+                    if (!warmupCancelled && item.NeedsWarmupSustainerMaintain && item.Pawn != null && !item.Pawn.Destroyed && !item.Pawn.Dead && item.Pawn.stances?.curStance is Stance_Warmup swMaint)
                     {
                         MaintainWarmupVisuals(swMaint);
                     }

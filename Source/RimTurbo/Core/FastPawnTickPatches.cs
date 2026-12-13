@@ -225,6 +225,7 @@ public static class FastPawnTickPatches
     private static volatile bool _extTotalMoodTranspiler;
     private static volatile bool _extCheckCurrentToilEndOrFail;
     private static volatile bool _extThingOwnerDoTick;
+    private static volatile bool _extPawnGetChildHolders;
     private static volatile bool _extCombinedDisabledWorkTags;
     private static volatile bool _extJobTrackerFinalizeTick;
     private static volatile bool _extTryInteractRandomly;
@@ -310,6 +311,7 @@ public static class FastPawnTickPatches
         _extTotalMoodTranspiler = ModCompatibility.HasExternalTranspiler(_miTotalMoodOffset);
         _extCheckCurrentToilEndOrFail = ModCompatibility.HasExternalHarmonyPatch(_miCheckCurrentToilEndOrFail);
         _extThingOwnerDoTick = ModCompatibility.HasExternalHarmonyPatch(_miThingOwnerDoTick);
+        _extPawnGetChildHolders = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn), nameof(Pawn.GetChildHolders)));
         _extCombinedDisabledWorkTags = ModCompatibility.HasExternalHarmonyPatch(_miCombinedDisabledWorkTags);
         _extJobTrackerFinalizeTick = ModCompatibility.HasExternalHarmonyPatch(_miJobTrackerFinalizeTick);
         _extTryInteractRandomly = ModCompatibility.HasExternalHarmonyPatch(_miTryInteractRandomly);
@@ -3947,10 +3949,10 @@ public static class FastPawnTickPatches
         }
         return VerbOverridesTick.GetOrAdd(t, static type =>
         {
+            // BurstingTick() only runs inside Verb.VerbTick() when state == VerbState.Bursting (already handled by VerbStateField(v) == VerbState.Bursting),
+            // so idle verbs like Verb_ShootBeam must NOT trigger per-tick specials.
             MethodInfo mTick = type.GetMethod(nameof(Verb.VerbTick), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
-            if (mTick != null && mTick.DeclaringType != typeof(Verb)) return true;
-            MethodInfo mBurst = type.GetMethod(nameof(Verb.BurstingTick), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
-            return mBurst != null && mBurst.DeclaringType != typeof(Verb);
+            return mTick != null && mTick.DeclaringType != typeof(Verb);
         });
     }
 
@@ -4454,7 +4456,7 @@ public static class FastPawnTickPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool HasExtraCompHoldersOrSubclass(Pawn pawn)
     {
-        if (pawn.GetType() != typeof(Pawn)) return true;
+        if (_extPawnGetChildHolders || _extThingOwnerDoTick || pawn.GetType() != typeof(Pawn)) return true;
         List<ThingComp> comps = pawn.AllComps;
         for (int i = 0; i < comps.Count; i++)
         {
@@ -4494,19 +4496,25 @@ public static class FastPawnTickPatches
 
     internal static void TickPawnHoldersFast(Pawn pawn, int ticksGame)
     {
-        if (pawn.Suspended) return;
+        if (pawn.Destroyed || pawn.Suspended) return;
         if (HasExtraCompHoldersOrSubclass(pawn))
         {
+            if (pawn is IThingHolderTickable tickable && !tickable.ShouldTickContents) return;
+            if (ThingOwnerUtility.ContentsSuspended(pawn)) return;
+            // Exact vanilla Thing.DoTick() holder pass: tick each direct/child holder ONCE (owner.DoTick() already recurses into nested IThingHolder things!).
             List<IThingHolder> holders = new List<IThingHolder>(8);
+            holders.Add(pawn);
             ((IThingHolder)pawn).GetChildHolders(holders);
             for (int i = 0; i < holders.Count; i++)
             {
                 IThingHolder h = holders[i];
                 if (h == null) continue;
                 ThingOwner owner = h.GetDirectlyHeldThings();
-                TickOwnerSelective(owner, hasNormalOrHolder: true);
-                if (pawn.Destroyed) return;
-                h.GetChildHolders(holders);
+                if (owner != null)
+                {
+                    owner.DoTick();
+                    if (pawn.Destroyed) return;
+                }
             }
             return;
         }
@@ -4666,6 +4674,8 @@ public static class FastPawnTickPatches
 
         return true;
     }
+
+    internal static bool DiagHasActiveVerb(VerbTracker vt) => HasActiveVerb(vt);
 
     private static bool HasActiveVerb(VerbTracker vt)
     {

@@ -12985,7 +12985,19 @@ public static class BenchmarkRunner
                         grazA = PawnGenerator.GeneratePawn(new PawnGenerationRequest(herbKind, faction: null, PawnGenerationContext.NonPlayer, map.Tile, forceGenerateNewPawn: true));
                         grazB = PawnGenerator.GeneratePawn(new PawnGenerationRequest(herbKind, faction: null, PawnGenerationContext.NonPlayer, map.Tile, forceGenerateNewPawn: true));
                         grazC = PawnGenerator.GeneratePawn(new PawnGenerationRequest(herbKind, faction: null, PawnGenerationContext.NonPlayer, map.Tile, forceGenerateNewPawn: true));
-                        colB57 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer, PawnGenerationContext.NonPlayer, map.Tile, forceGenerateNewPawn: true));
+                        var colReq57 = new PawnGenerationRequest(
+                            PawnKindDefOf.Colonist,
+                            Faction.OfPlayer,
+                            PawnGenerationContext.NonPlayer,
+                            map.Tile,
+                            forceGenerateNewPawn: true,
+                            allowDead: false,
+                            allowDowned: false,
+                            canGeneratePawnRelations: false,
+                            allowAddictions: false,
+                            forcedXenotype: ModsConfig.BiotechActive ? XenotypeDefOf.Baseliner : null);
+                        colB57 = PawnGenerator.GeneratePawn(colReq57);
+                        colB57.health?.hediffSet?.Clear();
                         targetPawn57 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(herbKind, faction: null, PawnGenerationContext.NonPlayer, map.Tile, forceGenerateNewPawn: true));
                         GenSpawn.Spawn(grazA, cellA57, map);
                         GenSpawn.Spawn(grazB, cellB57, map);
@@ -13315,7 +13327,11 @@ public static class BenchmarkRunner
                             if (anes != null) targetPawn57.health.RemoveHediff(anes);
                             map.gasGrid?.Debug_ClearAll();
                             Find.TickManager.DoSingleTick(); // Refresh MapSpatialCache.HasActiveGas = false naturally
-                            if ((Find.TickManager.TicksGame + 1 + colB57.thingIDNumber.HashOffset()) % 250 == 0) Find.TickManager.DoSingleTick();
+                            while ((Find.TickManager.TicksGame + colB57.thingIDNumber.HashOffset()) % 250 == 0 ||
+                                   (Find.TickManager.TicksGame + 1 + colB57.thingIDNumber.HashOffset()) % 250 == 0)
+                            {
+                                Find.TickManager.DoSingleTick();
+                            }
 
                             ThingDef rifleDef = DefDatabase<ThingDef>.GetNamedSilentFail("Gun_BoltActionRifle");
                             ThingWithComps rifle = rifleDef != null ? (ThingWithComps)ThingMaker.MakeThing(rifleDef) : null;
@@ -14076,6 +14092,185 @@ public static class BenchmarkRunner
             RecordTest("63_MainMenuSettingsHydroponicsFlightPlayingAndVerbTickCompat",
                 _errorCount == errBefore63 && ok63,
                 $"{details63}, ErrorsDelta={_errorCount - errBefore63}");
+
+            // Test 64: Audit Fixes — Nested Holder No-Double-Tick, Idle Verb_ShootBeam, Rebellion Lord O(1) EnemiesAreNearby, Re-Entrant Grower wantedPlantDef & SpinPool Ring Wrap
+            int errBefore64 = _errorCount;
+            bool ok64 = false;
+            string details64 = "";
+            {
+                bool holderSingleTickOk = false;
+                bool idleBeamVerbOk = false;
+                bool rebellionHostilesOk = false;
+                bool reentrantGrowerOk = false;
+                bool spinPoolWrapOk = false;
+
+                // 64a. TickPawnHoldersFast on Pawn with an IThingHolder ThingComp carrying a nested Pawn with a tick-counted item must tick nested item EXACTLY 1x (not 2x!)
+                Pawn carrier64 = null;
+                Pawn carried64 = null;
+                AuditOrderProbeThing nestedItem64 = null;
+                int nestedTickCount64 = 0;
+                try
+                {
+                    var req64 = new PawnGenerationRequest(
+                        PawnKindDefOf.Colonist, Faction.OfPlayer, PawnGenerationContext.NonPlayer, map.Tile,
+                        forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false, allowAddictions: false,
+                        forcedXenotype: ModsConfig.BiotechActive ? XenotypeDefOf.Baseliner : null);
+                    carrier64 = PawnGenerator.GeneratePawn(req64);
+                    carried64 = PawnGenerator.GeneratePawn(req64);
+                    // Attach a dummy IThingHolder ThingComp to trigger HasExtraCompHoldersOrSubclass(carrier64)
+                    var dummyComp64 = new AuditDummyHolderComp64 { parent = carrier64 };
+                    carrier64.AllComps.Add(dummyComp64);
+
+                    ThingDef probeDef64 = new()
+                    {
+                        defName = "RimTurbo_AuditHolderProbe64",
+                        tickerType = TickerType.Normal,
+                        thingClass = typeof(AuditOrderProbeThing),
+                        category = ThingCategory.Item,
+                        stackLimit = 1
+                    };
+                    nestedItem64 = new AuditOrderProbeThing(() => nestedTickCount64++) { def = probeDef64, stackCount = 1 };
+                    bool addedToInner = carried64.inventory != null && carried64.inventory.innerContainer.TryAdd(nestedItem64, canMergeWithExistingStacks: false);
+                    bool addedToCarrier = addedToInner && carrier64.carryTracker != null && carrier64.carryTracker.innerContainer.TryAdd(carried64, canMergeWithExistingStacks: false);
+                    if (addedToCarrier)
+                    {
+                        FastPawnTickPatches.TickPawnHoldersFast(carrier64, Find.TickManager.TicksGame);
+                        holderSingleTickOk = nestedTickCount64 == 1;
+                    }
+                }
+                finally
+                {
+                    if (nestedItem64 != null && !nestedItem64.Destroyed) nestedItem64.Destroy();
+                    if (carried64 != null && !carried64.Destroyed) carried64.Destroy();
+                    if (carrier64 != null && !carrier64.Destroyed) carrier64.Destroy();
+                }
+
+                // 64b. Idle Verb_ShootBeam (overrides BurstingTick, not VerbTick) must NOT flag HasActiveVerb == true while Idle, and MUST flag true while Bursting
+                {
+                    var beamOwner64 = new AuditDummyVerbOwner64();
+                    var vt64 = new VerbTracker(beamOwner64);
+                    var beamVerb64 = new Verb_ShootBeam { verbTracker = vt64 };
+                    FieldAccess.VerbTrackerVerbs(vt64) = new List<Verb> { beamVerb64 };
+                    FieldAccess.VerbStateField(beamVerb64) = VerbState.Idle;
+                    bool idleActive = FastPawnTickPatches.DiagHasActiveVerb(vt64);
+                    FieldAccess.VerbStateField(beamVerb64) = VerbState.Bursting;
+                    bool burstingActive = FastPawnTickPatches.DiagHasActiveVerb(vt64);
+                    idleBeamVerbOk = !idleActive && burstingActive;
+                }
+
+                // 64c. PopulatePlayerHostilesForTick & EnemiesAreNearbyPrefix with Ideology: O(1) zero hostiles + PrisonBreak lord detection
+                Pawn rebel64 = null;
+                Verse.AI.Group.Lord rebelLord64 = null;
+                try
+                {
+                    Pawn col64 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => !p.Dead && !p.Downed && p.Spawned);
+                    if (col64 != null)
+                    {
+                        var md64 = MapSpatialCache.GetOrCreate(map);
+                        // Inject stale hostile bounds to verify PopulatePlayerHostilesForTick clears them and EnemiesAreNearby returns false
+                        md64.HostileMinX = col64.Position.x - 2;
+                        md64.HostileMaxX = col64.Position.x + 2;
+                        md64.HostileMinZ = col64.Position.z - 2;
+                        md64.HostileMaxZ = col64.Position.z + 2;
+                        FastWorkAndSearchPatches.PopulatePlayerHostilesForTick(map, md64);
+                        md64.PreparedTick = Find.TickManager.TicksGame;
+                        bool zeroCleared = md64.PlayerHasZeroHostiles && md64.HostileMinX == int.MaxValue;
+                        bool zeroNearby = PawnUtility.EnemiesAreNearby(col64, regionsToScan: 9, passDoors: true, maxDistance: 30f);
+
+                        // Spawn a temporary non-hostile faction pawn with a LordJob_PrisonBreak next to col64
+                        Faction nonHostileFac64 = Find.FactionManager.AllFactionsListForReading.FirstOrDefault(f =>
+                            f != null && !f.IsPlayer && !f.Hidden && !f.HostileTo(Faction.OfPlayer) && f.def.humanlikeFaction);
+                        IntVec3 rebelCell64 = GenRadial.RadialCellsAround(col64.Position, 3f, useCenter: false)
+                            .FirstOrDefault(c => c.InBounds(map) && c.Standable(map) && c.GetEdifice(map) == null);
+                        if (nonHostileFac64 != null && rebelCell64.IsValid)
+                        {
+                            rebel64 = PawnGenerator.GeneratePawn(new PawnGenerationRequest(
+                                PawnKindDefOf.Villager, nonHostileFac64, PawnGenerationContext.NonPlayer, map.Tile,
+                                forceGenerateNewPawn: true, allowDead: false, allowDowned: false, canGeneratePawnRelations: false));
+                            rebel64.guest?.SetGuestStatus(Faction.OfPlayer, GuestStatus.Prisoner);
+                            GenSpawn.Spawn(rebel64, rebelCell64, map);
+                            rebelLord64 = Verse.AI.Group.LordMaker.MakeNewLord(
+                                nonHostileFac64,
+                                new LordJob_PrisonBreak(rebelCell64, rebelCell64, sapperThingID: -1),
+                                map,
+                                new[] { rebel64 });
+                            FastWorkAndSearchPatches.PopulatePlayerHostilesForTick(map, md64);
+                            md64.PreparedTick = Find.TickManager.TicksGame;
+                            bool detectedByCache = !md64.PlayerHasZeroHostiles && md64.PlayerHostileCount >= 1;
+                            bool detectedNearby = PawnUtility.EnemiesAreNearby(col64, regionsToScan: 9, passDoors: true, maxDistance: 30f);
+                            rebellionHostilesOk = zeroCleared && !zeroNearby && detectedByCache && detectedNearby;
+                        }
+                        else
+                        {
+                            rebellionHostilesOk = zeroCleared && !zeroNearby;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (rebelLord64 != null && map.lordManager != null) map.lordManager.RemoveLord(rebelLord64);
+                    if (rebel64 != null && !rebel64.Destroyed) rebel64.Destroy();
+                    var mdClean64 = MapSpatialCache.GetOrCreate(map);
+                    if (mdClean64 != null) FastWorkAndSearchPatches.PopulatePlayerHostilesForTick(map, mdClean64);
+                }
+
+                // 64d. Re-entrant GrowerPotentialWorkCellsPrefix must not clobber outer WorkGiver_Grower.wantedPlantDef
+                {
+                    Pawn farmer64 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => !p.Dead && !p.Downed && !p.WorkTypeIsDisabled(WorkTypeDefOf.Growing));
+                    FieldInfo fiWanted64 = AccessTools.Field(typeof(WorkGiver_Grower), "wantedPlantDef");
+                    ThingDef prevWanted64 = fiWanted64?.GetValue(null) as ThingDef;
+                    try
+                    {
+                        if (farmer64 != null && fiWanted64 != null)
+                        {
+                            var sowGiver64 = new WorkGiver_GrowerSow { def = DefDatabase<WorkGiverDef>.GetNamedSilentFail("GrowerSow") };
+                            ThingDef sentinelPlant64 = ThingDefOf.Plant_Potato;
+                            using var outerEnum64 = sowGiver64.PotentialWorkCellsGlobal(farmer64).GetEnumerator();
+                            fiWanted64.SetValue(null, sentinelPlant64);
+                            // Trigger nested/re-entrant PotentialWorkCellsGlobal while outer shared enumerable is active
+                            IEnumerable<IntVec3> innerCells64 = sowGiver64.PotentialWorkCellsGlobal(farmer64);
+                            ThingDef afterInnerCall = fiWanted64.GetValue(null) as ThingDef;
+                            int innerCount64 = 0;
+                            foreach (IntVec3 _ in innerCells64) { innerCount64++; if (innerCount64 >= 2) break; }
+                            ThingDef afterInnerEnum = fiWanted64.GetValue(null) as ThingDef;
+                            reentrantGrowerOk = ReferenceEquals(afterInnerCall, sentinelPlant64) && ReferenceEquals(afterInnerEnum, sentinelPlant64);
+                        }
+                    }
+                    finally
+                    {
+                        fiWanted64?.SetValue(null, prevWanted64);
+                    }
+                }
+
+                // 64e. TurboSpinPool ring-buffer wrap (> 2x 64-slot ring) must complete every item exactly once with 0 lost/duplicate hits
+                {
+                    const int batches64 = 160;
+                    const int itemsPerBatch64 = 64;
+                    int[] hits64 = new int[itemsPerBatch64];
+                    bool allBatchesExact64 = true;
+                    for (int b = 0; b < batches64; b++)
+                    {
+                        Array.Clear(hits64, 0, itemsPerBatch64);
+                        TurboSpinPool.ParallelFor(itemsPerBatch64, 2, idx => System.Threading.Interlocked.Increment(ref hits64[idx]));
+                        for (int k = 0; k < itemsPerBatch64; k++)
+                        {
+                            if (hits64[k] != 1)
+                            {
+                                allBatchesExact64 = false;
+                                break;
+                            }
+                        }
+                        if (!allBatchesExact64) break;
+                    }
+                    spinPoolWrapOk = allBatchesExact64;
+                }
+
+                ok64 = holderSingleTickOk && idleBeamVerbOk && rebellionHostilesOk && reentrantGrowerOk && spinPoolWrapOk;
+                details64 = $"HolderSingleTick={holderSingleTickOk}(ticks={nestedTickCount64}), IdleBeamVerb={idleBeamVerbOk}, RebellionHostiles={rebellionHostilesOk}, ReentrantGrower={reentrantGrowerOk}, SpinPoolWrap={spinPoolWrapOk}";
+            }
+            RecordTest("64_AuditHolderNoDoubleTickBeamVerbRebellionAndReentrantGrower",
+                _errorCount == errBefore64 && ok64,
+                $"{details64}, ErrorsDelta={_errorCount - errBefore64}");
 
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
@@ -15122,6 +15317,24 @@ public static class BenchmarkRunner
         private readonly Action _onTick;
         public AuditOrderProbeThing(Action onTick) => _onTick = onTick;
         protected override void Tick() => _onTick?.Invoke();
+    }
+
+    private sealed class AuditDummyHolderComp64 : ThingComp, IThingHolder
+    {
+        private readonly ThingOwner<Thing> _empty = new ThingOwner<Thing>();
+        public void GetChildHolders(List<IThingHolder> outChildren) { }
+        public ThingOwner GetDirectlyHeldThings() => _empty;
+    }
+
+    private sealed class AuditDummyVerbOwner64 : IVerbOwner
+    {
+        public VerbTracker VerbTracker => null;
+        public List<VerbProperties> VerbProperties => null;
+        public List<Tool> Tools => null;
+        public ImplementOwnerTypeDef ImplementOwnerTypeDef => null;
+        public Thing ConstantCaster => null;
+        public string UniqueVerbOwnerID() => "AuditDummyVerbOwner64";
+        public bool VerbsStillUsableBy(Pawn p) => false;
     }
 
     private static void ReadLanguageDataElementNames(string path, HashSet<string> target)

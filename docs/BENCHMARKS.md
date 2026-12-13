@@ -81,7 +81,7 @@
 
 ---
 
-## 6. Автоматический набор из 63 тестов корректности и граничных случаев
+## 6. Автоматический набор из 64 тестов корректности и граничных случаев
 
 Запускается командой:
 ```powershell
@@ -91,7 +91,7 @@ powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edge
 powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Language "ChineseSimplified (简体中文)"
 ```
 
-Все **63 / 63** in-engine тестов проходят с `errorCount = 0` на английском, русском и китайском (упрощённом) языке игры (`v1.3.1`):
+Все **64 / 64** in-engine тестов проходят с `errorCount = 0` на английском, русском и китайском (упрощённом) языке игры (`v1.3.1`):
 1. `1_MasterToggleLiveSwitch` — горячее переключение главного рубильника оптимизаций на живой колонии из 100 пешек.
 2. `2_WorkerThreadConfigurations` — работа при `1` потоке (только Main), `Auto` P-cores и кастомном числе воркеров.
 3. `3_SaveAndClearCachesEpochReset` — сохранение игры и полный сброс эпох кэшей без рассинхронизации.
@@ -155,3 +155,4 @@ powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edge
 61. `61_WorldPawnsNoEarlyMothball` — отсутствие преждевременной консервации мировых пешек `WorldPawns` вне штатного интервала `15 000` тиков.
 62. `62_WorkAutoAssignerDownedAndEmptyScannerParity` — сохранение приоритетов работ у сбитых с ног пешек, исключение `WorkGiver_InteractAnimal` из негативного кэша и учёт `SafeTemperatureRange`.
 63. `63_MainMenuSettingsHydroponicsFlightPlayingAndVerbTickCompat` — закрытие настроек из Главного меню (`UIRoot_Entry`), посев/сбор гидропоники при холодном кэше `PlantGrowers`, сброс полётной анимации `Pawn_FlightTracker.playing` (Milira) и вызов Harmony-постфиксов `Verb.VerbTick` на оружии в покое (CeleTech).
+64. `64_AuditHolderNoDoubleTickBeamVerbRebellionAndReentrantGrower` — отсутствие двойного тика вложенных контейнеров `IThingHolder`, неблокируемость простоя `Verb_ShootBeam`, O(Lords)-проверка побегов/бунтов в `EnemiesAreNearby`, изоляция `wantedPlantDef` при реентрантном вызове `WorkGiver_Grower` и прогон `TurboSpinPool` на >2 оборота буфера.

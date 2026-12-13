@@ -523,68 +523,78 @@ public static class TurboSpinPool
             return;
         }
 
-        _inParallelExecution = true;
-        long nowTs = Stopwatch.GetTimestamp();
-        Volatile.Write(ref _lastJobTimestamp, nowTs);
-        long t0 = RecordProfileTimings ? nowTs : 0L;
-
-        int chunk = batchSize > 0 ? Math.Clamp(batchSize, 1, 8) : Math.Clamp(count / ((activeWorkers + 1) * 8), 2, 4);
-
-        int nextGen = Volatile.Read(ref _jobGeneration) + 1;
-        WorkBatch wb = BatchRing[nextGen & BatchRingMask];
-        while (Volatile.Read(ref wb.ActiveReaders.Value) != 0)
-        {
-            Thread.SpinWait(8);
-        }
-        wb.Action = body;
-        wb.SlottedAction = null;
-        wb.CapturedException = null;
-        wb.TotalItems = count;
-        wb.BatchSize = chunk;
-        wb.ActiveWorkerLimit = activeWorkers;
-        wb.NextIndex.Value = 0;
-        Volatile.Write(ref wb.RemainingItems.Value, count);
-        Volatile.Write(ref wb.Generation, nextGen);
-
-        Volatile.Write(ref _currentBatch, wb);
-        Volatile.Write(ref _jobGeneration, nextGen);
-
-        if (Volatile.Read(ref _parkedCount) > 0)
-        {
-            lock (ParkLock)
-            {
-                Monitor.PulseAll(ParkLock);
-            }
-        }
-
+        WorkBatch wb = null;
+        long t0 = 0L;
         Exception captured = null;
         try
         {
-            DrainBatch(wb, 0);
-        }
-        finally
-        {
-            int spins = 0;
-            while (Volatile.Read(ref wb.RemainingItems.Value) > 0)
-            {
-                if (++spins < 4096)
-                {
-                    Thread.SpinWait(16);
-                }
-                else
-                {
-                    Thread.Yield();
-                }
-            }
+            _inParallelExecution = true;
+            long nowTs = Stopwatch.GetTimestamp();
+            Volatile.Write(ref _lastJobTimestamp, nowTs);
+            t0 = RecordProfileTimings ? nowTs : 0L;
 
-            Volatile.Write(ref _currentBatch, null);
+            int chunk = batchSize > 0 ? Math.Clamp(batchSize, 1, 8) : Math.Clamp(count / ((activeWorkers + 1) * 8), 2, 4);
+
+            int nextGen = Volatile.Read(ref _jobGeneration) + 1;
+            if (nextGen == 0) nextGen = 1;
+            wb = BatchRing[nextGen & BatchRingMask];
+            Volatile.Write(ref wb.Generation, 0);
+            Thread.MemoryBarrier();
             while (Volatile.Read(ref wb.ActiveReaders.Value) != 0)
             {
                 Thread.SpinWait(8);
             }
-            captured = Interlocked.Exchange(ref wb.CapturedException, null);
-            wb.Action = null;
+            wb.Action = body;
             wb.SlottedAction = null;
+            wb.CapturedException = null;
+            wb.TotalItems = count;
+            wb.BatchSize = chunk;
+            wb.ActiveWorkerLimit = activeWorkers;
+            wb.NextIndex.Value = 0;
+            Volatile.Write(ref wb.RemainingItems.Value, count);
+            Volatile.Write(ref wb.Generation, nextGen);
+
+            Volatile.Write(ref _currentBatch, wb);
+            Volatile.Write(ref _jobGeneration, nextGen);
+
+            if (Volatile.Read(ref _parkedCount) > 0)
+            {
+                lock (ParkLock)
+                {
+                    Monitor.PulseAll(ParkLock);
+                }
+            }
+
+            DrainBatch(wb, 0);
+        }
+        finally
+        {
+            if (wb != null)
+            {
+                int spins = 0;
+                while (Volatile.Read(ref wb.RemainingItems.Value) > 0)
+                {
+                    if (++spins < 4096)
+                    {
+                        Thread.SpinWait(16);
+                    }
+                    else
+                    {
+                        Thread.Yield();
+                    }
+                }
+
+                Volatile.Write(ref _currentBatch, null);
+                Volatile.Write(ref wb.Generation, 0);
+                Thread.MemoryBarrier();
+                while (Volatile.Read(ref wb.ActiveReaders.Value) != 0)
+                {
+                    Thread.SpinWait(8);
+                }
+                captured = Interlocked.Exchange(ref wb.CapturedException, null);
+                wb.Action = null;
+                wb.SlottedAction = null;
+            }
             _preWakeActive = false;
             _inParallelExecution = false;
             Volatile.Write(ref _dispatchBusy, 0);
@@ -621,67 +631,77 @@ public static class TurboSpinPool
             return;
         }
 
-        _inParallelExecution = true;
-        int useWorkers = Math.Min(activeWorkers, count - 1);
-        long nowTs = Stopwatch.GetTimestamp();
-        Volatile.Write(ref _lastJobTimestamp, nowTs);
-        long t0 = RecordProfileTimings ? nowTs : 0L;
-
-        int nextGen = Volatile.Read(ref _jobGeneration) + 1;
-        WorkBatch wb = BatchRing[nextGen & BatchRingMask];
-        while (Volatile.Read(ref wb.ActiveReaders.Value) != 0)
-        {
-            Thread.SpinWait(8);
-        }
-        wb.Action = null;
-        wb.SlottedAction = bodyWithThreadSlot;
-        wb.CapturedException = null;
-        wb.TotalItems = count;
-        wb.BatchSize = 1;
-        wb.ActiveWorkerLimit = useWorkers;
-        wb.NextIndex.Value = 0;
-        Volatile.Write(ref wb.RemainingItems.Value, count);
-        Volatile.Write(ref wb.Generation, nextGen);
-
-        Volatile.Write(ref _currentBatch, wb);
-        Volatile.Write(ref _jobGeneration, nextGen);
-
-        if (Volatile.Read(ref _parkedCount) > 0)
-        {
-            lock (ParkLock)
-            {
-                Monitor.PulseAll(ParkLock);
-            }
-        }
-
+        WorkBatch wb = null;
+        long t0 = 0L;
         Exception captured = null;
         try
         {
-            DrainBatch(wb, 0);
-        }
-        finally
-        {
-            int spins = 0;
-            while (Volatile.Read(ref wb.RemainingItems.Value) > 0)
-            {
-                if (++spins < 4096)
-                {
-                    Thread.SpinWait(16);
-                }
-                else
-                {
-                    Thread.Yield();
-                }
-            }
+            _inParallelExecution = true;
+            int useWorkers = Math.Min(activeWorkers, count - 1);
+            long nowTs = Stopwatch.GetTimestamp();
+            Volatile.Write(ref _lastJobTimestamp, nowTs);
+            t0 = RecordProfileTimings ? nowTs : 0L;
 
-            Volatile.Write(ref _currentBatch, null);
+            int nextGen = Volatile.Read(ref _jobGeneration) + 1;
+            if (nextGen == 0) nextGen = 1;
+            wb = BatchRing[nextGen & BatchRingMask];
+            Volatile.Write(ref wb.Generation, 0);
+            Thread.MemoryBarrier();
             while (Volatile.Read(ref wb.ActiveReaders.Value) != 0)
             {
                 Thread.SpinWait(8);
             }
-            captured = Interlocked.Exchange(ref wb.CapturedException, null);
             wb.Action = null;
-            wb.SlottedAction = null;
+            wb.SlottedAction = bodyWithThreadSlot;
+            wb.CapturedException = null;
+            wb.TotalItems = count;
+            wb.BatchSize = 1;
+            wb.ActiveWorkerLimit = useWorkers;
+            wb.NextIndex.Value = 0;
+            Volatile.Write(ref wb.RemainingItems.Value, count);
+            Volatile.Write(ref wb.Generation, nextGen);
+
+            Volatile.Write(ref _currentBatch, wb);
+            Volatile.Write(ref _jobGeneration, nextGen);
+
+            if (Volatile.Read(ref _parkedCount) > 0)
+            {
+                lock (ParkLock)
+                {
+                    Monitor.PulseAll(ParkLock);
+                }
+            }
+
+            DrainBatch(wb, 0);
+        }
+        finally
+        {
+            if (wb != null)
+            {
+                int spins = 0;
+                while (Volatile.Read(ref wb.RemainingItems.Value) > 0)
+                {
+                    if (++spins < 4096)
+                    {
+                        Thread.SpinWait(16);
+                    }
+                    else
+                    {
+                        Thread.Yield();
+                    }
+                }
+
+                Volatile.Write(ref _currentBatch, null);
+                Volatile.Write(ref wb.Generation, 0);
+                Thread.MemoryBarrier();
+                while (Volatile.Read(ref wb.ActiveReaders.Value) != 0)
+                {
+                    Thread.SpinWait(8);
+                }
+                captured = Interlocked.Exchange(ref wb.CapturedException, null);
+                wb.Action = null;
+                wb.SlottedAction = null;
+            }
             _preWakeActive = false;
             _inParallelExecution = false;
             Volatile.Write(ref _dispatchBusy, 0);

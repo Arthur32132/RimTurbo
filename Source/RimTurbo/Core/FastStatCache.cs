@@ -866,6 +866,7 @@ public static class FastStatCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void StoreComputedStat(in PendingStatMiss miss, float computed)
     {
+        if (miss.Epoch != GlobalEpoch) return;
         int expire = miss.TicksGame + miss.Ttl;
         LocalCacheSlot[] l1 = _tL1 ??= new LocalCacheSlot[L1Size];
         ref LocalCacheSlot local = ref l1[miss.L1Idx];
@@ -876,7 +877,7 @@ public static class FastStatCache
         local.Ttl = miss.Ttl;
 
         ref SeqCacheSlot pSlot = ref L2[miss.L2Idx];
-        int targetSlot = (!FieldAccess.IsTickValid(miss.TicksGame, pSlot.ExpireTick, pSlot.Ttl)) ? miss.L2Idx : (miss.L2Idx ^ 1);
+        int targetSlot = (pSlot.Epoch != miss.Epoch || !FieldAccess.IsTickValid(miss.TicksGame, pSlot.ExpireTick, pSlot.Ttl)) ? miss.L2Idx : (miss.L2Idx ^ 1);
         WriteL2(targetSlot, miss.Key, computed, expire, miss.Ttl);
     }
 
@@ -1357,16 +1358,13 @@ public static class FastStatCache
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool FallbackGetValueThing(StatWorker instance, ref PendingStatMiss state, int statIdx = -1)
+    private static bool FallbackGetValueThing(StatWorker instance, ref PendingStatMiss state)
     {
-        // Lock hierarchy: global SharedMutableStatLock BEFORE per-worker Monitor (same order as EvaluateStatSafe) to avoid ABBA deadlock
-        if (statIdx >= 0 && !ParallelPreTickEngine.IsMainThreadFast)
+        // Strict lock hierarchy on non-main threads: always acquire SharedMutableStatLock BEFORE per-worker Monitor,
+        // preventing ABBA deadlocks across nested stat evaluations (e.g. non-locked StatA -> locked StatB or StatA <-> StatB).
+        if (!ParallelPreTickEngine.IsMainThreadFast)
         {
-            bool[] needsLock = _statNeedsWorkerLock;
-            if (needsLock != null && (uint)statIdx < (uint)needsLock.Length && needsLock[statIdx])
-            {
-                Monitor.Enter(SharedMutableStatLock, ref state.SharedLockTaken);
-            }
+            Monitor.Enter(SharedMutableStatLock, ref state.SharedLockTaken);
         }
         if (instance != null)
         {
@@ -1418,7 +1416,7 @@ public static class FastStatCache
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             if (!ParallelPreTickEngine.IsMainThreadFast)
             {
-                return FallbackGetValueThing(__instance, ref __state, stat.index);
+                return FallbackGetValueThing(__instance, ref __state);
             }
             EnsureMetadataInitialized();
         }
@@ -1427,7 +1425,7 @@ public static class FastStatCache
         if (uncacheable == null || (uint)statIdx >= (uint)uncacheable.Length || uncacheable[statIdx])
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return FallbackGetValueThing(__instance, ref __state, statIdx);
+            return FallbackGetValueThing(__instance, ref __state);
         }
         if (ModCompatibility.MultiFloorSingleMapActive &&
             _statPosKind != null &&
@@ -1435,7 +1433,7 @@ public static class FastStatCache
             _statPosKind[statIdx] != PosNone)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return FallbackGetValueThing(__instance, ref __state, statIdx);
+            return FallbackGetValueThing(__instance, ref __state);
         }
 
         // Vanilla StatWorker.GetValue(Thing, bool, int) forces applyPostProcess = true whenever !stat.immutable; match key with stored value!
@@ -1523,7 +1521,7 @@ public static class FastStatCache
             Active = true,
             HasBypassFrame = true
         };
-        return FallbackGetValueThing(__instance, ref __state, statIdx);
+        return FallbackGetValueThing(__instance, ref __state);
     }
 
     public static void GetValueThingPostfix(float __result, ref PendingStatMiss __state)
@@ -1551,16 +1549,13 @@ public static class FastStatCache
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool FallbackGetValueReq(StatWorker instance, int statIdx, ref PendingStatMiss state)
+    private static bool FallbackGetValueReq(StatWorker instance, ref PendingStatMiss state)
     {
-        // Lock hierarchy: global SharedMutableStatLock BEFORE per-worker Monitor (same order as EvaluateStatSafe) to avoid ABBA deadlock
+        // Strict lock hierarchy on non-main threads: always acquire SharedMutableStatLock BEFORE per-worker Monitor,
+        // preventing ABBA deadlocks across nested stat evaluations on background Waylith workers.
         if (!ParallelPreTickEngine.IsMainThreadFast)
         {
-            bool[] needsLock = _statNeedsWorkerLock;
-            if (statIdx >= 0 && needsLock != null && (uint)statIdx < (uint)needsLock.Length && needsLock[statIdx])
-            {
-                Monitor.Enter(SharedMutableStatLock, ref state.SharedLockTaken);
-            }
+            Monitor.Enter(SharedMutableStatLock, ref state.SharedLockTaken);
             if (instance != null)
             {
                 Monitor.Enter(instance, ref state.LockTaken);
@@ -1596,21 +1591,19 @@ public static class FastStatCache
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableStatCaching)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            StatDef disabledStat = FieldAccess.StatWorkerStat(__instance);
-            return FallbackGetValueReq(__instance, disabledStat != null ? disabledStat.index : -1, ref __state);
+            return FallbackGetValueReq(__instance, ref __state);
         }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            StatDef noTickStat = FieldAccess.StatWorkerStat(__instance);
-            return FallbackGetValueReq(__instance, noTickStat != null ? noTickStat.index : -1, ref __state);
+            return FallbackGetValueReq(__instance, ref __state);
         }
 
         StatDef stat = FieldAccess.StatWorkerStat(__instance);
         if (stat == null)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return FallbackGetValueReq(__instance, -1, ref __state);
+            return FallbackGetValueReq(__instance, ref __state);
         }
 
         if (!_metadataInitialized)
@@ -1618,7 +1611,7 @@ public static class FastStatCache
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
             if (!ParallelPreTickEngine.IsMainThreadFast)
             {
-                return FallbackGetValueReq(__instance, stat.index, ref __state);
+                return FallbackGetValueReq(__instance, ref __state);
             }
             EnsureMetadataInitialized();
         }
@@ -1627,7 +1620,7 @@ public static class FastStatCache
         if (uncacheable == null || (uint)statIdx >= (uint)uncacheable.Length || uncacheable[statIdx])
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return FallbackGetValueReq(__instance, statIdx, ref __state);
+            return FallbackGetValueReq(__instance, ref __state);
         }
         if (ModCompatibility.MultiFloorSingleMapActive &&
             _statPosKind != null &&
@@ -1635,7 +1628,7 @@ public static class FastStatCache
             _statPosKind[statIdx] != PosNone)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return FallbackGetValueReq(__instance, statIdx, ref __state);
+            return FallbackGetValueReq(__instance, ref __state);
         }
 
         ushort curEpoch = GlobalEpoch;
@@ -1670,7 +1663,7 @@ public static class FastStatCache
         else
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
-            return FallbackGetValueReq(__instance, statIdx, ref __state);
+            return FallbackGetValueReq(__instance, ref __state);
         }
 
         LocalCacheSlot[] l1 = _tL1 ??= new LocalCacheSlot[L1Size];
@@ -1738,7 +1731,7 @@ public static class FastStatCache
             Epoch = curEpoch,
             Active = true
         };
-        return FallbackGetValueReq(__instance, statIdx, ref __state);
+        return FallbackGetValueReq(__instance, ref __state);
     }
 
     public static void GetValueReqPostfix(float __result, ref PendingStatMiss __state)

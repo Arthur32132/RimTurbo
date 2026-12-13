@@ -2635,6 +2635,23 @@ public static class FastWorkAndSearchPatches
         if (_workEpoch <= 0) _workEpoch = 1;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasActiveInternalRebellionLord(Map map)
+    {
+        List<Verse.AI.Group.Lord> lords = map?.lordManager?.lords;
+        if (lords == null || lords.Count == 0) return false;
+        bool checkSlave = ModsConfig.IdeologyActive;
+        for (int i = 0; i < lords.Count; i++)
+        {
+            Verse.AI.Group.LordJob job = lords[i]?.LordJob;
+            if (job is LordJob_PrisonBreak || (checkSlave && job is LordJob_SlaveRebellion))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     internal static void PopulatePlayerHostilesForTick(Map map, MapSpatialCache.MapData data)
     {
         Faction player = Faction.OfPlayerSilentFail;
@@ -2650,26 +2667,31 @@ public static class FastWorkAndSearchPatches
         HashSet<IAttackTarget> facHostiles = atc.TargetsHostileToFaction(player);
         HashSet<Pawn> aggro = AttackCacheAggroPawns(atc);
         HashSet<Pawn> factionless = AttackCacheFactionless(atc);
-        IReadOnlyList<Pawn> allMapPawns = map.mapPawns.AllPawnsSpawned;
-        bool hasInternalRebellion = false;
-        if (map.mapPawns.PrisonersOfColonySpawnedCount > 0 || ModsConfig.IdeologyActive)
+        List<Verse.AI.Group.Lord> lords = map.lordManager?.lords;
+        bool checkSlave = ModsConfig.IdeologyActive;
+        int rebellionPawnCap = 0;
+        if (lords != null && lords.Count > 0)
         {
-            for (int i = 0; i < allMapPawns.Count; i++)
+            for (int i = 0; i < lords.Count; i++)
             {
-                Pawn mp = allMapPawns[i];
-                if (mp != null && (PrisonBreakUtility.IsPrisonBreaking(mp) || (ModsConfig.IdeologyActive && SlaveRebellionUtility.IsRebelling(mp))))
+                Verse.AI.Group.Lord lord = lords[i];
+                Verse.AI.Group.LordJob job = lord?.LordJob;
+                if (job is LordJob_PrisonBreak || (checkSlave && job is LordJob_SlaveRebellion))
                 {
-                    hasInternalRebellion = true;
-                    break;
+                    rebellionPawnCap += lord.ownedPawns?.Count ?? 0;
                 }
             }
         }
-        int maxPossible = facHostiles.Count + aggro.Count + factionless.Count + (hasInternalRebellion ? allMapPawns.Count : 0);
+        int maxPossible = facHostiles.Count + aggro.Count + factionless.Count + rebellionPawnCap;
         if (maxPossible == 0)
         {
             data.PlayerHasZeroHostiles = true;
             data.HasActiveThreatToPlayer = false;
             data.PlayerHostileCount = 0;
+            data.HostileMinX = int.MaxValue;
+            data.HostileMaxX = int.MinValue;
+            data.HostileMinZ = int.MaxValue;
+            data.HostileMaxZ = int.MinValue;
             return;
         }
 
@@ -2727,23 +2749,30 @@ public static class FastWorkAndSearchPatches
             if (p.z > maxZ) maxZ = p.z;
             arr[n++] = new MapSpatialCache.HostileEntry { Pos = p, Thing = pwn };
         }
-        if (hasInternalRebellion)
+        if (rebellionPawnCap > 0 && lords != null)
         {
-            for (int i = 0; i < allMapPawns.Count; i++)
+            for (int l = 0; l < lords.Count; l++)
             {
-                Pawn pwn = allMapPawns[i];
-                if (pwn == null || !pwn.Spawned || facHostiles.Contains(pwn) || aggro.Contains(pwn) || factionless.Contains(pwn)) continue;
-                if (!PrisonBreakUtility.IsPrisonBreaking(pwn) && !(ModsConfig.IdeologyActive && SlaveRebellionUtility.IsRebelling(pwn))) continue;
-                if (!anyActiveThreat && GenHostility.IsActiveThreatToPlayer(pwn))
+                Verse.AI.Group.Lord lord = lords[l];
+                Verse.AI.Group.LordJob job = lord?.LordJob;
+                if (job is not LordJob_PrisonBreak && !(checkSlave && job is LordJob_SlaveRebellion)) continue;
+                List<Pawn> owned = lord.ownedPawns;
+                if (owned == null) continue;
+                for (int i = 0; i < owned.Count; i++)
                 {
-                    anyActiveThreat = true;
+                    Pawn pwn = owned[i];
+                    if (pwn == null || !pwn.Spawned || pwn.Map != map || facHostiles.Contains(pwn) || aggro.Contains(pwn) || factionless.Contains(pwn)) continue;
+                    if (!anyActiveThreat && GenHostility.IsActiveThreatToPlayer(pwn))
+                    {
+                        anyActiveThreat = true;
+                    }
+                    IntVec3 p = pwn.Position;
+                    if (p.x < minX) minX = p.x;
+                    if (p.x > maxX) maxX = p.x;
+                    if (p.z < minZ) minZ = p.z;
+                    if (p.z > maxZ) maxZ = p.z;
+                    arr[n++] = new MapSpatialCache.HostileEntry { Pos = p, Thing = pwn };
                 }
-                IntVec3 p = pwn.Position;
-                if (p.x < minX) minX = p.x;
-                if (p.x > maxX) maxX = p.x;
-                if (p.z < minZ) minZ = p.z;
-                if (p.z > maxZ) maxZ = p.z;
-                arr[n++] = new MapSpatialCache.HostileEntry { Pos = p, Thing = pwn };
             }
         }
 
@@ -2752,6 +2781,10 @@ public static class FastWorkAndSearchPatches
         if (n == 0)
         {
             data.PlayerHasZeroHostiles = true;
+            data.HostileMinX = int.MaxValue;
+            data.HostileMaxX = int.MinValue;
+            data.HostileMinZ = int.MaxValue;
+            data.HostileMaxZ = int.MinValue;
         }
         else
         {
@@ -3687,30 +3720,87 @@ public static class FastWorkAndSearchPatches
         Map map = pawn.Map;
         Danger maxDanger = pawn.NormalMaxDanger();
         bool useShared = !_sharedGrowBufferInUse;
+        ThingDef savedWanted = GrowerWantedPlantDef(null);
         List<IntVec3> cellBuf = useShared ? SharedGrowCellsBuffer : new List<IntVec3>(256);
         List<int> segBuf = useShared ? SharedGrowSegmentBoundaries : new List<int>(16);
         cellBuf.Clear();
         segBuf.Clear();
 
-        List<Building_PlantGrower> growers = MapSpatialCache.EnsurePlantGrowers(map);
-        if (growers != null && growers.Count > 0)
+        try
         {
-            for (int i = 0; i < growers.Count; i++)
+            List<Building_PlantGrower> growers = MapSpatialCache.EnsurePlantGrowers(map);
+            if (growers != null && growers.Count > 0)
             {
-                Building_PlantGrower pg = growers[i];
-                if (pg == null || pg.Destroyed || !pg.Spawned) continue;
-                if (!CallGrowerExtraRequirements(__instance, pg, pawn) || pg.IsForbidden(pawn) || !pawn.CanReach(pg, PathEndMode.OnCell, maxDanger) || pg.IsBurning())
+                for (int i = 0; i < growers.Count; i++)
+                {
+                    Building_PlantGrower pg = growers[i];
+                    if (pg == null || pg.Destroyed || !pg.Spawned) continue;
+                    GrowerWantedPlantDef(null) = null;
+                    if (!CallGrowerExtraRequirements(__instance, pg, pawn) || pg.IsForbidden(pawn) || !pawn.CanReach(pg, PathEndMode.OnCell, maxDanger) || pg.IsBurning())
+                    {
+                        continue;
+                    }
+                    int before = cellBuf.Count;
+                    bool isVanillaGrowerClass = pg.GetType() == typeof(Building_PlantGrower);
+                    ThingDef wanted = isSow
+                        ? (GrowerWantedPlantDef(null) ?? ((IPlantToGrowSettable)pg).GetPlantDefToGrow())
+                        : ((IPlantToGrowSettable)pg).GetPlantDefToGrow();
+                    foreach (IntVec3 c in pg.OccupiedRect())
+                    {
+                        if (!isVanillaGrowerClass || FilterGrowCell(c, map, wanted, isHarvest, isSow, checkSeasonPerCell: false))
+                        {
+                            cellBuf.Add(c);
+                        }
+                    }
+                    if (cellBuf.Count > before)
+                    {
+                        segBuf.Add(cellBuf.Count);
+                    }
+                }
+            }
+
+            List<Zone> zones = map.zoneManager.AllZones;
+            if (zones.Count > 0)
+            {
+                map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+            }
+            for (int i = 0; i < zones.Count; i++)
+            {
+                if (zones[i] is not Zone_Growing growZone) continue;
+                List<IntVec3> zCells = growZone.cells;
+                if (zCells.Count == 0) continue;
+
+                GrowerWantedPlantDef(null) = null;
+                if (!CallGrowerExtraRequirements(__instance, growZone, pawn) || growZone.ContainsStaticFire)
                 {
                     continue;
                 }
-                int before = cellBuf.Count;
-                bool isVanillaGrowerClass = pg.GetType() == typeof(Building_PlantGrower);
-                ThingDef wanted = isSow
-                    ? (GrowerWantedPlantDef(null) ?? ((IPlantToGrowSettable)pg).GetPlantDefToGrow())
-                    : ((IPlantToGrowSettable)pg).GetPlantDefToGrow();
-                foreach (IntVec3 c in pg.OccupiedRect())
+
+                // [H-4] Never reject an entire Zone_Growing based on zCells[0]'s reachability or temperature alone:
+                // if a greenhouse wall or cold room covers zCells[0], check whether any cell in the zone is reachable and in growth season!
+                bool anyReachable = false;
+                for (int r = 0; r < zCells.Count; r++)
                 {
-                    if (!isVanillaGrowerClass || FilterGrowCell(c, map, wanted, isHarvest, isSow, checkSeasonPerCell: false))
+                    if (pawn.CanReach(zCells[r], PathEndMode.OnCell, maxDanger))
+                    {
+                        anyReachable = true;
+                        break;
+                    }
+                }
+                if (!anyReachable)
+                {
+                    continue;
+                }
+
+                bool isVanillaZoneClass = growZone.GetType() == typeof(Zone_Growing);
+                ThingDef wanted = isSow
+                    ? (GrowerWantedPlantDef(null) ?? ((IPlantToGrowSettable)growZone).GetPlantDefToGrow())
+                    : ((IPlantToGrowSettable)growZone).GetPlantDefToGrow();
+                int before = cellBuf.Count;
+                for (int j = 0; j < zCells.Count; j++)
+                {
+                    IntVec3 c = zCells[j];
+                    if (!isVanillaZoneClass || FilterGrowCell(c, map, wanted, isHarvest, isSow, checkSeasonPerCell: true))
                     {
                         cellBuf.Add(c);
                     }
@@ -3721,58 +3811,13 @@ public static class FastWorkAndSearchPatches
                 }
             }
         }
-
-        List<Zone> zones = map.zoneManager.AllZones;
-        if (zones.Count > 0)
+        finally
         {
-            map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
-        }
-        for (int i = 0; i < zones.Count; i++)
-        {
-            if (zones[i] is not Zone_Growing growZone) continue;
-            List<IntVec3> zCells = growZone.cells;
-            if (zCells.Count == 0) continue;
-
-            if (!CallGrowerExtraRequirements(__instance, growZone, pawn) || growZone.ContainsStaticFire)
-            {
-                continue;
-            }
-
-            // [H-4] Never reject an entire Zone_Growing based on zCells[0]'s reachability or temperature alone:
-            // if a greenhouse wall or cold room covers zCells[0], check whether any cell in the zone is reachable and in growth season!
-            bool anyReachable = false;
-            for (int r = 0; r < zCells.Count; r++)
-            {
-                if (pawn.CanReach(zCells[r], PathEndMode.OnCell, maxDanger))
-                {
-                    anyReachable = true;
-                    break;
-                }
-            }
-            if (!anyReachable)
-            {
-                continue;
-            }
-
-            ThingDef wanted = growZone.GetPlantDefToGrow();
-            int before = cellBuf.Count;
-            for (int j = 0; j < zCells.Count; j++)
-            {
-                IntVec3 c = zCells[j];
-                if (FilterGrowCell(c, map, wanted, isHarvest, isSow, checkSeasonPerCell: true))
-                {
-                    cellBuf.Add(c);
-                }
-            }
-            if (cellBuf.Count > before)
-            {
-                segBuf.Add(cellBuf.Count);
-            }
+            GrowerWantedPlantDef(null) = useShared ? null : savedWanted;
         }
 
         if (useShared)
         {
-            GrowerWantedPlantDef(null) = null;
             __result = SharedGrowEnumerable;
         }
         else
@@ -4818,7 +4863,7 @@ public static class FastWorkAndSearchPatches
         if (hostiles.Count == 0 &&
             AttackCacheAggroPawns(atc).Count == 0 &&
             AttackCacheFactionless(atc).Count == 0 &&
-            !(fac == Faction.OfPlayer && (map.mapPawns.PrisonersOfColonySpawnedCount > 0 || ModsConfig.IdeologyActive)))
+            !(fac == Faction.OfPlayer && HasActiveInternalRebellionLord(map)))
         {
             __result = false;
             return false;
@@ -4831,15 +4876,23 @@ public static class FastWorkAndSearchPatches
         }
 
         MapSpatialCache.MapData data = MapSpatialCache.GetOrCreate(map);
-        if (maxDistance > 0f && maxDistance < 5000f && fac == Faction.OfPlayer && data != null && data.PreparedTick == ticksGame)
+        if (fac == Faction.OfPlayer && data != null && data.PreparedTick == ticksGame)
         {
-            int rad = (int)Math.Ceiling(maxDistance);
-            IntVec3 pPos = pawn.Position;
-            if (pPos.x < data.HostileMinX - rad || pPos.x > data.HostileMaxX + rad ||
-                pPos.z < data.HostileMinZ - rad || pPos.z > data.HostileMaxZ + rad)
+            if (data.PlayerHasZeroHostiles)
             {
                 __result = false;
                 return false;
+            }
+            if (maxDistance > 0f && maxDistance < 5000f)
+            {
+                int rad = (int)Math.Ceiling(maxDistance);
+                IntVec3 pPos = pawn.Position;
+                if (pPos.x < data.HostileMinX - rad || pPos.x > data.HostileMaxX + rad ||
+                    pPos.z < data.HostileMinZ - rad || pPos.z > data.HostileMaxZ + rad)
+                {
+                    __result = false;
+                    return false;
+                }
             }
         }
 
