@@ -76,7 +76,7 @@ public class RimTurboSettings : ModSettings
             {
                 RimTurboMod.OptimizationsActive = enableOptimizations;
             }
-            Core.TurboSpinPool.ApplyRuntimeOptimizationState(enableOptimizations && RimTurboMod.OptimizationsActive);
+            Core.TurboSpinPool.ApplyRuntimeOptimizationState(enableOptimizations && enableParallelTicking && maxWorkerThreads != 1 && RimTurboMod.OptimizationsActive);
             if (!enableOptimizations)
             {
                 ColonistBarGrouping.ResetAll();
@@ -84,10 +84,15 @@ public class RimTurboSettings : ModSettings
             ColonistBarGrouping.MarkColonistsDirtySafe();
         }
         listing.GapLine();
+        bool prevParallel = enableParallelTicking;
         listing.CheckboxLabeled(
             WorkAutoAssigner.Tr("RimTurbo_Settings_Parallel", "Multi-Core Parallel Pre-Tick & Pawn Subsystem Batching"),
             ref enableParallelTicking,
             WorkAutoAssigner.Tr("RimTurbo_Settings_ParallelDesc", "Parallelizes thread-safe pawn & map computations across CPU cores (e.g. 14600KF P-cores) with deterministic commit."));
+        if (prevParallel != enableParallelTicking)
+        {
+            Core.TurboSpinPool.ApplyRuntimeOptimizationState(enableOptimizations && enableParallelTicking && maxWorkerThreads != 1 && RimTurboMod.OptimizationsActive);
+        }
         listing.CheckboxLabeled(
             WorkAutoAssigner.Tr("RimTurbo_Settings_Stats", "Dirty-Tracked / Same-Tick Stat Value Cache"),
             ref enableStatCaching,
@@ -206,7 +211,12 @@ public class RimTurboSettings : ModSettings
                     maxWorkerThreads,
                     maxWorkerThreads - 1));
         listing.Label(threadLabel);
+        int prevMaxThreads = maxWorkerThreads;
         maxWorkerThreads = Mathf.RoundToInt(listing.Slider(maxWorkerThreads, 0f, maxTotalThreads));
+        if (prevMaxThreads != maxWorkerThreads)
+        {
+            Core.TurboSpinPool.ApplyRuntimeOptimizationState(enableOptimizations && enableParallelTicking && maxWorkerThreads != 1 && RimTurboMod.OptimizationsActive);
+        }
         _lastViewHeight = listing.CurHeight + 12f;
         listing.End();
         Widgets.EndScrollView();

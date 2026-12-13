@@ -52,7 +52,17 @@ $backupRoot = Join-Path $safeWorkingDir ".rimturbo-workshop-dev-backup"
 $backupItemsDir = Join-Path $backupRoot "items"
 $markerPath = Join-Path $backupRoot "modroot.txt"
 
-# Ensure BOTH PowerShell's $PWD and the Win32 process CurrentDirectory handle are outside $ModRoot and $backupRoot
+$origCallerLocation = (Get-Location).Path
+function Restore-CallerLocation {
+    if (-not [string]::IsNullOrWhiteSpace($origCallerLocation) -and (Test-Path -LiteralPath $origCallerLocation)) {
+        try {
+            Set-Location -LiteralPath $origCallerLocation
+            [System.IO.Directory]::SetCurrentDirectory($origCallerLocation)
+        } catch {}
+    }
+}
+
+# Ensure BOTH PowerShell's $PWD and the Win32 process CurrentDirectory handle are outside $ModRoot and $backupRoot during staging
 Set-Location -LiteralPath $env:TEMP
 [System.IO.Directory]::SetCurrentDirectory($env:TEMP)
 
@@ -285,6 +295,7 @@ if ($RestoreDev) {
         Write-Host ""
         [void](Read-Host "Нажмите [Enter], чтобы закрыть окно")
     }
+    Restore-CallerLocation
     exit 0
 }
 
@@ -512,6 +523,7 @@ Write-Pass "Check 12/12: Steam Workshop BBCode descriptions (RU, EN & ZH) and ch
 
 if ($ValidateOnly) {
     Write-Host "`nAll 12 Steam Workshop pre-flight checks PASSED!" -ForegroundColor Green
+    Restore-CallerLocation
     exit 0
 }
 
@@ -670,3 +682,4 @@ if ($InteractiveUpload) {
         Restore-DevWorkspace
     }
 }
+Restore-CallerLocation

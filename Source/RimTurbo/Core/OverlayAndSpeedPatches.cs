@@ -170,6 +170,7 @@ public static class OverlayAndSpeedPatches
         public int ThingId;
         public int Version;
         public int ExpireFrame;
+        public bool StackOfOne;
         public Texture Icon;
         public Material Mat;
         public Color Color;
@@ -886,6 +887,7 @@ public static class OverlayAndSpeedPatches
         if (!ReferenceEquals(slot.Thing, thing) ||
             slot.ThingId != thing.thingIDNumber ||
             slot.Version != ver ||
+            slot.StackOfOne != stackOfOne ||
             curFrame > slot.ExpireFrame ||
             curFrame < slot.ExpireFrame - 60)
         {
@@ -912,6 +914,7 @@ public static class OverlayAndSpeedPatches
             slot.ThingId = thing.thingIDNumber;
             slot.Version = ver;
             slot.ExpireFrame = curFrame + 60;
+            slot.StackOfOne = stackOfOne;
             slot.Icon = resolved;
             slot.Mat = mat;
             slot.Color = col;
@@ -1745,10 +1748,11 @@ public static class OverlayAndSpeedPatches
             int mIdx = cMap.Index;
             if ((uint)mIdx < (uint)MapCaravanLordCheckTick.Length)
             {
-                if (MapCaravanLordCheckTick[mIdx] != curTicks)
+                var lords = cMap.lordManager?.lords;
+                int lordStamp = (curTicks * 397) ^ (Time.frameCount << 12) ^ ((lords?.Count ?? 0) + 1);
+                if (MapCaravanLordCheckTick[mIdx] != lordStamp)
                 {
                     bool anyForming = false;
-                    var lords = cMap.lordManager?.lords;
                     if (lords != null)
                     {
                         for (int l = 0; l < lords.Count; l++)
@@ -1761,7 +1765,7 @@ public static class OverlayAndSpeedPatches
                         }
                     }
                     MapHasCaravanLord[mIdx] = anyForming;
-                    MapCaravanLordCheckTick[mIdx] = curTicks;
+                    MapCaravanLordCheckTick[mIdx] = lordStamp;
                 }
                 checkFormCaravan = MapHasCaravanLord[mIdx];
             }

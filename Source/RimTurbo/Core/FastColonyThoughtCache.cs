@@ -277,6 +277,7 @@ public static class FastColonyThoughtCache
                     ((ulong)(uint)(pos.z & 0x3FF) << 10) |
                     ((ulong)(byte)map.Index << 20) |
                     0x200000000UL;
+        int spaceEpoch = mData != null ? (mData.ObstacleEpoch + FastStatCache.CurrentEnvEpoch * 40503) : 0;
         int slotIdx = (int)(((key * 0x9E3779B97F4A7C15UL) >> 52) & 4095);
         if (ticksGame >= 0 && mData != null)
         {
@@ -290,7 +291,7 @@ public static class FastColonyThoughtCache
                 float cachedVal = cSlot.Value;
                 System.Threading.Thread.MemoryBarrier();
                 uint seq2 = System.Threading.Volatile.Read(ref cSlot.Seq);
-                if (seq1 == seq2 && k == key && ep == mData.ObstacleEpoch && FieldAccess.IsTickValid(ticksGame, exp, 180))
+                if (seq1 == seq2 && k == key && ep == spaceEpoch && FieldAccess.IsTickValid(ticksGame, exp, 180))
                 {
                     return cachedVal;
                 }
@@ -366,7 +367,7 @@ public static class FastColonyThoughtCache
             if ((cur & 1u) == 0u && System.Threading.Interlocked.CompareExchange(ref cSlot.Seq, cur + 1u, cur) == cur)
             {
                 cSlot.Key = key;
-                cSlot.Epoch = mData.ObstacleEpoch;
+                cSlot.Epoch = spaceEpoch;
                 cSlot.ExpireTick = ticksGame + 180;
                 cSlot.Value = val;
                 System.Threading.Volatile.Write(ref cSlot.Seq, cur + 2u);
@@ -392,6 +393,76 @@ public static class FastColonyThoughtCache
     }
 
     private static readonly int NumCellsObserve = GenRadial.NumCellsInRadius(5f);
+    [System.ThreadStatic]
+    private static Region[] _tObserveBfsQueue;
+    [System.ThreadStatic]
+    private static HashSet<int> _tObserveReachableRegionIds;
+
+    private static HashSet<int> CollectLocalObserveRegionIds(Map map, IntVec3 root)
+    {
+        HashSet<int> visited = _tObserveReachableRegionIds ??= new HashSet<int>(32);
+        visited.Clear();
+        Region startReg = root.GetRegion(map, RegionType.Set_Passable);
+        if (startReg == null) return visited;
+
+        Region[] queue = _tObserveBfsQueue ??= new Region[128];
+        int head = 0, tail = 0;
+        visited.Add(startReg.id);
+        queue[tail++] = startReg;
+
+        while (head < tail)
+        {
+            Region cur = queue[head++];
+            List<RegionLink> links = cur.links;
+            for (int i = 0; i < links.Count; i++)
+            {
+                Region next = links[i].GetOtherRegion(cur);
+                if (next == null || (next.type & RegionType.Set_Passable) == 0) continue;
+                if (!visited.Contains(next.id) && root.InHorDistOf(next.extentsClose.ClosestCellTo(root), 5f))
+                {
+                    visited.Add(next.id);
+                    if (tail >= queue.Length)
+                    {
+                        System.Array.Resize(ref queue, queue.Length * 2);
+                        _tObserveBfsQueue = queue;
+                    }
+                    queue[tail++] = next;
+                }
+            }
+        }
+        return visited;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsItemInObservedRegions(Thing item, Map map, RegionGrid rGrid, HashSet<int> visitedIds)
+    {
+        if (visitedIds.Count == 0) return false;
+        Region reg = rGrid.GetValidRegionAt_NoRebuild(item.Position);
+        if (reg != null && visitedIds.Contains(reg.id)) return true;
+
+        // Impassable / multi-tile artificial buildings register into touching passable regions (RegionListersUpdater.GetTouchableRegions)
+        CellRect occ = item.OccupiedRect();
+        CellRect rect = item.def.passability == Traversability.Impassable ? occ.ExpandedBy(1) : occ;
+        int sizeX = map.Size.x;
+        int sizeZ = map.Size.z;
+        for (int z = rect.minZ; z <= rect.maxZ; z++)
+        {
+            if ((uint)z >= (uint)sizeZ) continue;
+            for (int x = rect.minX; x <= rect.maxX; x++)
+            {
+                if ((uint)x >= (uint)sizeX) continue;
+                IntVec3 cell = new IntVec3(x, 0, z);
+                Region adjReg = rGrid.GetValidRegionAt_NoRebuild(cell);
+                if (adjReg != null && visitedIds.Contains(adjReg.id) &&
+                    (occ.Contains(cell) ||
+                     ReachabilityImmediate.CanReachImmediate(cell, item, map, Verse.AI.PathEndMode.Touch, null)))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 
     internal static void EnsureWorkerPreObserveCapacity(int count)
     {
@@ -452,7 +523,7 @@ public static class FastColonyThoughtCache
             {
                 Thing item = list[j];
                 if (item == null || item.Position != c) continue;
-                if (item is not Corpse && !(item.def.building != null && !item.def.building.isNaturalRock && item is IObservedThoughtGiver))
+                if (item is not Corpse && !(item.def.IsBuildingArtificial && item is IObservedThoughtGiver))
                 {
                     continue;
                 }
@@ -533,16 +604,13 @@ public static class FastColonyThoughtCache
                     }
                     map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
                     RegionGrid rGridPre = map.regionGrid;
-                    Room pawnRoomPre = rGridPre.GetValidRegionAt_NoRebuild(root)?.Room;
+                    HashSet<int> localRegsPre = CollectLocalObserveRegionIds(map, root);
                     Thing[] cands = pre.Candidates;
                     for (int i = 0; i < cCount; i++)
                     {
                         Thing item = cands[i];
                         if (item == null || !item.Spawned || item.Map != map) continue;
-                        IntVec3 c = item.Position;
-                        Room itemRoom = rGridPre.GetValidRegionAt_NoRebuild(c)?.Room;
-                        if (itemRoom != pawnRoomPre &&
-                            !map.reachability.CanReach(root, c, Verse.AI.PathEndMode.Touch, TraverseParms.For(TraverseMode.PassDoors)))
+                        if (!IsItemInObservedRegions(item, map, rGridPre, localRegsPre))
                         {
                             continue;
                         }
@@ -568,7 +636,7 @@ public static class FastColonyThoughtCache
 
         map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
         RegionGrid regionGrid = map.regionGrid;
-        Room pawnRoom = regionGrid.GetValidRegionAt_NoRebuild(root)?.Room;
+        HashSet<int> localRegs = null;
         bool anomalyActive = ModsConfig.AnomalyActive;
 
         IntVec3[] radial = GenRadial.RadialPattern;
@@ -603,7 +671,7 @@ public static class FastColonyThoughtCache
                     giver = corpse;
                     canGiveTerror = checkTerror;
                 }
-                else if (item.def.building != null && item.def.building.isNaturalRock == false)
+                else if (item.def.IsBuildingArtificial)
                 {
                     giver = item as IObservedThoughtGiver;
                     canGiveTerror = checkTerror && item.def.StatBaseDefined(StatDefOf.TerrorSource);
@@ -614,11 +682,10 @@ public static class FastColonyThoughtCache
                     continue;
                 }
 
-                // Exact visibility check matching vanilla PawnObserver.PossibleToObserve (skipFirstCell handles impassable graves/cages/platforms!)
+                // Exact visibility & 5-tile passable-region BFS check matching vanilla PawnObserver.ObserveSurroundingThings!
                 if (!GenSight.LineOfSight(c, root, map, skipFirstCell: true)) continue;
-                Room itemRoom = regionGrid.GetValidRegionAt_NoRebuild(c)?.Room;
-                if (itemRoom != pawnRoom &&
-                    !map.reachability.CanReach(root, c, Verse.AI.PathEndMode.Touch, TraverseParms.For(TraverseMode.PassDoors)))
+                localRegs ??= CollectLocalObserveRegionIds(map, root);
+                if (!IsItemInObservedRegions(item, map, regionGrid, localRegs))
                 {
                     continue;
                 }
@@ -802,6 +869,13 @@ public static class FastColonyThoughtCache
         ref MapColonyStats st = ref GetUpdatedMapStats(map, ticksGame);
         Pawn joy = st.FirstJoyousColonist;
         if (joy == p) joy = st.SecondJoyousColonist;
+        if (joy != null && (joy.Dead || !joy.Spawned || joy.Map != map || joy.Faction != Faction.OfPlayer || joy.story?.traits == null || !joy.story.traits.HasTrait(TraitDefOf.Joyous)))
+        {
+            st.ValidUntilTick = -1;
+            st = ref GetUpdatedMapStats(map, ticksGame);
+            joy = st.FirstJoyousColonist;
+            if (joy == p) joy = st.SecondJoyousColonist;
+        }
 
         if (joy == null)
         {
@@ -823,7 +897,7 @@ public static class FastColonyThoughtCache
         {
             return true;
         }
-        if (!p.IsColonist)
+        if (!p.IsColonist || !p.RaceProps.Humanlike)
         {
             __result = false;
             return false;
@@ -832,6 +906,12 @@ public static class FastColonyThoughtCache
 
         ref MapColonyStats st = ref GetUpdatedMapStats(map, ticksGame);
         EnsureBedroomStats(ref st, map, ticksGame);
+        if (st.BestBedroomOwner != null &&
+            (st.BestBedroomOwner.Dead || !st.BestBedroomOwner.Spawned || st.BestBedroomOwner.Map != map || st.BestBedroomOwner.HostFaction != null || st.BestBedroomOwner.ownership?.OwnedRoom != st.BestBedroom))
+        {
+            st.BedroomValidUntilTick = -1;
+            EnsureBedroomStats(ref st, map, ticksGame);
+        }
         if (st.BestBedroomOwner == null)
         {
             __result = false;
@@ -868,9 +948,19 @@ public static class FastColonyThoughtCache
         {
             return true;
         }
+        if (pawn.Faction == null || QuestUtility.IsQuestLodger(pawn))
+        {
+            __result = 0f;
+            return false;
+        }
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
-        long key = ((long)map.Index << 32) | (uint)pawn.Ideo.id;
+        // Non-zero bit 62 prevents (map.Index == 0, Ideo.id == 0) from colliding with __state == 0L sentinel,
+        // and encoding pawn.Faction.loadID prevents non-player factions sharing player Ideo from poisoning player colonists!
+        long key = (1L << 62) |
+                   (((long)(map.Index & 0x3FFF)) << 48) |
+                   (((long)(pawn.Faction.loadID & 0xFFFFFF)) << 24) |
+                   (uint)(pawn.Ideo.id & 0xFFFFFF);
         if (VeneratedCache.TryGetValue(key, out var entry) && FieldAccess.IsTickValid(ticksGame, entry.expireTick, 60))
         {
             __result = entry.density;

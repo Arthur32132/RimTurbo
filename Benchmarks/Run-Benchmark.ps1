@@ -99,10 +99,14 @@ $extraPrefsXml = if ($extraPrefsLines.Count -gt 0) { "`r`n" + ($extraPrefsLines 
 $renderTag = if ($Headless) { "headless" } elseif ($Windowed) { "windowed" } else { "fullloop" }
 $isFpsMode = ($Mode -eq "fps" -or $Mode -eq "fps_baseline")
 $autoSuffix = ""
-if ($isFpsMode -and -not $Tag) {
-    if ($Speed) { $autoSuffix += "_$Speed" }
-    if ($DisableOpt -and $Mode -ne "fps_baseline") { $autoSuffix += "_optoff" }
-    if ($ProfileOpt) { $autoSuffix += "_prof" }
+if (-not $Tag) {
+    if ($isFpsMode) {
+        if ($Speed) { $autoSuffix += "_$Speed" }
+        if ($DisableOpt -and $Mode -ne "fps_baseline") { $autoSuffix += "_optoff" }
+        if ($ProfileOpt) { $autoSuffix += "_prof" }
+    } elseif ($ProfileOpt) {
+        $autoSuffix += if ($Mode -eq "profile") { "_opt" } else { "_prof" }
+    }
 }
 $suffix = if ($Tag) { "_$Tag" } else { $autoSuffix }
 $outBase = Join-Path $resultsDir "${Mode}_${Save}_${renderTag}${suffix}"
@@ -143,10 +147,10 @@ if ($DisableOpt) {
 }
 
 if ($ProfileOpt) {
-    if (-not $DisableOpt -and $Mode -ne "fps_baseline") {
+    if (-not $DisableOpt -and $Mode -ne "fps_baseline" -and $Mode -ne "baseline") {
         $argList += "-rimturbo-opt"
     }
-    if ($isFpsMode) {
+    if ($Mode -ne "profile") {
         $argList += "-rimturbo-profile"
     }
 }
@@ -198,8 +202,8 @@ try {
 }
 finally {
     $sw.Stop()
-    if ($createdHarmonyJunction -and (Test-Path $tempHarmonyJunction)) {
-        cmd /c rmdir "$tempHarmonyJunction" | Out-Null
+    if ($createdHarmonyJunction -and (Test-Path -LiteralPath $tempHarmonyJunction)) {
+        try { (Get-Item -LiteralPath $tempHarmonyJunction -Force).Delete() } catch { Remove-Item -LiteralPath $tempHarmonyJunction -Force -ErrorAction SilentlyContinue }
     }
 }
 Start-Sleep -Milliseconds 1200

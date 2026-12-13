@@ -962,8 +962,6 @@ public static class SpatialChunkIndex
         bool hasFog = fogGrid.IsCreated;
         NativeArray<float> depthGrid = map.snowGrid != null ? FieldAccess.SnowGridDepths(map.snowGrid) : default;
         bool hasDepthGrid = depthGrid.IsCreated;
-        NativeArray<float> sandDepthGrid = (ModsConfig.OdysseyActive && map.sandGrid != null) ? FieldAccess.SandGridDepthGrid(map.sandGrid) : default;
-        bool hasSandGrid = sandDepthGrid.IsCreated;
         int mapSizeZ = grid.MapSizeZ;
 
         int vMinX = viewRect.minX;
@@ -999,15 +997,9 @@ public static class SpatialChunkIndex
             if ((uint)cellIdx >= (uint)numCells) continue;
 
             if (hasFog && !def.seeThroughFog && fogGrid.IsSet(cellIdx)) continue;
-            if (def.hideAtSnowOrSandDepth < 1f)
+            if (def.hideAtSnowOrSandDepth < 1f && hasDepthGrid && depthGrid[cellIdx] > def.hideAtSnowOrSandDepth)
             {
-                float buildup = hasDepthGrid ? depthGrid[cellIdx] : 0f;
-                if (hasSandGrid)
-                {
-                    float sd = sandDepthGrid[cellIdx];
-                    if (sd > buildup) buildup = sd;
-                }
-                if (buildup > def.hideAtSnowOrSandDepth) continue;
+                continue;
             }
 
             bool shouldDraw = def.drawOffscreen || (!viewEmpty && viewRect.Overlaps(thing.OccupiedDrawRect()));
@@ -1067,15 +1059,9 @@ public static class SpatialChunkIndex
 
                         ThingDef def = thing.def;
                         if (hasFog && !def.seeThroughFog && fogGrid.IsSet(cellIdx)) continue;
-                        if (def.hideAtSnowOrSandDepth < 1f)
+                        if (def.hideAtSnowOrSandDepth < 1f && hasDepthGrid && depthGrid[cellIdx] > def.hideAtSnowOrSandDepth)
                         {
-                            float buildup = hasDepthGrid ? depthGrid[cellIdx] : 0f;
-                            if (hasSandGrid)
-                            {
-                                float sd = sandDepthGrid[cellIdx];
-                                if (sd > buildup) buildup = sd;
-                            }
-                            if (buildup > def.hideAtSnowOrSandDepth) continue;
+                            continue;
                         }
 
                         GraphicData gd = def.graphicData;
@@ -1260,33 +1246,66 @@ public static class SpatialChunkIndex
     {
         if (collection is List<Thing> lt)
         {
+            Map inferred = null;
             int lim = lt.Count < 8 ? lt.Count : 8;
             for (int i = 0; i < lim; i++)
             {
                 Thing t = lt[i];
-                if (t != null && t.Spawned && t.Map != null) return t.Map;
+                if (t != null && t.Spawned && t.Map != null) { inferred = t.Map; break; }
             }
-            return null;
+            if (inferred == null) return null;
+            if (IsMapManagedCollection(inferred, lt)) return inferred;
+            ReadOnlySpan<Thing> span = CollectionsMarshal.AsSpan(lt);
+            for (int i = 0; i < span.Length; i++)
+            {
+                Thing t = span[i];
+                if (t != null)
+                {
+                    Map tm = t.Spawned ? t.Map : t.MapHeld;
+                    if (tm != null && tm != inferred) return null;
+                }
+            }
+            return inferred;
         }
         if (collection is HashSet<Thing> hs)
         {
+            Map inferred = null;
             int seen = 0;
             foreach (Thing t in hs)
             {
-                if (t != null && t.Spawned && t.Map != null) return t.Map;
+                if (t != null && t.Spawned && t.Map != null) { inferred = t.Map; break; }
                 if (++seen >= 8) break;
             }
-            return null;
+            if (inferred == null) return null;
+            if (IsMapManagedCollection(inferred, hs)) return inferred;
+            foreach (Thing t in hs)
+            {
+                if (t != null)
+                {
+                    Map tm = t.Spawned ? t.Map : t.MapHeld;
+                    if (tm != null && tm != inferred) return null;
+                }
+            }
+            return inferred;
         }
         if (collection is List<Building> lb)
         {
+            Map inferred = null;
             int lim = lb.Count < 8 ? lb.Count : 8;
             for (int i = 0; i < lim; i++)
             {
                 Building b = lb[i];
-                if (b != null && b.Spawned && b.Map != null) return b.Map;
+                if (b != null && b.Spawned && b.Map != null) { inferred = b.Map; break; }
             }
-            return null;
+            if (inferred == null) return null;
+            if (IsMapManagedCollection(inferred, lb)) return inferred;
+            ReadOnlySpan<Building> span = CollectionsMarshal.AsSpan(lb);
+            for (int i = 0; i < span.Length; i++)
+            {
+                Building b = span[i];
+                if (b != null && b.Map != null && b.Map != inferred) return null;
+            }
+            return inferred;
         }
         return null;
     }

@@ -14272,6 +14272,126 @@ public static class BenchmarkRunner
                 _errorCount == errBefore64 && ok64,
                 $"{details64}, ErrorsDelta={_errorCount - errBefore64}");
 
+            // Test 65: Cross-Audit Hardening — PawnCapacities Defer Unwind, Reservation Worker Defer & _version ABA,
+            //          WorkerThreadSafetyAuditor Polymorphic/Stateful Guards, BuildReachKey 32-bit Non-Collision & IdeoStyleTracker.CopyTo Invalidation
+            int errBefore65 = _errorCount;
+            bool ok65 = false;
+            string details65 = "";
+            {
+                bool capUnwindOk = false;
+                bool resDeferAndAbaOk = false;
+                bool auditorGuardsOk = false;
+                bool reachKeyDistinctOk = false;
+                bool styleReformInvalidatedOk = false;
+
+                Pawn testPawn65 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p != null && !p.Dead && !p.Downed && p.health?.capacities != null);
+                if (testPawn65 != null)
+                {
+                    // 65a. PawnCapacitiesHandler.GetLevel unwind on DeferToMainThreadSignal must NOT latch 0.0f CacheStatus.Cached
+                    float baseConsc = testPawn65.health.capacities.GetLevel(PawnCapacityDefOf.Consciousness);
+                    if (ModsConfig.BiotechActive && testPawn65.genes != null)
+                    {
+                        testPawn65.health.capacities.Notify_CapacityLevelsDirty();
+                        FieldAccess.GeneTrackerCachedGenes(testPawn65.genes) = null;
+                        bool sawDefer = false;
+                        ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
+                        try
+                        {
+                            _ = testPawn65.health.capacities.GetLevel(PawnCapacityDefOf.Consciousness);
+                        }
+                        catch (Exception ex) when (ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal))
+                        {
+                            sawDefer = true;
+                        }
+                        finally
+                        {
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
+                        }
+                        float recoveredConsc = testPawn65.health.capacities.GetLevel(PawnCapacityDefOf.Consciousness);
+                        capUnwindOk = sawDefer && recoveredConsc > 0.1f && Math.Abs(recoveredConsc - baseConsc) < 0.001f;
+                    }
+                    else
+                    {
+                        capUnwindOk = baseConsc > 0.1f;
+                    }
+
+                    // 65b. FastReservationCache worker defer on reserved target (prevents tmpReservers race) + List._version ABA invalidation
+                    IntVec3 cellA = testPawn65.Position;
+                    IntVec3 cellB = cellA.x + 1 < map.Size.x ? new IntVec3(cellA.x + 1, 0, cellA.z) : new IntVec3(cellA.x - 1, 0, cellA.z);
+                    Job dummyJob65 = JobMaker.MakeJob(JobDefOf.Wait, 10);
+                    ReservationManager rm65 = map.reservationManager;
+                    bool reservedA = rm65.Reserve(testPawn65, dummyJob65, cellA);
+                    if (reservedA)
+                    {
+                        FastReservationCache.EnsureCleanOnMainThread(map);
+                        bool unreservedFastOnWorker = false;
+                        bool reservedDeferredOnWorker = false;
+                        ParallelPreTickEngine.SimulateWorkerDeferForTest = true;
+                        try
+                        {
+                            if (!rm65.IsReserved(cellB))
+                            {
+                                unreservedFastOnWorker = rm65.CanReserve(testPawn65, cellB);
+                            }
+                            else
+                            {
+                                unreservedFastOnWorker = true;
+                            }
+                            _ = rm65.CanReserve(testPawn65, cellA);
+                        }
+                        catch (Exception ex) when (ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal))
+                        {
+                            reservedDeferredOnWorker = true;
+                        }
+                        finally
+                        {
+                            ParallelPreTickEngine.SimulateWorkerDeferForTest = false;
+                        }
+
+                        // ABA test: release cellA and reserve cellB (net Count delta == 0, _version += 2) -> IsReserved(cellA) must be false!
+                        rm65.Release(cellA, testPawn65, dummyJob65);
+                        bool reservedB = rm65.Reserve(testPawn65, dummyJob65, cellB);
+                        bool abaClean = !rm65.IsReserved(cellA) && (!reservedB || rm65.IsReserved(cellB));
+                        if (reservedB) rm65.Release(cellB, testPawn65, dummyJob65);
+                        resDeferAndAbaOk = unreservedFastOnWorker && reservedDeferredOnWorker && abaClean;
+                    }
+                }
+
+                // 65c. WorkerThreadSafetyAuditor rejects polymorphic CompStatOffsetBase / StatPart_ContentsBeauty
+                bool compOffsetsUnsafe = !WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(typeof(StatWorker_PossibleCompOffsets), out _);
+                bool contentsBeautyUnsafe = !WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(typeof(StatPart_ContentsBeauty), out _);
+                bool qualitySafe = WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(typeof(StatPart_Quality), out _);
+                auditorGuardsOk = compOffsetsUnsafe && contentsBeautyUnsafe && qualitySafe;
+
+                // 65d. BuildReachKey 32-bit startRegId (>= 1M) & flag non-collision
+                TraverseParms tpA = TraverseParms.For(TraverseMode.ByPawn, Danger.Deadly, canBashDoors: false);
+                TraverseParms tpB = TraverseParms.For(TraverseMode.ByPawn, Danger.Deadly, canBashDoors: true);
+                ulong rk1 = FastWorkAndSearchPatches.BuildReachKey(map, 0x00100005, 0x80123456u, PathEndMode.Touch, tpA);
+                ulong rk2 = FastWorkAndSearchPatches.BuildReachKey(map, 0x00200005, 0x80123456u, PathEndMode.Touch, tpA);
+                ulong rk3 = FastWorkAndSearchPatches.BuildReachKey(map, 0x00100005, 0x80123456u, PathEndMode.Touch, tpB);
+                reachKeyDistinctOk = rk1 != 0UL && rk2 != 0UL && rk3 != 0UL && rk1 != rk2 && rk1 != rk3 && rk2 != rk3;
+
+                // 65e. Fluid Ideoligion reform (IdeoStyleTracker.CopyTo) invalidates MapSpatialCache StyleEpoch
+                MapSpatialCache.MapData md65 = MapSpatialCache.GetOrCreate(map);
+                if (ModsConfig.IdeologyActive && Find.IdeoManager?.IdeosListForReading?.Count > 0 && md65 != null)
+                {
+                    Ideo sampleIdeo = Find.IdeoManager.IdeosListForReading[0];
+                    int epochBefore = md65.StyleEpoch;
+                    sampleIdeo.style.CopyTo(sampleIdeo.style);
+                    styleReformInvalidatedOk = md65.StyleEpoch != epochBefore;
+                }
+                else
+                {
+                    styleReformInvalidatedOk = true;
+                }
+
+                ok65 = capUnwindOk && resDeferAndAbaOk && auditorGuardsOk && reachKeyDistinctOk && styleReformInvalidatedOk;
+                details65 = $"CapUnwind={capUnwindOk}, ResDeferAndAba={resDeferAndAbaOk}, AuditorGuards={auditorGuardsOk}, ReachKey32={reachKeyDistinctOk}, StyleReform={styleReformInvalidatedOk}";
+            }
+            RecordTest("65_CrossAuditCapacitiesDeferReservationRaceReachKeyAndStyleReform",
+                _errorCount == errBefore65 && ok65,
+                $"{details65}, ErrorsDelta={_errorCount - errBefore65}");
+
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
             List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();
@@ -14377,12 +14497,15 @@ public static class BenchmarkRunner
                 {
                     string enXmlPath = Path.Combine(modPack.RootDir, "Languages", "English", "Keyed", "RimTurbo_Keys.xml");
                     string ruXmlPath = Path.Combine(modPack.RootDir, "Languages", "Russian", "Keyed", "RimTurbo_Keys.xml");
-                    if (File.Exists(enXmlPath) && File.Exists(ruXmlPath))
+                    string zhXmlPath = Path.Combine(modPack.RootDir, "Languages", "ChineseSimplified", "Keyed", "RimTurbo_Keys.xml");
+                    HashSet<string> zhKeys = new(StringComparer.Ordinal);
+                    if (File.Exists(enXmlPath) && File.Exists(ruXmlPath) && File.Exists(zhXmlPath))
                     {
                         ReadLanguageDataElementNames(enXmlPath, enKeys);
                         ReadLanguageDataElementNames(ruXmlPath, ruKeys);
+                        ReadLanguageDataElementNames(zhXmlPath, zhKeys);
                         _liveXmlKeyCount = enKeys.Count;
-                        _liveXmlParityOk = _liveXmlKeyCount >= 18 && enKeys.SetEquals(ruKeys);
+                        _liveXmlParityOk = _liveXmlKeyCount >= 18 && enKeys.SetEquals(ruKeys) && enKeys.SetEquals(zhKeys);
                     }
                 }
 
@@ -15339,20 +15462,15 @@ public static class BenchmarkRunner
 
     private static void ReadLanguageDataElementNames(string path, HashSet<string> target)
     {
-        foreach (string rawLine in File.ReadAllLines(path, Encoding.UTF8))
+        var xmlDoc = new System.Xml.XmlDocument();
+        xmlDoc.Load(path);
+        var root = xmlDoc.DocumentElement;
+        if (root == null) return;
+        foreach (System.Xml.XmlNode node in root.ChildNodes)
         {
-            string line = rawLine.Trim();
-            if (!line.StartsWith('<') || line.StartsWith("<?", StringComparison.Ordinal) ||
-                line.StartsWith("<!", StringComparison.Ordinal) || line.StartsWith("</", StringComparison.Ordinal))
+            if (node.NodeType == System.Xml.XmlNodeType.Element && !string.IsNullOrEmpty(node.Name))
             {
-                continue;
-            }
-            int close = line.IndexOf('>');
-            if (close <= 1) continue;
-            string tag = line.Substring(1, close - 1).Trim().TrimEnd('/');
-            if (tag.Length > 0 && !tag.Equals("LanguageData", StringComparison.Ordinal))
-            {
-                target.Add(tag);
+                target.Add(node.Name);
             }
         }
     }

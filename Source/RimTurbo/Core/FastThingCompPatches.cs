@@ -13,18 +13,23 @@ public static class FastThingCompPatches
     private sealed class DefCompSchedule
     {
         public ThingDef Def;
+        public Type InstanceType;
         public int ExpectedCompCount;
+        public Type[] ExpectedCompTypes;
         public int[] TickIndices;
         public int[] TickIntervalIndices;
         public bool UsesBaseThingWithCompsTick;
         public bool UsesBaseThingWithCompsInterval;
         public bool UsesBaseUpdateRateTicks;
+        public bool UsesStandardIntervalClamp;
+        public int MinIntervalRate;
+        public int MaxIntervalRate;
     }
 
     private static readonly DefCompSchedule[] ByDefShortHash = new DefCompSchedule[65536];
     private static readonly ConcurrentDictionary<Type, bool> CompOverridesTick = new();
     private static readonly ConcurrentDictionary<Type, bool> CompOverridesTickInterval = new();
-    private static readonly ConcurrentDictionary<Type, (bool baseTick, bool baseInterval, bool baseRate)> ThingTypeBaseTickInfo = new();
+    private static readonly ConcurrentDictionary<Type, (bool baseTick, bool baseInterval, bool baseRate, bool stdClamp, int minRate, int maxRate)> ThingTypeBaseTickInfo = new();
 
     private static MethodInfo _miThingWithCompsTick;
     private static MethodInfo _miThingWithCompsTickInterval;
@@ -107,11 +112,25 @@ public static class FastThingCompPatches
 
     private static DefCompSchedule GetOrBuildSchedule(ThingWithComps instance, List<ThingComp> comps)
     {
+        Type instType = instance.GetType();
         ushort hash = instance.def.shortHash;
         DefCompSchedule sched = System.Threading.Volatile.Read(ref ByDefShortHash[hash]);
-        if (sched != null && ReferenceEquals(sched.Def, instance.def) && sched.ExpectedCompCount == comps.Count)
+        if (sched != null &&
+            ReferenceEquals(sched.Def, instance.def) &&
+            ReferenceEquals(sched.InstanceType, instType) &&
+            sched.ExpectedCompCount == comps.Count)
         {
-            return sched;
+            Type[] expTypes = sched.ExpectedCompTypes;
+            bool match = true;
+            for (int i = 0; i < expTypes.Length; i++)
+            {
+                if (!ReferenceEquals(comps[i]?.GetType(), expTypes[i]))
+                {
+                    match = false;
+                    break;
+                }
+            }
+            return match ? sched : null;
         }
 
         int defCompCount = instance.def.comps?.Count ?? 0;
@@ -120,35 +139,50 @@ public static class FastThingCompPatches
             return null;
         }
 
+        Type[] compTypes = comps.Count == 0 ? Array.Empty<Type>() : new Type[comps.Count];
         List<int> tickIdx = new(comps.Count);
         List<int> intervalIdx = new(comps.Count);
         for (int i = 0; i < comps.Count; i++)
         {
             Type ct = comps[i].GetType();
+            compTypes[i] = ct;
             if (DoesCompOverrideTick(ct)) tickIdx.Add(i);
             if (DoesCompOverrideTickInterval(ct)) intervalIdx.Add(i);
         }
 
-        var typeInfo = ThingTypeBaseTickInfo.GetOrAdd(instance.GetType(), static t =>
+        var typeInfo = ThingTypeBaseTickInfo.GetOrAdd(instType, static t =>
         {
             MethodInfo m1 = t.GetMethod("Tick", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
             MethodInfo m2 = t.GetMethod("TickInterval", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(int) }, null);
             PropertyInfo pRate = t.GetProperty(nameof(Thing.UpdateRateTicks), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            PropertyInfo pMin = t.GetProperty("MinTickIntervalRate", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            PropertyInfo pMax = t.GetProperty("MaxTickIntervalRate", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
             bool b1 = m1 != null && (m1.DeclaringType == typeof(ThingWithComps) || m1.DeclaringType == typeof(Entity));
             bool b2 = m2 != null && (m2.DeclaringType == typeof(ThingWithComps) || m2.DeclaringType == typeof(Entity));
             bool bRate = pRate?.GetMethod != null && pRate.GetMethod.DeclaringType == typeof(Thing);
-            return (b1, b2, bRate);
+            Type minDecl = pMin?.GetMethod?.DeclaringType;
+            Type maxDecl = pMax?.GetMethod?.DeclaringType;
+            bool stdMin = minDecl == typeof(Thing) || minDecl == typeof(Building);
+            bool stdMax = maxDecl == typeof(Thing);
+            int minR = minDecl == typeof(Building) ? 6 : 1;
+            int maxR = 15;
+            return (b1, b2, bRate, stdMin && stdMax, minR, maxR);
         });
 
         sched = new DefCompSchedule
         {
             Def = instance.def,
+            InstanceType = instType,
             ExpectedCompCount = comps.Count,
+            ExpectedCompTypes = compTypes,
             TickIndices = tickIdx.Count == 0 ? Array.Empty<int>() : tickIdx.ToArray(),
             TickIntervalIndices = intervalIdx.Count == 0 ? Array.Empty<int>() : intervalIdx.ToArray(),
             UsesBaseThingWithCompsTick = typeInfo.baseTick,
             UsesBaseThingWithCompsInterval = typeInfo.baseInterval,
-            UsesBaseUpdateRateTicks = typeInfo.baseRate
+            UsesBaseUpdateRateTicks = typeInfo.baseRate,
+            UsesStandardIntervalClamp = typeInfo.stdClamp,
+            MinIntervalRate = typeInfo.minRate,
+            MaxIntervalRate = typeInfo.maxRate
         };
         System.Threading.Volatile.Write(ref ByDefShortHash[hash], sched);
         return sched;
@@ -188,6 +222,8 @@ public static class FastThingCompPatches
         if (c is RimWorld.CompCanBeDormant cbd)
         {
             if (cbd.wakeUpOnTick != int.MinValue) return false;
+            // Vanilla CompCanBeDormant.CompTick calls TickRareWorker() (throwing SleepZ motes while !Awake) every 250 hash-interval ticks!
+            if (!cbd.Awake && pawn.IsHashIntervalTick(250)) return false;
             if (ct == typeof(RimWorld.CompCanBeDormant)) return true;
             if (ct == typeof(RimWorld.CompMechanoid)) return !((RimWorld.CompMechanoid)c).Deactivated;
             return false;
@@ -318,6 +354,11 @@ public static class FastThingCompPatches
                 }
 
                 // Has interval comps only — advance tickDelta inline using O(1) MapSpatialCache camera rect instead of CameraDriver.InViewOf!
+                // Exact vanilla Thing.DoTick() clamp: Mathf.Min(Mathf.Max(UpdateRateTicks, MinTickIntervalRate), MaxTickIntervalRate) (Building MinTickIntervalRate == 6!).
+                if (!sched.UsesStandardIntervalClamp)
+                {
+                    return false;
+                }
                 int nextDelta = FieldAccess.ThingTickDelta(twc) + 1;
                 int rate;
                 if (!ModCompatibility.MultiFloorSingleMapActive && sched.UsesBaseUpdateRateTicks && twc.Spawned && twc.Map != null)
@@ -330,9 +371,9 @@ public static class FastThingCompPatches
                 else
                 {
                     rate = twc.UpdateRateTicks;
-                    if (rate < 1) rate = 1;
-                    else if (rate > 15) rate = 15;
                 }
+                if (rate < sched.MinIntervalRate) rate = sched.MinIntervalRate;
+                else if (rate > sched.MaxIntervalRate) rate = sched.MaxIntervalRate;
 
                 if (nextDelta < rate && !GenTicks.IsTickInterval(CallUpdateRateTickOffset(twc), rate))
                 {

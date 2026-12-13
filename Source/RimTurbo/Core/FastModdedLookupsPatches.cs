@@ -426,6 +426,16 @@ public static class FastModdedLookupsPatches
         {
             harmony.Patch(miWaterCellCost, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(WaterCellCostWorkerGuardPrefix)) { priority = Priority.First });
         }
+        MethodInfo miFactorForDamage = AccessTools.Method(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.FactorForDamage), new[] { typeof(DamageInfo) });
+        if (miFactorForDamage != null)
+        {
+            harmony.Patch(miFactorForDamage, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(FactorForDamageWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miAddictionFactor = AccessTools.Method(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.AddictionChanceFactor), new[] { typeof(ChemicalDef) });
+        if (miAddictionFactor != null)
+        {
+            harmony.Patch(miAddictionFactor, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(AddictionChanceFactorWorkerGuardPrefix)) { priority = Priority.First });
+        }
         MethodInfo miSkillAptitude = AccessTools.PropertyGetter(typeof(SkillRecord), nameof(SkillRecord.Aptitude));
         if (miSkillAptitude != null)
         {
@@ -992,6 +1002,52 @@ public static class FastModdedLookupsPatches
             !FieldAccess.GeneTrackerHasCachedWaterCost(__instance))
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedDamageFactors")]
+    private static extern ref Dictionary<DamageDef, float> GeneTrackerCachedDamageFactors(Pawn_GeneTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedAddictionChanceFactors")]
+    private static extern ref Dictionary<ChemicalDef, float> GeneTrackerCachedAddictionFactors(Pawn_GeneTracker instance);
+
+    public static void FactorForDamageWorkerGuardPrefix(Pawn_GeneTracker __instance, DamageInfo dinfo)
+    {
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && ModLister.BiotechInstalled && dinfo.Def != null)
+        {
+            var genes = FieldAccess.GeneTrackerCachedGenes(__instance);
+            if (genes == null)
+            {
+                throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
+            if (genes.Count > 0)
+            {
+                var dict = GeneTrackerCachedDamageFactors(__instance);
+                if (dict == null || !dict.ContainsKey(dinfo.Def))
+                {
+                    throw ParallelPreTickEngine.DeferToMainThreadSignal;
+                }
+            }
+        }
+    }
+
+    public static void AddictionChanceFactorWorkerGuardPrefix(Pawn_GeneTracker __instance, ChemicalDef chemical)
+    {
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && ModLister.BiotechInstalled && chemical != null)
+        {
+            var genes = FieldAccess.GeneTrackerCachedGenes(__instance);
+            if (genes == null)
+            {
+                throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
+            if (genes.Count > 0)
+            {
+                var dict = GeneTrackerCachedAddictionFactors(__instance);
+                if (dict == null || !dict.ContainsKey(chemical))
+                {
+                    throw ParallelPreTickEngine.DeferToMainThreadSignal;
+                }
+            }
         }
     }
 

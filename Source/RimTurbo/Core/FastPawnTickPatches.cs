@@ -585,6 +585,16 @@ public static class FastPawnTickPatches
             harmony.Patch(disabledWorkChanged,
                 postfix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(OnDisabledWorkTypesChanged)));
         }
+        var changeKind = AccessTools.Method(typeof(Pawn), nameof(Pawn.ChangeKind));
+        if (changeKind != null)
+        {
+            harmony.Patch(changeKind, postfix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(OnDisabledWorkTypesChanged)));
+        }
+        var recalcLifeStage = AccessTools.Method(typeof(Pawn_AgeTracker), "RecalculateLifeStageIndex");
+        if (recalcLifeStage != null)
+        {
+            harmony.Patch(recalcLifeStage, postfix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(OnAgeLifeStageRecalculated)));
+        }
 
         // 9. Fast 6-cell spatial pre-filter for Pawn_InteractionsTracker.TryInteractRandomly
         _miTryInteractRandomly = AccessTools.Method(typeof(Pawn_InteractionsTracker), "TryInteractRandomly");
@@ -979,6 +989,22 @@ public static class FastPawnTickPatches
         {
             InvalidatePawnWorkTags(__instance);
             FastStatCache.BumpThingVersion(__instance);
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
+    private static extern ref Pawn AgeTrackerPawnField(Pawn_AgeTracker tracker);
+
+    public static void OnAgeLifeStageRecalculated(Pawn_AgeTracker __instance)
+    {
+        if (__instance != null)
+        {
+            Pawn p = AgeTrackerPawnField(__instance);
+            if (p != null)
+            {
+                InvalidatePawnWorkTags(p);
+                FastStatCache.BumpThingVersion(p);
+            }
         }
     }
 

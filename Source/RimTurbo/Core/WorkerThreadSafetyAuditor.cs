@@ -64,6 +64,12 @@ internal static class WorkerThreadSafetyAuditor
         null,
         new[] { typeof(StatRequest), typeof(Func<Pawn, float>), typeof(Func<ThingDef, float>), typeof(float).MakeByRefType() },
         null);
+    private static readonly MethodInfo MiTileTempRetrieveCachedData = typeof(TileTemperaturesComp).GetMethod(
+        "RetrieveCachedData",
+        BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance,
+        null,
+        new[] { typeof(PlanetTile) },
+        null);
     private static volatile bool _trainableDefsPrewarmed;
 
     internal static void EnsureReadOnlyVanillaTablesPrewarmed()
@@ -101,11 +107,14 @@ internal static class WorkerThreadSafetyAuditor
         }
     }
 
+    private static volatile int _trivialHolderGettersState; // 0 = unknown, 1 = safe, -1 = unsafe
+
     public static void ClearCache()
     {
         SafeMethodCache.Clear();
         SafeToilPredicateMethodCache.Clear();
         RejectReasonCache.Clear();
+        _trivialHolderGettersState = 0;
     }
 
     public static bool IsMethodGraphWorkerSafe(MethodBase root)
@@ -178,7 +187,22 @@ internal static class WorkerThreadSafetyAuditor
             rejectReason = "NullMethod";
             return false;
         }
-        return AnalyzeMethodGraph(root, maxDepth, allowRootToilClosureDelegateFields: false, out rejectReason);
+        return AnalyzeMethodGraph(root, maxDepth, allowRootToilClosureDelegateFields: false, out rejectReason, concreteSelfType: null);
+    }
+
+    private static bool AuditMethodForConcreteType(MethodBase root, Type concreteSelfType, out string rejectReason)
+    {
+        if (root == null)
+        {
+            rejectReason = "NullMethod";
+            return false;
+        }
+        bool ok = AnalyzeMethodGraph(root, MaxDepth, allowRootToilClosureDelegateFields: false, out rejectReason, concreteSelfType: concreteSelfType);
+        if (!ok && rejectReason != null)
+        {
+            RejectReasonCache[root] = rejectReason;
+        }
+        return ok;
     }
 
     public static bool IsStatTypeWorkerSafe(Type statWorkerOrPartType, out string rejectReason)
@@ -197,7 +221,7 @@ internal static class WorkerThreadSafetyAuditor
                 null,
                 new[] { typeof(StatRequest), typeof(float).MakeByRefType() },
                 null);
-            if (mTransform != null && mTransform.DeclaringType != typeof(StatPart) && !AuditMethod(mTransform, out rejectReason))
+            if (mTransform != null && mTransform.DeclaringType != typeof(StatPart) && !AuditMethodForConcreteType(mTransform, statWorkerOrPartType, out rejectReason))
             {
                 return false;
             }
@@ -212,7 +236,7 @@ internal static class WorkerThreadSafetyAuditor
                 null,
                 new[] { typeof(StatRequest), typeof(bool) },
                 null);
-            if (mUnfin != null && mUnfin.DeclaringType != typeof(StatWorker) && !AuditMethod(mUnfin, out rejectReason))
+            if (mUnfin != null && mUnfin.DeclaringType != typeof(StatWorker) && !AuditMethodForConcreteType(mUnfin, statWorkerOrPartType, out rejectReason))
             {
                 return false;
             }
@@ -222,7 +246,7 @@ internal static class WorkerThreadSafetyAuditor
                 null,
                 new[] { typeof(StatRequest) },
                 null);
-            if (mBaseVal != null && mBaseVal.DeclaringType != typeof(StatWorker) && !AuditMethod(mBaseVal, out rejectReason))
+            if (mBaseVal != null && mBaseVal.DeclaringType != typeof(StatWorker) && !AuditMethodForConcreteType(mBaseVal, statWorkerOrPartType, out rejectReason))
             {
                 return false;
             }
@@ -232,7 +256,7 @@ internal static class WorkerThreadSafetyAuditor
                 null,
                 new[] { typeof(Thing) },
                 null);
-            if (mDisabled != null && mDisabled.DeclaringType != typeof(StatWorker) && !AuditMethod(mDisabled, out rejectReason))
+            if (mDisabled != null && mDisabled.DeclaringType != typeof(StatWorker) && !AuditMethodForConcreteType(mDisabled, statWorkerOrPartType, out rejectReason))
             {
                 return false;
             }
@@ -242,7 +266,7 @@ internal static class WorkerThreadSafetyAuditor
                 null,
                 new[] { typeof(StatRequest), typeof(float).MakeByRefType(), typeof(bool) },
                 null);
-            if (mFin != null && mFin.DeclaringType != typeof(StatWorker) && !AuditMethod(mFin, out rejectReason))
+            if (mFin != null && mFin.DeclaringType != typeof(StatWorker) && !AuditMethodForConcreteType(mFin, statWorkerOrPartType, out rejectReason))
             {
                 return false;
             }
@@ -268,7 +292,7 @@ internal static class WorkerThreadSafetyAuditor
             null);
         if (mCurrentState != null && mCurrentState.DeclaringType != typeof(ThoughtWorker))
         {
-            if (!AuditMethod(mCurrentState, out rejectReason)) return false;
+            if (!AuditMethodForConcreteType(mCurrentState, workerType, out rejectReason)) return false;
         }
 
         MethodInfo mCurrentInternal = workerType.GetMethod(
@@ -282,41 +306,12 @@ internal static class WorkerThreadSafetyAuditor
             rejectReason = "MissingCurrentStateInternal";
             return false;
         }
-        if (!AuditMethod(mCurrentInternal, out rejectReason)) return false;
-
-        if (typeof(ThoughtWorker_Precept).IsAssignableFrom(workerType))
-        {
-            MethodInfo mShouldHave = workerType.GetMethod(
-                "ShouldHaveThought",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                null,
-                new[] { typeof(Pawn) },
-                null);
-            if (mShouldHave == null || !AuditMethod(mShouldHave, out rejectReason))
-            {
-                rejectReason ??= "MissingShouldHaveThought";
-                return false;
-            }
-        }
-
-        if (typeof(ThoughtWorker_ApparelThought).IsAssignableFrom(workerType))
-        {
-            MethodInfo mApparelCounts = workerType.GetMethod(
-                "ApparelCounts",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                null,
-                new[] { typeof(Apparel) },
-                null);
-            if (mApparelCounts != null && !AuditMethod(mApparelCounts, out rejectReason))
-            {
-                return false;
-            }
-        }
+        if (!AuditMethodForConcreteType(mCurrentInternal, workerType, out rejectReason)) return false;
 
         return true;
     }
 
-    private static bool AnalyzeMethodGraph(MethodBase root, int maxDepth, bool allowRootToilClosureDelegateFields, out string rejectReason)
+    private static bool AnalyzeMethodGraph(MethodBase root, int maxDepth, bool allowRootToilClosureDelegateFields, out string rejectReason, Type concreteSelfType = null)
     {
         rejectReason = null;
         try
@@ -352,10 +347,20 @@ internal static class WorkerThreadSafetyAuditor
                     continue;
                 }
 
+                // Reject any direct or transitive method residing in a modded/non-framework assembly.
                 // Only recurse into Vanilla Assembly-CSharp methods (BCL / Unity pure helpers don't need IL recursion,
-                // except we still checked IsForbiddenMethod above)
+                // except we still checked IsForbiddenMethod above).
                 Type decl = method.DeclaringType;
-                if (decl == null || decl.Assembly != VanillaAsm)
+                if (decl == null)
+                {
+                    continue;
+                }
+                if (IsModdedAssembly(decl.Assembly))
+                {
+                    rejectReason = $"ModdedMethodCall:{decl.FullName}.{method.Name}";
+                    return false;
+                }
+                if (decl.Assembly != VanillaAsm)
                 {
                     continue;
                 }
@@ -366,11 +371,57 @@ internal static class WorkerThreadSafetyAuditor
                     return false;
                 }
 
+                if (method.IsAbstract || decl.IsInterface)
+                {
+                    // 1) StatPart.TransformValue is audited per concrete StatPart attached to StatDef.parts.
+                    if (decl == typeof(StatPart) && method.Name == nameof(StatPart.TransformValue))
+                    {
+                        continue;
+                    }
+                    // 2) Template-method dispatch on the concrete ThoughtWorker/StatWorker/StatPart hierarchy being audited
+                    //    (e.g. ThoughtWorker_Precept.ShouldHaveThought, ThoughtWorker_ApparelThought.ApparelCounts,
+                    //    ThoughtWorker_WearingColor.Color, StatPart_Curve.AppliesTo/CurveXGetter): resolve and enqueue the concrete override!
+                    if (concreteSelfType != null && !decl.IsInterface && decl.IsAssignableFrom(concreteSelfType))
+                    {
+                        ParameterInfo[] ps = method.GetParameters();
+                        Type[] pTypes = new Type[ps.Length];
+                        for (int pi = 0; pi < ps.Length; pi++) pTypes[pi] = ps[pi].ParameterType;
+                        MethodInfo concreteImpl = concreteSelfType.GetMethod(
+                            method.Name,
+                            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                            null,
+                            pTypes,
+                            null);
+                        if (concreteImpl != null && !concreteImpl.IsAbstract && concreteImpl.DeclaringType != null)
+                        {
+                            if (visited.Add(concreteImpl))
+                            {
+                                if (depth + 1 > maxDepth)
+                                {
+                                    rejectReason = $"MaxDepthExceeded:{concreteImpl.DeclaringType.Name}.{concreteImpl.Name}";
+                                    return false;
+                                }
+                                queue.Enqueue((concreteImpl, depth + 1));
+                            }
+                            continue;
+                        }
+                    }
+                    // 3) Trivial read-only container/holder property getters (83/83 IThingHolder.ParentHolder, 2/2 ThingOwner.Count,
+                    //    5/5 IThingHolderWithDrawnPawn.HeldPawnPosture in vanilla, plus runtime verification of any modded implementations).
+                    if (IsVerifiedTrivialHolderGetter(decl, method.Name))
+                    {
+                        continue;
+                    }
+                    rejectReason = $"AbstractOrInterfaceDispatch:{decl.Name}.{method.Name}";
+                    return false;
+                }
+
                 MethodBody body = method.GetMethodBody();
                 byte[] il = body?.GetILAsByteArray();
                 if (il == null || il.Length == 0)
                 {
-                    continue;
+                    rejectReason = $"MissingMethodBody:{decl.Name}.{method.Name}";
+                    return false;
                 }
 
                 Module module = method.Module;
@@ -487,6 +538,13 @@ internal static class WorkerThreadSafetyAuditor
                             {
                                 loadedRootClosureDelegateField = true;
                             }
+                            if (fi != null && !fi.IsStatic && op == OpCodes.Stfld && fi.DeclaringType != null && typeof(JobDriver).IsAssignableFrom(fi.DeclaringType))
+                            {
+                                // Stateful FailOn/EndCondition mutating JobDriver fields (e.g. JobDriver_Lessontaking.waitingForTeacherTicks++)
+                                // would double-increment when re-verified on Main Thread!
+                                rejectReason = $"StatefulJobDriverFieldWrite:{fi.DeclaringType.Name}.{fi.Name}";
+                                return false;
+                            }
                             if (fi != null && fi.IsStatic)
                             {
                                 if (IsForbiddenType(fi.DeclaringType, out rejectReason))
@@ -599,6 +657,22 @@ internal static class WorkerThreadSafetyAuditor
                                 rejectReason = $"ModdedCallee:{calleeDecl.Name}.{callee.Name}";
                                 return false;
                             }
+                            else if (calleeDecl != null && calleeDecl.Assembly != VanillaAsm && calleeDecl.Assembly != RimTurboAsm)
+                            {
+                                // Block BCL higher-order methods (List<T>.Find, Array.Find, Enumerable.Where/Any, etc.)
+                                // when invoked with an unaudited Delegate parameter/field!
+                                ParameterInfo[] cParams = callee.GetParameters();
+                                for (int cp = 0; cp < cParams.Length; cp++)
+                                {
+                                    Type pt = cParams[cp].ParameterType;
+                                    if (typeof(Delegate).IsAssignableFrom(pt) &&
+                                        (methodHasDelegateParam || sawNonCacheDelegateSource || !sawLdftnInMethod))
+                                    {
+                                        rejectReason = $"UnauditedBclDelegateCall:{calleeDecl.Name}.{callee.Name}";
+                                        return false;
+                                    }
+                                }
+                            }
                             break;
                         }
 
@@ -692,6 +766,144 @@ internal static class WorkerThreadSafetyAuditor
         return true;
     }
 
+    private static bool IsVerifiedTrivialHolderGetter(Type decl, string methodName)
+    {
+        if (!((decl == typeof(IThingHolder) && methodName == "get_ParentHolder") ||
+              (decl == typeof(ThingOwner) && (methodName == "get_Count" || methodName == "GetAt")) ||
+              (decl == typeof(IThingHolderWithDrawnPawn) && methodName == "get_HeldPawnPosture")))
+        {
+            return false;
+        }
+
+        int state = _trivialHolderGettersState;
+        if (state != 0) return state > 0;
+
+        bool allSafe = VerifyAllLoadedTrivialHolderGetters();
+        _trivialHolderGettersState = allSafe ? 1 : -1;
+        return allSafe;
+    }
+
+    private static bool VerifyAllLoadedTrivialHolderGetters()
+    {
+        try
+        {
+            Assembly[] asms = AppDomain.CurrentDomain.GetAssemblies();
+            for (int ai = 0; ai < asms.Length; ai++)
+            {
+                Assembly asm = asms[ai];
+                if (asm == null || asm == RimTurboAsm) continue;
+                bool isVanilla = asm == VanillaAsm;
+                if (!isVanilla && !IsModdedAssembly(asm)) continue;
+
+                Type[] types;
+                try { types = asm.GetTypes(); }
+                catch (ReflectionTypeLoadException ex) { types = ex.Types; }
+                if (types == null) continue;
+
+                for (int ti = 0; ti < types.Length; ti++)
+                {
+                    Type t = types[ti];
+                    if (t == null || t.IsAbstract || t.IsInterface) continue;
+
+                    if (typeof(ThingOwner).IsAssignableFrom(t))
+                    {
+                        MethodInfo m = t.GetMethod("get_Count", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        if (!VerifySingleHolderGetterImpl(m, isVanilla)) return false;
+                        MethodInfo mGetAt = t.GetMethod("GetAt", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(int) }, null);
+                        if (!VerifySingleHolderGetterImpl(mGetAt, isVanilla)) return false;
+                    }
+                    if (typeof(IThingHolder).IsAssignableFrom(t))
+                    {
+                        if (!VerifyInterfaceGetterImpl(t, typeof(IThingHolder), "get_ParentHolder", isVanilla)) return false;
+                    }
+                    if (typeof(IThingHolderWithDrawnPawn).IsAssignableFrom(t))
+                    {
+                        if (!VerifyInterfaceGetterImpl(t, typeof(IThingHolderWithDrawnPawn), "get_HeldPawnPosture", isVanilla)) return false;
+                    }
+                }
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool VerifyInterfaceGetterImpl(Type concreteType, Type iface, string getterName, bool isVanilla)
+    {
+        if (concreteType.ContainsGenericParameters) return true;
+        InterfaceMapping map = concreteType.GetInterfaceMap(iface);
+        for (int i = 0; i < map.InterfaceMethods.Length; i++)
+        {
+            if (map.InterfaceMethods[i].Name == getterName)
+            {
+                return VerifySingleHolderGetterImpl(map.TargetMethods[i], isVanilla);
+            }
+        }
+        return true;
+    }
+
+    private static bool VerifySingleHolderGetterImpl(MethodInfo impl, bool isVanillaType)
+    {
+        if (impl == null || impl.DeclaringType == null) return false;
+        if (ModCompatibility.HasExternalHarmonyPatch(impl)) return false;
+        if (impl.DeclaringType.Assembly == VanillaAsm)
+        {
+            return AnalyzeMethodGraph(impl, 4, allowRootToilClosureDelegateFields: false, out _, concreteSelfType: null);
+        }
+        // For a modded IThingHolder / ThingOwner override, accept ONLY provably pure read-only field/local/branch getters
+        // (no static field writes, no instance field writes, and no calls except ThingOwner.get_Owner or List<T>.get_Count).
+        MethodBody body = impl.GetMethodBody();
+        byte[] il = body?.GetILAsByteArray();
+        if (il == null || il.Length == 0 || il.Length > 64) return false;
+        Module mod = impl.Module;
+        Type[] tArgs = impl.DeclaringType.IsGenericType ? impl.DeclaringType.GetGenericArguments() : Type.EmptyTypes;
+        int off = 0;
+        while (off < il.Length)
+        {
+            byte b = il[off++];
+            OpCode op = b == 0xFE ? (off < il.Length ? TwoByteOpCodes[il[off++]] : OpCodes.Nop) : SingleByteOpCodes[b];
+            if (op == OpCodes.Stfld || op == OpCodes.Stsfld || op == OpCodes.Newobj || op == OpCodes.Throw) return false;
+            switch (op.OperandType)
+            {
+                case OperandType.InlineNone: break;
+                case OperandType.ShortInlineBrTarget:
+                case OperandType.ShortInlineI:
+                case OperandType.ShortInlineVar: off += 1; break;
+                case OperandType.InlineVar: off += 2; break;
+                case OperandType.InlineBrTarget:
+                case OperandType.InlineI:
+                case OperandType.ShortInlineR:
+                case OperandType.InlineString:
+                case OperandType.InlineType:
+                case OperandType.InlineTok: off += 4; break;
+                case OperandType.InlineI8:
+                case OperandType.InlineR: off += 8; break;
+                case OperandType.InlineField:
+                {
+                    int tok = BitConverter.ToInt32(il, off); off += 4;
+                    FieldInfo fi = mod.ResolveField(tok, tArgs, Type.EmptyTypes);
+                    if (fi == null || fi.IsStatic) return false;
+                    break;
+                }
+                case OperandType.InlineMethod:
+                {
+                    int tok = BitConverter.ToInt32(il, off); off += 4;
+                    MethodBase callee = mod.ResolveMethod(tok, tArgs, Type.EmptyTypes);
+                    if (callee == null || callee.DeclaringType == null) return false;
+                    if (ModCompatibility.HasExternalHarmonyPatch(callee)) return false;
+                    bool okCall = (callee.DeclaringType == typeof(ThingOwner) && callee.Name == "get_Owner") ||
+                                  (callee.DeclaringType.IsGenericType && callee.DeclaringType.GetGenericTypeDefinition() == typeof(List<>) && (callee.Name == "get_Count" || callee.Name == "get_Item"));
+                    if (!okCall) return false;
+                    break;
+                }
+                default: return false;
+            }
+        }
+        return true;
+    }
+
     private static bool IsModdedAssembly(Assembly asm)
     {
         if (asm == null || asm == VanillaAsm || asm == RimTurboAsm) return false;
@@ -743,12 +955,37 @@ internal static class WorkerThreadSafetyAuditor
         {
             return true;
         }
-        // FastReservationCache guards ReservationManager safely during InParallelPhase (yield if externally patched!).
-        if (decl == typeof(ReservationManager) && !ModCompatibility.HasExternalHarmonyPatch(method)) return true;
+        // FastReservationCache guards ONLY the specific patched read/defer ReservationManager entry points during InParallelPhase (yield if externally patched!).
+        if (decl == typeof(ReservationManager) &&
+            (method.Name == nameof(ReservationManager.IsReserved) ||
+             method.Name == nameof(ReservationManager.FirstRespectedReserver) ||
+             method.Name == nameof(ReservationManager.TryGetReserver) ||
+             (method.Name == nameof(ReservationManager.ReservedBy) && method.GetParameters().Length == 3) ||
+             method.Name == nameof(ReservationManager.CanReserve) ||
+             method.Name == nameof(ReservationManager.Reserve) ||
+             method.Name == nameof(ReservationManager.Release) ||
+             method.Name == nameof(ReservationManager.ReleaseClaimedBy) ||
+             method.Name == nameof(ReservationManager.ReleaseAllForTarget) ||
+             method.Name == nameof(ReservationManager.ReleaseAllClaimedBy)) &&
+            !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
         // Cold-path guards: Priority.First DeferToMainIfInParallelPhasePrefix guarantees these never execute on worker threads!
         if (decl == typeof(Pawn_AgeTracker) && method.Name == "RecalculateLifeStageIndex") return true;
         if (decl == typeof(GravshipUtility) && method.Name == nameof(GravshipUtility.GetPlayerGravEngine_NewTemp)) return true;
         if (decl == typeof(CaravanExitMapUtility) && method.Name == nameof(CaravanExitMapUtility.CanExitMapAndJoinOrCreateCaravanNow)) return true;
+        if (decl == typeof(ConfiguredTicksAbsAtGameStartCache) && method.Name == nameof(ConfiguredTicksAbsAtGameStartCache.Cache)) return true;
+        // TileTemperaturesComp.GetOutdoorTemp / GetSeasonalTemp are pre-warmed per active Map on Main Thread before InParallelPhase,
+        // and RetrieveCachedData is guarded by Priority.First TileTempRetrieveCachedDataWorkerGuardPrefix on cache miss (yield if externally patched!).
+        if (decl == typeof(TileTemperaturesComp) &&
+            (method.Name == nameof(TileTemperaturesComp.GetOutdoorTemp) || method.Name == nameof(TileTemperaturesComp.GetSeasonalTemp)) &&
+            MiTileTempRetrieveCachedData != null &&
+            !ModCompatibility.HasExternalHarmonyPatch(method) &&
+            !ModCompatibility.HasExternalHarmonyPatch(MiTileTempRetrieveCachedData))
+        {
+            return true;
+        }
         // Room/District/Region cell-count & open-roof/vacuum getters are protected by Priority.First worker-deferral prefixes when uncached,
         // and pure read-only integer reads when cached (yield to Main Thread if externally Harmony-patched!).
         if (((decl == typeof(Room) && (method.Name == "get_CellCount" || method.Name == "get_OpenRoofCount" || method.Name == "ExposedCountStopAt")) ||
@@ -910,12 +1147,30 @@ internal static class WorkerThreadSafetyAuditor
             return true;
         }
         if (decl == typeof(Pawn_GeneTracker) &&
-            (method.Name == "get_TattoosVisible" ||
+            (method.Name == "get_GenesListForReading" ||
+             method.Name == "get_CustomXenotype" ||
+             method.Name == "get_TattoosVisible" ||
              method.Name == "get_WaterCellCost" ||
              method.Name == nameof(Pawn_GeneTracker.FactorForDamage) ||
              method.Name == nameof(Pawn_GeneTracker.AddictionChanceFactor)))
         {
             reason = $"GeneTrackerLazyCacheRace:{method.Name}";
+            return true;
+        }
+        // Polymorphic virtual roots with unsafe vanilla/modded overrides & unsynchronized shared lazy caches
+        if ((decl == typeof(Thing) && (method.Name == "get_Suspended" || method.Name == nameof(Thing.ClaimableBy))) ||
+            (decl == typeof(Entity) && method.Name == "get_LabelShort") ||
+            (decl == typeof(Hediff) && method.Name == "get_LabelBase") ||
+            (decl == typeof(MapPortal) && method.Name == "IsEnterable") ||
+            (decl == typeof(Ability) && method.Name == nameof(Ability.CanApplyOn)) ||
+            (decl == typeof(CompAbilityEffect) && method.Name == nameof(CompAbilityEffect.CanApplyOn)) ||
+            (decl == typeof(CompFacility) && method.Name == "get_CanBeActive") ||
+            (decl == typeof(Precept_Weapon) && (method.Name == "get_NobleWeapons" || method.Name == "get_DespisedWeapons")) ||
+            (decl == typeof(ResearchManager) && method.Name == "EnsureKnowledgeProjectsInitialized") ||
+            (decl == typeof(Job) && (method.Name == nameof(Job.GetTargetQueue) || method.Name == nameof(Job.GetCachedDriver) || method.Name == nameof(Job.MakeDriver))) ||
+            decl.Name == "CachedTileTemperatureData")
+        {
+            reason = $"PolymorphicOrSharedLazyCache:{decl.Name}.{method.Name}";
             return true;
         }
         if (decl == typeof(Ideo) &&

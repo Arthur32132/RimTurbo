@@ -94,6 +94,9 @@ public static class FastStatCache
     private static MethodInfo _miStatExtGetValueAbstractAbility;
     private static volatile bool _hasExternalStatWorkerPatch;
     private static volatile bool _hasExternalReqPostfix;
+    private static volatile bool _hasExternalReqNonPostfixPatch;
+    private static volatile bool _hasExternalThingCompStatPatch;
+    private static bool[] _defHasModdedStatComp;
 
     // Global epoch bumped on map reload / new game so stale thingIDNumbers never collide across saves
     private static int _globalEpoch = 1;
@@ -101,6 +104,7 @@ public static class FastStatCache
 
     internal static ushort GlobalEpoch => (ushort)Volatile.Read(ref _globalEpoch);
     internal static ushort EnvEpoch => (ushort)Volatile.Read(ref _envEpoch);
+    internal static int CurrentEnvEpoch => Volatile.Read(ref _envEpoch);
     internal static bool HasExternalStatWorkerPatch => _hasExternalStatWorkerPatch;
 
     public static void RefreshExternalPatchFlags()
@@ -117,7 +121,28 @@ public static class FastStatCache
             ModCompatibility.HasExternalHarmonyPatch(_miStatExtGetValueAbstract) ||
             ModCompatibility.HasExternalHarmonyPatch(_miStatExtGetValueAbstractAbility);
         _hasExternalReqPostfix = ModCompatibility.HasExternalPostfix(_miGetValueReq);
+        Patches reqInfo = _miGetValueReq != null ? Harmony.GetPatchInfo(_miGetValueReq) : null;
+        _hasExternalReqNonPostfixPatch =
+            (reqInfo != null && (ModCompatibility.HasPatchFromExternalOwner(reqInfo.Prefixes) ||
+                                 ModCompatibility.HasPatchFromExternalOwner(reqInfo.Transpilers) ||
+                                 ModCompatibility.HasPatchFromExternalOwner(reqInfo.InnerPrefixes))) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miGetValueUnfinalized) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miFinalizeValue);
+        _hasExternalThingCompStatPatch =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThingComp), nameof(ThingComp.GetStatOffset), new[] { typeof(StatDef) })) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThingComp), nameof(ThingComp.GetStatFactor), new[] { typeof(StatDef) })) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(CompAffectedByFacilities), nameof(ThingComp.GetStatOffset), new[] { typeof(StatDef) }));
         _metadataInitialized = false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasModdedStatCompOnWorker(Thing t)
+    {
+        if (_hasExternalThingCompStatPatch) return true;
+        if (t is not ThingWithComps) return false;
+        bool[] table = _defHasModdedStatComp;
+        int dIdx = t.def?.index ?? -1;
+        return table == null || (uint)dIdx >= (uint)table.Length || table[dIdx];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -380,9 +405,14 @@ public static class FastStatCache
                 if (worker is StatWorker_ContainmentStrength ||
                     worker is StatWorker_ColdContainmentBonus ||
                     worker is StatWorker_RoomReadingBonus ||
-                    worker is StatWorker_Terror)
+                    worker is StatWorker_Terror ||
+                    worker is StatWorker_PossibleCompOffsets)
                 {
                     hasFullCell = true;
+                }
+                if (worker is StatWorker_PossibleCompOffsets)
+                {
+                    notWorkerSafe[idx] = true;
                 }
 
                 if (s.parts != null)
@@ -396,9 +426,13 @@ public static class FastStatCache
                         {
                             externalPartOrWorker[idx] = true;
                         }
-                        else if (part is StatPart_OverseerStatOffset || (!notWorkerSafe[idx] && !WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(pt, out _)))
+                        else if (part is StatPart_OverseerStatOffset || part is StatPart_ContentsBeauty || (!notWorkerSafe[idx] && !WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(pt, out _)))
                         {
                             notWorkerSafe[idx] = true;
+                        }
+                        if (part is StatPart_ContentsBeauty)
+                        {
+                            hasRoomOrOutdoors = true;
                         }
                         if (HasMutableStaticCollection(pt))
                         {
@@ -510,6 +544,34 @@ public static class FastStatCache
                 }
                 if (!changed) break;
             }
+
+            // Precompute which ThingDefs carry modded ThingComp overrides of GetStatOffset/GetStatFactor so worker threads fail-closed on modded stat comps
+            List<ThingDef> allThingDefs = DefDatabase<ThingDef>.AllDefsListForReading;
+            int maxTdIdx = 0;
+            for (int i = 0; i < allThingDefs.Count; i++)
+            {
+                if (allThingDefs[i].index > maxTdIdx) maxTdIdx = allThingDefs[i].index;
+            }
+            bool[] moddedStatComp = new bool[maxTdIdx + 16];
+            for (int i = 0; i < allThingDefs.Count; i++)
+            {
+                ThingDef td = allThingDefs[i];
+                if (td == null || td.index < 0 || td.comps == null) continue;
+                for (int c = 0; c < td.comps.Count; c++)
+                {
+                    Type cc = td.comps[c]?.compClass;
+                    if (cc == null || cc.Assembly == vanillaAsm) continue;
+                    MethodInfo mOff = cc.GetMethod(nameof(ThingComp.GetStatOffset), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(StatDef) }, null);
+                    MethodInfo mFac = cc.GetMethod(nameof(ThingComp.GetStatFactor), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(StatDef) }, null);
+                    if ((mOff != null && mOff.DeclaringType != typeof(ThingComp)) ||
+                        (mFac != null && mFac.DeclaringType != typeof(ThingComp)))
+                    {
+                        moddedStatComp[td.index] = true;
+                        break;
+                    }
+                }
+            }
+            _defHasModdedStatComp = moddedStatComp;
 
             _statPosKind = posKind;
             _statPosSunlightOnly = sunlightOnly;
@@ -1011,6 +1073,15 @@ public static class FastStatCache
                 prefix: new HarmonyMethod(typeof(FastStatCache), nameof(SkillLearnPrefix)),
                 postfix: new HarmonyMethod(typeof(FastStatCache), nameof(SkillLearnPostfix)));
         }
+        MethodInfo skillSetLevel = AccessTools.PropertySetter(typeof(SkillRecord), nameof(SkillRecord.Level));
+        if (skillSetLevel != null) harmony.Patch(skillSetLevel, postfix: new HarmonyMethod(typeof(FastStatCache), nameof(OnSkillLevelMutated)));
+        TryPatchInvalidation(harmony, typeof(SkillRecord), nameof(SkillRecord.EnsureMinLevelWithMargin), nameof(OnSkillLevelMutated));
+        TryPatchInvalidation(harmony, typeof(Gene), nameof(Gene.OverrideBy), nameof(OnGeneOverridden));
+        TryPatchInvalidation(harmony, typeof(CompQuality), nameof(CompQuality.SetQuality), nameof(OnCompQualityOrBiocodeChanged));
+        TryPatchInvalidation(harmony, typeof(CompBiocodable), nameof(CompBiocodable.CodeFor), nameof(OnCompQualityOrBiocodeChanged));
+        TryPatchInvalidation(harmony, typeof(CompBiocodable), nameof(CompBiocodable.UnCode), nameof(OnCompQualityOrBiocodeChanged));
+        TryPatchInvalidation(harmony, typeof(GameConditionManager), nameof(GameConditionManager.RegisterCondition), nameof(OnRoofChanged));
+        TryPatchInvalidation(harmony, typeof(GameCondition), nameof(GameCondition.End), nameof(OnRoofChanged));
 
         // Map-lifecycle & Odyssey Gravship transit invalidation (ConditionalStatAffecter_InSpace / NotInSpace, MapHeld, IThingHolder caskets/pods/shuttles, etc.)
         MethodInfo thingPreSwap = AccessTools.Method(typeof(Thing), "PreSwapMap");
@@ -1060,17 +1131,25 @@ public static class FastStatCache
     public static void PawnCapacitiesGetLevelPrefix(PawnCapacitiesHandler __instance, out bool __state)
     {
         __state = false;
-        if (__instance != null)
+        if (__instance != null && (RimTurboMod.OptimizationsActive || !ParallelPreTickEngine.IsMainThreadFast))
         {
-            Monitor.Enter(__instance, ref __state);
+            // Enforce a single global outer lock (SharedMutableStatLock) across PawnCapacitiesHandler.GetLevel and
+            // StatWorker fallback misses on all threads so nested GetLevel <-> GetStatValue calls can NEVER suffer ABBA deadlocks!
+            Monitor.Enter(SharedMutableStatLock, ref __state);
         }
     }
 
     public static Exception PawnCapacitiesGetLevelFinalizer(PawnCapacitiesHandler __instance, Exception __exception, bool __state)
     {
+        if (__exception != null && __instance != null)
+        {
+            // CRITICAL: Vanilla PawnCapacitiesHandler.GetLevel has a finally { element.status = CacheStatus.Cached; } block
+            // that runs even when DeferToMainThreadSignal unwinds CalculateCapacityLevel, which would permanently latch 0.0f!
+            __instance.Notify_CapacityLevelsDirty();
+        }
         if (__state)
         {
-            Monitor.Exit(__instance);
+            Monitor.Exit(SharedMutableStatLock);
         }
         return __exception;
     }
@@ -1078,9 +1157,9 @@ public static class FastStatCache
     public static void StatWorkerCacheLockPrefix(StatWorker __instance, out bool __state)
     {
         __state = false;
-        if (__instance != null)
+        if (__instance != null && (RimTurboMod.OptimizationsActive || !ParallelPreTickEngine.IsMainThreadFast))
         {
-            Monitor.Enter(__instance, ref __state);
+            Monitor.Enter(SharedMutableStatLock, ref __state);
         }
     }
 
@@ -1088,7 +1167,7 @@ public static class FastStatCache
     {
         if (__state)
         {
-            Monitor.Exit(__instance);
+            Monitor.Exit(SharedMutableStatLock);
         }
         return __exception;
     }
@@ -1102,7 +1181,40 @@ public static class FastStatCache
         }
     }
 
-    public static void OnHediffDirty(HediffSet __instance) => BumpThingVersion(__instance?.pawn);
+    public static void OnHediffDirty(HediffSet __instance)
+    {
+        Pawn p = __instance?.pawn;
+        if (p != null)
+        {
+            BumpThingVersion(p);
+            FastPawnTickPatches.InvalidatePawnWorkTags(p);
+        }
+    }
+
+    public static void OnSkillLevelMutated(SkillRecord __instance) => BumpThingVersion(__instance?.Pawn);
+
+    public static void OnGeneOverridden(Gene __instance)
+    {
+        Pawn p = __instance?.pawn;
+        if (p != null)
+        {
+            BumpThingVersion(p);
+            FastPawnTickPatches.InvalidatePawnWorkTags(p);
+        }
+    }
+
+    public static void OnCompQualityOrBiocodeChanged(ThingComp __instance)
+    {
+        Thing parent = __instance?.parent;
+        if (parent != null)
+        {
+            InvalidateThingAndLinkedFacilities(parent);
+            if (parent.ParentHolder != null)
+            {
+                InvalidateHolderOwner(parent.ParentHolder);
+            }
+        }
+    }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
     private static extern ref Pawn CapacitiesPawn(PawnCapacitiesHandler instance);
@@ -1200,6 +1312,10 @@ public static class FastStatCache
         if (__instance != null && __instance.HitPoints != __state)
         {
             BumpThingVersion(__instance);
+            if (__instance.ParentHolder != null)
+            {
+                InvalidateHolderOwner(__instance.ParentHolder);
+            }
             if (__instance.Spawned && __instance.def?.category == ThingCategory.Building)
             {
                 Map map = __instance.Map;
@@ -1360,15 +1476,15 @@ public static class FastStatCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool FallbackGetValueThing(StatWorker instance, ref PendingStatMiss state)
     {
-        // Strict lock hierarchy on non-main threads: always acquire SharedMutableStatLock BEFORE per-worker Monitor,
-        // preventing ABBA deadlocks across nested stat evaluations (e.g. non-locked StatA -> locked StatB or StatA <-> StatB).
-        if (!ParallelPreTickEngine.IsMainThreadFast)
+        // Strict global lock hierarchy across Main Thread & workers: acquire SharedMutableStatLock BEFORE per-worker Monitor,
+        // preventing ABBA deadlocks across nested StatA <-> StatB and StatWorker <-> PawnCapacitiesHandler.GetLevel calls.
+        if (RimTurboMod.OptimizationsActive || !ParallelPreTickEngine.IsMainThreadFast)
         {
             Monitor.Enter(SharedMutableStatLock, ref state.SharedLockTaken);
-        }
-        if (instance != null)
-        {
-            Monitor.Enter(instance, ref state.LockTaken);
+            if (instance != null)
+            {
+                Monitor.Enter(instance, ref state.LockTaken);
+            }
         }
         return true;
     }
@@ -1410,6 +1526,11 @@ public static class FastStatCache
         {
             targetThing = mt.InnerThing;
         }
+        if (targetThing.thingIDNumber < 0)
+        {
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return FallbackGetValueThing(__instance, ref __state);
+        }
 
         if (!_metadataInitialized)
         {
@@ -1442,17 +1563,24 @@ public static class FastStatCache
         ulong key = BuildThingKey(targetThing, statIdx, effectivePostProcess, 0);
 
         LocalCacheSlot[] l1 = _tL1 ??= new LocalCacheSlot[L1Size];
+        int maxAllowedAge = _hasExternalReqNonPostfixPatch && cacheStaleAfterTicks < 0 ? 0 : cacheStaleAfterTicks;
         int l1Idx = HashSlot(key, L1Mask);
         ref LocalCacheSlot local = ref l1[l1Idx];
-        if (local.Epoch == curEpoch && local.Key == key && local.Ttl > 0 && FieldAccess.IsTickValid(ticksGame, local.ExpireTick, local.Ttl))
+        if (local.Epoch == curEpoch &&
+            local.Key == key &&
+            local.Ttl > 0 &&
+            FieldAccess.IsTickValid(ticksGame, local.ExpireTick, local.Ttl) &&
+            (maxAllowedAge < 0 || (ticksGame - (local.ExpireTick - local.Ttl)) <= maxAllowedAge))
         {
             __result = local.Value;
             return false;
         }
 
         int l2Idx = HashSlot(key, L2Mask);
-        if (TryReadL2(l2Idx, key, ticksGame, out float cached, out int exp, out int l2Ttl) ||
-            TryReadL2(l2Idx ^ 1, key, ticksGame, out cached, out exp, out l2Ttl))
+        if ((TryReadL2(l2Idx, key, ticksGame, out float cached, out int exp, out int l2Ttl) &&
+             (maxAllowedAge < 0 || (ticksGame - (exp - l2Ttl)) <= maxAllowedAge)) ||
+            (TryReadL2(l2Idx ^ 1, key, ticksGame, out cached, out exp, out l2Ttl) &&
+             (maxAllowedAge < 0 || (ticksGame - (exp - l2Ttl)) <= maxAllowedAge)))
         {
             local.Epoch = curEpoch;
             local.Key = key;
@@ -1464,7 +1592,8 @@ public static class FastStatCache
         }
 
         int ttl = stat.immutable ? 1000000 : (targetThing is Pawn ? 120 : 600);
-        if (cacheStaleAfterTicks > ttl) ttl = cacheStaleAfterTicks;
+        if (cacheStaleAfterTicks >= 0 && cacheStaleAfterTicks < ttl) ttl = Math.Max(1, cacheStaleAfterTicks);
+        else if (cacheStaleAfterTicks > ttl) ttl = cacheStaleAfterTicks;
 
         if (shouldDefer)
         {
@@ -1477,7 +1606,8 @@ public static class FastStatCache
                 (uint)statIdx >= (uint)ext.Length ||
                 (uint)statIdx >= (uint)notSafe.Length ||
                 ext[statIdx] ||
-                notSafe[statIdx])
+                notSafe[statIdx] ||
+                HasModdedStatCompOnWorker(targetThing))
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
@@ -1639,14 +1769,25 @@ public static class FastStatCache
 
         ulong key;
         int ttl;
+        bool effectiveReqPostProcess = applyPostProcess;
+        Thing evalTargetThing = null;
         if (req.HasThing)
         {
             Thing t = req.Thing;
             if (stat.minifiedThingInherits && t is MinifiedThing mt && mt.InnerThing != null)
             {
                 t = mt.InnerThing;
+                req = StatRequest.For(t);
+                pawnAux = 0UL;
+                if (!stat.immutable) effectiveReqPostProcess = true;
             }
-            key = BuildThingKey(t, statIdx, applyPostProcess, pawnAux);
+            if (t.thingIDNumber < 0)
+            {
+                if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+                return FallbackGetValueReq(__instance, ref __state);
+            }
+            evalTargetThing = t;
+            key = BuildThingKey(t, statIdx, effectiveReqPostProcess, pawnAux);
             if (_hasExternalReqPostfix)
             {
                 // Isolate pre-Req-Postfix cached values from post-Req-Postfix GetValue(Thing) cached values!
@@ -1699,12 +1840,13 @@ public static class FastStatCache
                 (uint)statIdx >= (uint)ext.Length ||
                 (uint)statIdx >= (uint)notSafe.Length ||
                 ext[statIdx] ||
-                notSafe[statIdx])
+                notSafe[statIdx] ||
+                (evalTargetThing != null && HasModdedStatCompOnWorker(evalTargetThing)))
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
 
-            float computed = EvaluateStatSafe(__instance, req, applyPostProcess, statIdx);
+            float computed = EvaluateStatSafe(__instance, req, effectiveReqPostProcess, statIdx);
             int expire = ticksGame + ttl;
 
             local.Epoch = curEpoch;

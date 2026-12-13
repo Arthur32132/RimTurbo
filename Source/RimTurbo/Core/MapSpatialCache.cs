@@ -768,9 +768,11 @@ public static class MapSpatialCache
         data.HasChimera = anyChimera;
         data.HasActiveRitualLord = hasRitual;
         data.HasAutoJoinableCaravan = hasAutoCaravan;
+        GameConditionManager gcm = map.gameConditionManager;
         data.HasActiveBloodRain = ModsConfig.AnomalyActive &&
-                                  map.gameConditionManager?.ActiveConditions.Count > 0 &&
-                                  map.gameConditionManager.GetActiveCondition<GameCondition_BloodRain>() != null;
+                                  gcm != null &&
+                                  (gcm.ActiveConditions.Count > 0 || Find.World?.gameConditionManager?.ActiveConditions.Count > 0) &&
+                                  gcm.GetActiveCondition<GameCondition_BloodRain>() != null;
 
         // 4. Precompute camera view rect & zoom rate ONCE per tick (eliminates ~685 CameraDriver.InViewOf / PawnTweener calls per tick!)
         data.IsUltrafastSpeed = Current.Game?.tickManager?.CurTimeSpeed == TimeSpeed.Ultrafast;
@@ -994,13 +996,26 @@ public static class MapSpatialCache
         {
             nameof(IdeoStyleTracker.SetStyleForThingDef),
             nameof(IdeoStyleTracker.ResetStylesForThingDef),
-            nameof(IdeoStyleTracker.ResetStyleForThing)
+            nameof(IdeoStyleTracker.ResetStyleForThing),
+            nameof(IdeoStyleTracker.CopyTo)
         })
         {
             var mIdeoStyle = AccessTools.Method(typeof(IdeoStyleTracker), ideoStyleMethod);
             if (mIdeoStyle != null)
             {
                 harmony.Patch(mIdeoStyle, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(InvalidateAllMapsStyleCaches)));
+            }
+        }
+        foreach (string ideoReformMethod in new[]
+        {
+            nameof(Ideo.RecachePrecepts),
+            nameof(Ideo.RecachePossibleBuildables)
+        })
+        {
+            var mIdeoReform = AccessTools.Method(typeof(Ideo), ideoReformMethod);
+            if (mIdeoReform != null)
+            {
+                harmony.Patch(mIdeoReform, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(InvalidateAllMapsStyleCaches)));
             }
         }
 

@@ -97,7 +97,7 @@ public class RimTurboMod : Mod
         {
             OptimizationsActive = Settings.enableOptimizations;
         }
-        TurboSpinPool.ApplyRuntimeOptimizationState(Settings.enableOptimizations && OptimizationsActive);
+        TurboSpinPool.ApplyRuntimeOptimizationState(Settings.enableOptimizations && Settings.enableParallelTicking && Settings.maxWorkerThreads != 1 && OptimizationsActive);
         if (!Settings.enableOptimizations || !Settings.enableColonistBarGrouping)
         {
             ColonistBarGrouping.ResetAll();
@@ -134,7 +134,15 @@ public static class RimTurboStartup
 
         ModCompatibility.RefreshAllExternalPatchFlags();
         // Refresh again after ALL mods' [StaticConstructorOnStartup] and deferred startup hooks have finished,
-        // so mods loaded after RimTurbo or patching in ExecuteWhenFinished are 100% detected!
+        // and on Game.FinalizeInit so late patches installed inside GameComponent/MapComponent constructors are 100% detected!
         LongEventHandler.ExecuteWhenFinished(ModCompatibility.RefreshAllExternalPatchFlags);
+        if (harmony != null)
+        {
+            var gameFinInit = AccessTools.Method(typeof(Game), nameof(Game.FinalizeInit));
+            if (gameFinInit != null)
+            {
+                harmony.Patch(gameFinInit, postfix: new HarmonyMethod(typeof(ModCompatibility), nameof(ModCompatibility.RefreshAllExternalPatchFlags)));
+            }
+        }
     }
 }

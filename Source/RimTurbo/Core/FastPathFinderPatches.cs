@@ -731,8 +731,41 @@ public static class FastPathFinderPatches
         }
     }
 
+    [ThreadStatic]
+    private static int _inFindPathNowDepth;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsSimplePairwiseHostilityPawn(Pawn p)
+    {
+        if (p == null || p.Faction == null || p.IsShambler || p.IsMutant || p.InMentalState || p.IsSlave || p.HostFaction != null || p.kindDef == null || p.kindDef.hostileToAll)
+        {
+            return false;
+        }
+        // Hunting predators have a 12-tile range check in HostileTo(Thing, Thing) absent from HostileTo(Thing, Faction)
+        if (p.CurJobDef == JobDefOf.PredatorHunt) return false;
+        // Uncontrolled player-overseer mechs & non-aggressive roamers diverge between HostileTo(Thing, Thing) and HostileTo(Thing, Faction)
+        if (ModsConfig.BiotechActive && MechanitorUtility.IsPlayerOverseerSubject(p) && !p.IsColonyMechPlayerControlled) return false;
+        if (p.RaceProps?.Roamer == true) return false;
+        // Traits with disableHostilityFrom (checked bidirectionally in HostileTo(Thing, Thing))
+        List<Trait> traits = p.story?.traits?.allTraits;
+        if (traits != null)
+        {
+            for (int i = 0; i < traits.Count; i++)
+            {
+                Trait tr = traits[i];
+                if (tr != null && !tr.Suppressed && tr.def != null &&
+                    (tr.def.disableHostilityFromAnimalType.HasValue || tr.def.disableHostilityFromFaction != null))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     public static void FindPathNowPrefix(PathFinder __instance, TraverseParms traverseParms)
     {
+        _inFindPathNowDepth++;
         _forceRecycleForFindPathNow = false;
         if (!IsFastPathFinderEnabled() || __instance == null || FieldAccess.PathFinderDisposed(__instance))
         {
@@ -740,7 +773,7 @@ public static class FastPathFinderPatches
         }
 
         Pawn pawn = traverseParms.pawn;
-        Faction wantFac = pawn?.Faction;
+        Faction wantFac = pawn?.HostFaction ?? pawn?.Faction;
         bool wantDrafted = pawn != null && pawn.Drafted;
         var wantLord = pawn?.GetLord();
         bool wantHasLordGrid = wantLord?.LordJob != null && wantLord.LordJob.GetWalkGrid(pawn).IsCreated;
@@ -796,6 +829,7 @@ public static class FastPathFinderPatches
 
     public static Exception FindPathNowFinalizer(Exception __exception)
     {
+        if (_inFindPathNowDepth > 0) _inFindPathNowDepth--;
         _forceRecycleForFindPathNow = false;
         return __exception;
     }
@@ -1197,7 +1231,7 @@ public static class FastPathFinderPatches
             }
 
             Faction pFac = p.Faction;
-            bool simpleFac = pFac != null && !p.IsShambler && !p.IsMutant && !p.InMentalState && !p.IsSlave && p.HostFaction == null && !p.kindDef.hostileToAll;
+            bool simpleFac = IsSimplePairwiseHostilityPawn(p);
             if (simpleFac) flags |= ColFlagSimpleFactionMember;
             if (InvisibilityUtility.IsPsychologicallyInvisible(p)) flags |= ColFlagHasPsychInvisibility;
             if (playerFac != null && p.HostileTo(playerFac)) flags |= ColFlagHostileToPlayer;
@@ -1474,10 +1508,15 @@ public static class FastPathFinderPatches
 
         ColliderSnapshot[] preFiltered = null;
         int colCnt = -1;
-        if (__instance.pawns is List<Pawn> && MapColliders.TryGetValue(__instance.map, out MapColliderBufferSet bufSet))
+        // CRITICAL: Synchronous PathFinder.FindPathNow never updates MapColliders (ScheduleBatchedPathJobsPrefix does);
+        // only use preFiltered snapshot outside FindPathNow and when snapped on the current game tick!
+        if (_inFindPathNowDepth == 0 &&
+            __instance.pawns is List<Pawn> &&
+            MapColliders.TryGetValue(__instance.map, out MapColliderBufferSet bufSet))
         {
             ColliderBufferSlot slot = bufSet.Slots[Volatile.Read(ref bufSet.ActiveSlotIndex)];
-            if (Volatile.Read(ref slot.Tick) >= 0)
+            int snapTick = Volatile.Read(ref slot.Tick);
+            if (snapTick >= 0 && (!UnityData.IsInMainThread || snapTick == GenTicks.TicksGame))
             {
                 preFiltered = slot.Buffer;
                 colCnt = slot.Count;
@@ -1661,14 +1700,7 @@ public static class FastPathFinderPatches
             IntVec3 start = job.start;
             IntVec3 dest = job.dest;
             Faction myFac = thisPawn.Faction;
-            bool canSkipSameFac = !collideWithNonHostile &&
-                                  !thisPawn.IsShambler &&
-                                  !thisPawn.IsMutant &&
-                                  myFac != null &&
-                                  !thisPawn.InMentalState &&
-                                  !thisPawn.IsSlave &&
-                                  thisPawn.HostFaction == null &&
-                                  !thisPawn.kindDef.hostileToAll;
+            bool canSkipSameFac = !collideWithNonHostile && IsSimplePairwiseHostilityPawn(thisPawn);
 
             int[] dirtyBlocked = tracker.DirtyBlockedIndices;
             int blkCount = 0;

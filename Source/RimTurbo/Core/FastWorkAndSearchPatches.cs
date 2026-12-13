@@ -662,6 +662,8 @@ public static class FastWorkAndSearchPatches
         if (reachMapEdge != null) harmony.Patch(reachMapEdge, prefix: deferFirstPrefix);
         var canExitCaravan = AccessTools.Method(typeof(RimWorld.Planet.CaravanExitMapUtility), nameof(RimWorld.Planet.CaravanExitMapUtility.CanExitMapAndJoinOrCreateCaravanNow), new[] { typeof(Pawn) });
         if (canExitCaravan != null) harmony.Patch(canExitCaravan, prefix: deferFirstPrefix);
+        var ticksAbsStartCache = AccessTools.Method(typeof(RimWorld.ConfiguredTicksAbsAtGameStartCache), nameof(RimWorld.ConfiguredTicksAbsAtGameStartCache.Cache));
+        if (ticksAbsStartCache != null) harmony.Patch(ticksAbsStartCache, prefix: deferFirstPrefix);
 
         // CRITICAL-2 / CRITICAL-4 / CRITICAL-5 / HIGH-7: Priority.First worker-deferral guards for shared-object lazy caches & instance scratch buffers!
         var roomRegionsGetter = AccessTools.PropertyGetter(typeof(Room), nameof(Room.Regions));
@@ -693,6 +695,9 @@ public static class FastWorkAndSearchPatches
         var ideoPrefCustXeno = AccessTools.PropertyGetter(typeof(Ideo), nameof(Ideo.PreferredCustomXenotypes));
         if (ideoPrefCustXeno != null)
             harmony.Patch(ideoPrefCustXeno, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(IdeoPreferredCustomXenotypesWorkerGuardPrefix)) { priority = Priority.First });
+        var tileTempRetrieve = AccessTools.Method(typeof(RimWorld.Planet.TileTemperaturesComp), "RetrieveCachedData", new[] { typeof(RimWorld.Planet.PlanetTile) });
+        if (tileTempRetrieve != null)
+            harmony.Patch(tileTempRetrieve, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(TileTempRetrieveCachedDataWorkerGuardPrefix)) { priority = Priority.First });
         var ideoStyleForDef = AccessTools.Method(typeof(IdeoStyleTracker), nameof(IdeoStyleTracker.StyleForThingDef), new[] { typeof(ThingDef), typeof(Precept) });
         if (ideoStyleForDef != null)
             harmony.Patch(ideoStyleForDef, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(IdeoStyleForThingDefWorkerGuardPrefix)) { priority = Priority.First });
@@ -760,11 +765,15 @@ public static class FastWorkAndSearchPatches
         {
             harmony.Patch(storageSettingsChanged, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(OnSlotGroupChanged)));
         }
-        var setForbidden = AccessTools.Method(typeof(CompForbiddable), nameof(CompForbiddable.Forbidden), new Type[0]);
         var setForbiddenSetter = AccessTools.PropertySetter(typeof(CompForbiddable), nameof(CompForbiddable.Forbidden));
         if (setForbiddenSetter != null)
         {
-            harmony.Patch(setForbiddenSetter, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(BumpWorkEpoch)));
+            harmony.Patch(setForbiddenSetter, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(OnForbiddenOrFogChanged)));
+        }
+        var unfogWorker = AccessTools.Method(typeof(FogGrid), "UnfogWorker");
+        if (unfogWorker != null)
+        {
+            harmony.Patch(unfogWorker, postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(OnForbiddenOrFogChanged)));
         }
 
         // 8. JobGiver_Work.PawnCanUseWorkGiver fast-skip + strict TryIssueJobPackage scope for _pendingNegKey ([H-6])
@@ -1141,8 +1150,9 @@ public static class FastWorkAndSearchPatches
         MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
         if (mData == null) return true;
 
+        bool liveHasGas = mData.HasActiveGas || (map.gasGrid != null && map.gasGrid.CalculateGasEffects);
         bool canIgnoreValidator = validator == null ||
-                                  (!mData.HasActiveGas && validator.Method.DeclaringType?.DeclaringType == typeof(AttackTargetFinder));
+                                  (!liveHasGas && validator.Method.DeclaringType?.DeclaringType == typeof(AttackTargetFinder));
         if (!canIgnoreValidator)
         {
             return true;
@@ -2191,7 +2201,7 @@ public static class FastWorkAndSearchPatches
             float maxLocusDistSq = maxLocusDist * maxLocusDist;
             bool checkLocus = maxTravelRadiusFromLocus < 9999f;
 
-            bool hasGas = data == null || data.PreparedTick != ticksGame || data.HasActiveGas;
+            bool hasGas = data == null || data.PreparedTick != ticksGame || data.HasActiveGas || (map.gasGrid != null && map.gasGrid.CalculateGasEffects);
             bool checkGasLos = hasGas &&
                                (flags & TargetScanFlags.LOSBlockableByGas) != TargetScanFlags.None &&
                                (verb.EquipmentSource == null || !verb.EquipmentSource.TryGetComp<CompUniqueWeapon>(out CompUniqueWeapon uw) || !uw.IgnoreAccuracyMaluses);
@@ -2520,7 +2530,7 @@ public static class FastWorkAndSearchPatches
         MeleeTargetSearchContext prevCtx = _tMeleeCtx;
         try
         {
-            bool hasGas = data == null || data.PreparedTick != ticksGame || data.HasActiveGas;
+            bool hasGas = data == null || data.PreparedTick != ticksGame || data.HasActiveGas || (map.gasGrid != null && map.gasGrid.CalculateGasEffects);
             bool checkGasLos = hasGas &&
                                (flags & TargetScanFlags.LOSBlockableByGas) != TargetScanFlags.None &&
                                (verb.EquipmentSource == null || !verb.EquipmentSource.TryGetComp<CompUniqueWeapon>(out CompUniqueWeapon uw) || !uw.IgnoreAccuracyMaluses);
@@ -3459,6 +3469,9 @@ public static class FastWorkAndSearchPatches
         if (_inJobGiverWorkTryIssueDepth > 0 &&
             !ModCompatibility.MultiFloorSingleMapActive &&
             pawn.carryTracker?.CarriedThing == null &&
+            pawn.HostFaction == null &&
+            pawn.GetLord() == null &&
+            (pawn.mindState?.maxDistToSquadFlag ?? 0f) <= 0f &&
             IsEmptyCacheableScanner(giver))
         {
             int reqEpoch = giver is WorkGiver_CleanFilth ? _cleanFilthEpoch : _workEpoch;
@@ -3506,8 +3519,7 @@ public static class FastWorkAndSearchPatches
          giver is WorkGiver_Repair ||
          giver is WorkGiver_CleanFilth ||
          giver is WorkGiver_Merge ||
-         giver is WorkGiver_Slaughter ||
-         giver is WorkGiver_GatherAnimalBodyResources);
+         giver is WorkGiver_Slaughter);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int GetColonyReachGroup(Map map, IntVec3 pos)
@@ -3572,6 +3584,12 @@ public static class FastWorkAndSearchPatches
             slot.Epoch = _pendingNegEpoch;
             slot.ExpireTick = ticksGame + 25;
         }
+    }
+
+    public static void OnForbiddenOrFogChanged()
+    {
+        BumpWorkEpoch();
+        BumpCleanFilthEpoch();
     }
 
     public static void BumpCleanFilthEpoch()
@@ -4299,6 +4317,12 @@ public static class FastWorkAndSearchPatches
         {
             return true;
         }
+        if (traverseParams.mode == TraverseMode.PassAllDestroyableThings ||
+            traverseParams.mode == TraverseMode.PassAllDestroyablePlayerOwnedThings ||
+            traverseParams.mode == TraverseMode.PassAllDestroyableThingsNotWater)
+        {
+            return true;
+        }
 
         bool allowGlobal = searchRegionsMax < 0 || forceAllowGlobalSearch;
         if (!allowGlobal && (customGlobalSearchSet != null || (!thingReq.IsUndefined && !thingReq.CanBeFoundInRegion)))
@@ -4523,7 +4547,7 @@ public static class FastWorkAndSearchPatches
                         return true;
                     }
                     Region rRoot = map.regionGrid.GetValidRegionAt_NoRebuild(root);
-                    if (rRoot == null)
+                    if (rRoot == null || (rRoot.type & RegionType.Set_Passable) == 0 || (!rRoot.IsDoorway && !rRoot.Allows(traverseParams, isDestination: true)))
                     {
                         Array.Clear(things, 0, count);
                         return true;
@@ -4543,6 +4567,7 @@ public static class FastWorkAndSearchPatches
                         for (int i = 0; i < count; i++)
                         {
                             Thing cand = things[i];
+                            if ((root - cand.Position).LengthHorizontalSquared >= maxDistSq) continue;
                             Region rCand = map.regionGrid.GetValidRegionAt_NoRebuild(cand.Position);
                             if (rCand != rRoot)
                             {
@@ -4693,8 +4718,20 @@ public static class FastWorkAndSearchPatches
             }
         }
 
+        // Vanilla Reachability.CanUseCache returns false for water-avoiding modes because shallow water does not split 12x12 regions!
+        if (traverseParams.mode == TraverseMode.NoPassClosedDoorsOrWater ||
+            traverseParams.mode == TraverseMode.PassAllDestroyableThingsNotWater)
+        {
+            if (ParallelPreTickEngine.ShouldDeferToMainThread)
+            {
+                throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
+            return true;
+        }
+
         Region rStart = map.regionGrid.GetValidRegionAt_NoRebuild(start);
-        if (rStart == null || !rStart.type.Passable())
+        bool fenceRestricted = traverseParams.fenceBlocked && !traverseParams.canBashFences;
+        if (rStart == null || !rStart.type.Passable() || (fenceRestricted && rStart.type == RegionType.Fence))
         {
             if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
@@ -4704,11 +4741,9 @@ public static class FastWorkAndSearchPatches
         }
 
         Region rDest = map.regionGrid.GetValidRegionAt_NoRebuild(dest.Cell);
-        bool fenceRestricted = traverseParams.fenceBlocked && !traverseParams.canBashFences;
-        if (!fenceRestricted &&
-            rStart.District != null &&
-            traverseParams.mode != TraverseMode.NoPassClosedDoorsOrWater &&
-            traverseParams.mode != TraverseMode.PassAllDestroyableThingsNotWater)
+        bool unrestrictedDanger = traverseParams.maxDanger == Danger.Deadly ||
+                                  (traverseParams.pawn != null && traverseParams.pawn.Position == start);
+        if (!fenceRestricted && unrestrictedDanger && rStart.District != null)
         {
             if (rDest != null && rDest.type.Passable() && rStart.District == rDest.District &&
                 (peMode == PathEndMode.OnCell || peMode == PathEndMode.Touch || peMode == PathEndMode.ClosestTouch))
@@ -4735,7 +4770,7 @@ public static class FastWorkAndSearchPatches
                     return false;
                 }
             }
-            if (peMode == PathEndMode.InteractionCell && dest.HasThing)
+            if (peMode == PathEndMode.InteractionCell && dest.HasThing && dest.Thing.Spawned)
             {
                 IntVec3 ic = dest.Thing.InteractionCell;
                 if (ic.InBounds(map))
@@ -4771,7 +4806,7 @@ public static class FastWorkAndSearchPatches
             }
             else
             {
-                destToken = 0x80000000u | (uint)((dt.thingIDNumber ^ (dest.Cell.x * 73856093) ^ (dest.Cell.z * 19349663)) & 0x7FFFFFFF);
+                destToken = 0x80000000u | (uint)((dt.thingIDNumber ^ (dest.Cell.x * 73856093) ^ (dest.Cell.z * 19349663) ^ (dt.Rotation.AsInt * 83492791)) & 0x7FFFFFFF);
             }
         }
         else if (rDest != null && rDest.type == RegionType.Normal)
@@ -4783,7 +4818,7 @@ public static class FastWorkAndSearchPatches
             destToken = 0x40000000u | (uint)map.cellIndices.CellToIndex(dest.Cell);
         }
 
-        ulong key = BuildReachKey(map.Index, rStart.id, destToken, peMode, traverseParams);
+        ulong key = BuildReachKey(map, rStart.id, destToken, peMode, traverseParams);
         int idx = (int)((key * 0x9E3779B97F4A7C15UL >> 49) & ReachCacheMask);
         ref ReachSlot slot = ref ReachCache[idx];
         if (slot.Key == key && slot.Epoch == _reachEpoch && FieldAccess.IsTickValid(ticksGame, slot.ExpireTick, 90))
@@ -4815,23 +4850,36 @@ public static class FastWorkAndSearchPatches
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong BuildReachKey(int mapIdx, int startRegId, uint destToken, PathEndMode peMode, TraverseParms tp)
+    internal static ulong BuildReachKey(Map map, int startRegId, uint destToken, PathEndMode peMode, TraverseParms tp)
     {
-        uint pawnId = (uint)(tp.pawn?.thingIDNumber ?? 0);
-        ulong k = (uint)startRegId | (((ulong)destToken) << 20);
-        k ^= ((ulong)(byte)mapIdx) << 52;
-        k ^= ((ulong)(byte)peMode) << 55;
-        k ^= ((ulong)(byte)tp.mode) << 58;
-        k ^= ((ulong)(byte)tp.maxDanger) << 61;
-        if (tp.canBashDoors) k ^= 0x100000000000UL;
-        if (tp.canBashFences) k ^= 0x200000000000UL;
-        if (tp.fenceBlocked) k ^= 0x400000000000UL;
-        if (tp.alwaysUseAvoidGrid) k ^= 0x800000000000UL;
-        if (pawnId != 0)
+        // Collision-free 64-bit multiplicative mix: preserves full 32-bit startRegId (>= 1M regions) and full 32-bit destToken without bit overlap!
+        const ulong m1 = 0x9E3779B97F4A7C15UL;
+        const ulong m2 = 0xBF58476D1CE4E5B9UL;
+        int mapIdx = map?.Index ?? 0;
+        ulong k = (((ulong)(uint)startRegId << 32) | destToken) * m1;
+        uint flags = (uint)(byte)mapIdx |
+                     ((uint)(byte)peMode << 8) |
+                     ((uint)(byte)tp.mode << 12) |
+                     ((uint)(byte)tp.maxDanger << 16) |
+                     (tp.canBashDoors ? (1u << 20) : 0u) |
+                     (tp.canBashFences ? (1u << 21) : 0u) |
+                     (tp.fenceBlocked ? (1u << 22) : 0u) |
+                     (tp.alwaysUseAvoidGrid ? (1u << 23) : 0u);
+        k = (k ^ flags) * m2;
+
+        Pawn p = tp.pawn;
+        if (p != null)
         {
+            uint pawnId = (uint)p.thingIDNumber;
             uint pVer = PawnReachEpoch[pawnId & 4095];
-            k ^= (((ulong)pVer << 32) | pawnId) * 0xBF58476D1CE4E5B9UL;
+            k ^= (((ulong)pVer << 32) | pawnId) * m1;
+            if (tp.maxDanger < Danger.Deadly && map != null && p.Spawned && p.Map == map)
+            {
+                int pawnRegId = map.regionGrid.GetValidRegionAt_NoRebuild(p.Position)?.id ?? -1;
+                k = (k ^ (uint)(pawnRegId + 1)) * m2;
+            }
         }
+        k ^= k >> 32;
         return k == 0UL ? 1UL : k;
     }
 
@@ -5038,21 +5086,23 @@ public static class FastWorkAndSearchPatches
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong BuildCanHitKey(Verb verb, Thing caster, Map map, IntVec3 root, LocalTargetInfo targ)
+    private static ulong BuildCanHitKey(Verb verb, Thing caster, Map map, MapSpatialCache.MapData mData, IntVec3 root, LocalTargetInfo targ)
     {
         int casterVer = FastStatCache.GetThingVersion(caster);
         IntVec3 destCell = targ.Cell;
         int targId = targ.HasThing ? targ.Thing.thingIDNumber : 0;
+        int targRot = targ.HasThing ? targ.Thing.Rotation.AsInt : 0;
         bool targInvis = targ.Pawn != null && targ.Pawn.IsPsychologicallyInvisible();
 
         ulong key = (uint)RuntimeHelpers.GetHashCode(verb);
         ulong coords = (ulong)(uint)(root.x & 0x1FF) |
                        ((ulong)(uint)(root.z & 0x1FF) << 9) |
                        ((ulong)(uint)(destCell.x & 0x1FF) << 18) |
-                       ((ulong)(uint)(destCell.z & 0x1FF) << 27);
+                       ((ulong)(uint)(destCell.z & 0x1FF) << 27) |
+                       ((ulong)(uint)(targRot & 3) << 36);
         key ^= coords * 0x9E3779B97F4A7C15UL;
         key ^= ((ulong)(uint)targId << 32) ^ ((ulong)(ushort)casterVer << 16) ^ (uint)map.Index;
-        if (targInvis) key ^= 0x8000000000000000UL;
+        if (targInvis) key ^= 0x8000000000000000UL ^ ((ulong)(uint)mData.HostileEpoch * 0xBF58476D1CE4E5B9UL);
         return key == 0UL ? 1UL : key;
     }
 
@@ -5060,14 +5110,14 @@ public static class FastWorkAndSearchPatches
     internal static bool TryReadCachedCanHitThreadSafe(Verb verb, IntVec3 root, LocalTargetInfo targ, int ticksGame, out bool canHit)
     {
         canHit = false;
-        if (ModCompatibility.MultiFloorSingleMapActive || verb is not Verb_LaunchProjectile || !targ.IsValid) return false;
+        if (ModCompatibility.MultiFloorSingleMapActive || verb is not Verb_LaunchProjectile || verb.verbProps?.mustCastOnOpenGround == true || !targ.IsValid) return false;
         Thing caster = verb.caster;
         Map map = caster?.Map;
         if (map == null) return false;
         MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
-        if (mData == null || mData.HasActiveGas) return false;
+        if (mData == null || mData.HasActiveGas || (map.gasGrid != null && map.gasGrid.CalculateGasEffects)) return false;
 
-        ulong key = BuildCanHitKey(verb, caster, map, root, targ);
+        ulong key = BuildCanHitKey(verb, caster, map, mData, root, targ);
         int slotIdx = (int)(((key * 0xBF58476D1CE4E5B9UL) >> 51) & CanHitCacheMask);
         ref SeqCanHitSlot slot = ref CanHitTargetCache[slotIdx];
 
@@ -5257,6 +5307,51 @@ public static class FastWorkAndSearchPatches
         }
     }
 
+    private static readonly Func<RimWorld.Planet.TileTemperaturesComp, System.Collections.IDictionary> GetTileTempCacheDict =
+        BuildDictFieldGetter<RimWorld.Planet.TileTemperaturesComp>("cache");
+    private static readonly Func<RimWorld.Planet.TileTemperaturesComp, System.Collections.IDictionary> GetTileTempUsedSlotsDict =
+        BuildDictFieldGetter<RimWorld.Planet.TileTemperaturesComp>("usedSlots");
+
+    private static Func<T, System.Collections.IDictionary> BuildDictFieldGetter<T>(string fieldName)
+    {
+        FieldInfo fi = AccessTools.Field(typeof(T), fieldName);
+        if (fi == null) return null;
+        var dm = new System.Reflection.Emit.DynamicMethod(
+            $"RimTurbo_Get_{typeof(T).Name}_{fieldName}",
+            typeof(System.Collections.IDictionary),
+            new[] { typeof(T) },
+            typeof(FastWorkAndSearchPatches).Module,
+            skipVisibility: true);
+        System.Reflection.Emit.ILGenerator il = dm.GetILGenerator();
+        il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+        il.Emit(System.Reflection.Emit.OpCodes.Ldfld, fi);
+        il.Emit(System.Reflection.Emit.OpCodes.Ret);
+        return (Func<T, System.Collections.IDictionary>)dm.CreateDelegate(typeof(Func<T, System.Collections.IDictionary>));
+    }
+
+    public static void TileTempRetrieveCachedDataWorkerGuardPrefix(RimWorld.Planet.TileTemperaturesComp __instance, RimWorld.Planet.PlanetTile tile)
+    {
+        if (!ParallelPreTickEngine.ShouldDeferToMainThread) return;
+        if (__instance == null || !tile.Valid || GetTileTempCacheDict == null || GetTileTempUsedSlotsDict == null)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+        PlanetLayerDef layerDef = tile.LayerDef;
+        System.Collections.IDictionary cacheDict = GetTileTempCacheDict(__instance);
+        System.Collections.IDictionary usedDict = GetTileTempUsedSlotsDict(__instance);
+        if (layerDef == null ||
+            cacheDict == null ||
+            usedDict == null ||
+            !cacheDict.Contains(layerDef) ||
+            !usedDict.Contains(layerDef) ||
+            cacheDict[layerDef] is not Array arr ||
+            (uint)tile.tileId >= (uint)arr.Length ||
+            arr.GetValue(tile.tileId) == null)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+    }
+
     public static void RoomCellCountWorkerGuardPrefix(Room __instance)
     {
         if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null && FieldAccess.RoomCachedCellCount(__instance) == -1)
@@ -5378,19 +5473,33 @@ public static class FastWorkAndSearchPatches
             return true;
         }
 
-        MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
-        if (mData == null || mData.HasActiveGas)
+        if (__instance.verbProps?.mustCastOnOpenGround == true)
         {
             return true;
         }
 
-        ulong key = BuildCanHitKey(__instance, caster, map, root, targ);
+        MapSpatialCache.MapData mData = MapSpatialCache.GetOrCreate(map);
+        if (mData == null || mData.HasActiveGas || (map.gasGrid != null && map.gasGrid.CalculateGasEffects))
+        {
+            return true;
+        }
+
+        ulong key = BuildCanHitKey(__instance, caster, map, mData, root, targ);
         int slotIdx = (int)(((key * 0xBF58476D1CE4E5B9UL) >> 51) & CanHitCacheMask);
         ref SeqCanHitSlot slot = ref CanHitTargetCache[slotIdx];
-        if ((slot.Seq & 1u) == 0u && slot.Key == key && slot.Epoch == mData.ObstacleEpoch && FieldAccess.IsTickValid(ticksGame, slot.ExpireTick, 24))
+        uint seq1 = System.Threading.Volatile.Read(ref slot.Seq);
+        if ((seq1 & 1u) == 0u)
         {
-            __result = slot.Result;
-            return false;
+            ulong k = slot.Key;
+            int ep = slot.Epoch;
+            int exp = slot.ExpireTick;
+            bool res = slot.Result;
+            System.Threading.Thread.MemoryBarrier();
+            if (System.Threading.Volatile.Read(ref slot.Seq) == seq1 && k == key && ep == mData.ObstacleEpoch && FieldAccess.IsTickValid(ticksGame, exp, 24))
+            {
+                __result = res;
+                return false;
+            }
         }
 
         __state = key;

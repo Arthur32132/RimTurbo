@@ -361,8 +361,6 @@ public static class TurboSpinPool
 
                     if (_mainThreadConfigured && Thread.CurrentThread.ManagedThreadId == _mainThreadManagedId)
                     {
-                        _mainThreadConfigured = false;
-                        try { Thread.CurrentThread.Priority = _origMainThreadPriority; } catch { }
                         IntPtr hThread = GetCurrentThread();
                         SetThreadInformation(hThread, ThreadPowerThrottling, ref defaultState, sz);
                         if (_origMainThreadAffinity != UIntPtr.Zero)
@@ -375,10 +373,20 @@ public static class TurboSpinPool
                 {
                 }
             }
+
+            if (_mainThreadConfigured && Thread.CurrentThread.ManagedThreadId == _mainThreadManagedId)
+            {
+                _mainThreadConfigured = false;
+                try { Thread.CurrentThread.Priority = _origMainThreadPriority; } catch { }
+            }
         }
         else
         {
             TryPromoteProcessHighQoS();
+            lock (ParkLock)
+            {
+                Monitor.PulseAll(ParkLock);
+            }
             try
             {
                 Thread[] workers = _workers;
@@ -556,6 +564,7 @@ public static class TurboSpinPool
 
             Volatile.Write(ref _currentBatch, wb);
             Volatile.Write(ref _jobGeneration, nextGen);
+            Thread.MemoryBarrier();
 
             if (Volatile.Read(ref _parkedCount) > 0)
             {
@@ -663,6 +672,7 @@ public static class TurboSpinPool
 
             Volatile.Write(ref _currentBatch, wb);
             Volatile.Write(ref _jobGeneration, nextGen);
+            Thread.MemoryBarrier();
 
             if (Volatile.Read(ref _parkedCount) > 0)
             {
@@ -824,17 +834,28 @@ public static class TurboSpinPool
                     checkCounter = 0;
                     lock (ParkLock)
                     {
-                        Interlocked.Increment(ref _parkedCount);
+                        bool countAsParked = workerId < GetDesiredWorkerCount();
+                        if (countAsParked)
+                        {
+                            Interlocked.Increment(ref _parkedCount);
+                        }
                         try
                         {
-                            if (Volatile.Read(ref _jobGeneration) == seenGen && !_preWakeActive)
+                            int desiredNow = GetDesiredWorkerCount();
+                            if (workerId >= desiredNow || (Volatile.Read(ref _jobGeneration) == seenGen && !_preWakeActive))
                             {
+                                // Excess workers (when maxWorkerThreads is lowered mid-session) sleep cleanly without
+                                // incrementing _parkedCount, avoiding ParkLock spin convoys during _preWakeActive
+                                // and preventing permanent _parkedCount > 0 lock traffic on active ticks.
                                 Monitor.Wait(ParkLock);
                             }
                         }
                         finally
                         {
-                            Interlocked.Decrement(ref _parkedCount);
+                            if (countAsParked)
+                            {
+                                Interlocked.Decrement(ref _parkedCount);
+                            }
                         }
                     }
                 }
