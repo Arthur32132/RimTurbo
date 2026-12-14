@@ -147,8 +147,10 @@ public static class SpatialChunkIndex
     private static MethodInfo _miOccupiedDrawRect;
     private static volatile bool _extDrawPatch;
     private static volatile bool _extDynamicDrawPhasePatch;
+    private static volatile bool _extPawnDynamicDrawPhasePatch;
 
     internal static bool HasExternalDrawPatch => _extDrawPatch;
+    internal static bool HasExternalPawnDynamicDrawPhasePatch => _extPawnDynamicDrawPhasePatch;
 
     // Diagnostics for verification & tests
     internal static long DiagChunkDrawFrames;
@@ -208,8 +210,10 @@ public static class SpatialChunkIndex
         _extDynamicDrawPhasePatch =
             ModCompatibility.HasExternalHarmonyPatch(_miThingDynamicDrawPhase) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingDynamicDrawPhaseAt) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miPawnDynamicDrawPhaseAt) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingGetDrawPos);
+        _extPawnDynamicDrawPhasePatch =
+            _extDynamicDrawPhasePatch ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPawnDynamicDrawPhaseAt);
     }
 
     public static void ResetAll()
@@ -951,11 +955,11 @@ public static class SpatialChunkIndex
         if (grid == null) return;
         EnsureDrawGridSynced(grid, drawThings);
 
-        if (entries.Length < total)
+        if (entries == null || entries.Length < total)
         {
             entries = new VisibleDrawEntry[Math.Max(total * 2, 2048)];
         }
-        if (preDraws.Length < total)
+        if (preDraws == null || preDraws.Length < total)
         {
             preDraws = new Thing[Math.Max(total * 2, 512)];
         }

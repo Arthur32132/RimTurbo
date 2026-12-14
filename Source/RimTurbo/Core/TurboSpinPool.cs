@@ -41,6 +41,7 @@ public static class TurboSpinPool
     private static Thread[] _workers;
     private static readonly object InitLock = new();
     private static readonly object ParkLock = new();
+    private static readonly object ExcessParkLock = new();
     private static volatile bool _preWakeActive;
     private static volatile bool _inFrameTickBurst;
     private static long _lastJobTimestamp;
@@ -48,6 +49,7 @@ public static class TurboSpinPool
     private static readonly long BurstSpinTicks = Math.Max(1L, Stopwatch.Frequency * 2500L / 1_000_000L);
     private static readonly long IdleGraceSpinTicks = Math.Max(1L, Stopwatch.Frequency * 65L / 1_000_000L);
     private static int _parkedCount;
+    private static int _excessSleepingMask;
     private static int _jobGeneration;
     private static int _dispatchBusy;
     [ThreadStatic]
@@ -387,6 +389,10 @@ public static class TurboSpinPool
             {
                 Monitor.PulseAll(ParkLock);
             }
+            lock (ExcessParkLock)
+            {
+                Monitor.PulseAll(ExcessParkLock);
+            }
             try
             {
                 Thread[] workers = _workers;
@@ -440,12 +446,17 @@ public static class TurboSpinPool
 
     public static void OnTickManagerUpdatePrefix(TickManager __instance)
     {
-        if (!_mainThreadConfigured && RimTurboMod.Settings.enableOptimizations && RimTurboMod.OptimizationsActive)
+        bool parallelWanted = RimTurboMod.Settings.enableOptimizations &&
+                              RimTurboMod.Settings.enableParallelTicking &&
+                              !ModCompatibility.IncompatibleMultiThreaderActive &&
+                              RimTurboMod.Settings.maxWorkerThreads != 1 &&
+                              RimTurboMod.OptimizationsActive;
+        if (!_mainThreadConfigured && parallelWanted)
         {
             _mainThreadConfigured = true;
             TryConfigureSimThread(pinToPCores: true, targetPriority: ThreadPriority.AboveNormal, isMainThread: true);
         }
-        if (RimTurboMod.Settings.enableOptimizations && RimTurboMod.Settings.enableParallelTicking && __instance != null && !__instance.Paused)
+        if (parallelWanted && __instance != null && !__instance.Paused)
         {
             EnsureWorkersStarted(GetDesiredWorkerCount());
             _inFrameTickBurst = true;
@@ -459,12 +470,8 @@ public static class TurboSpinPool
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void PreWakeWorkers()
+    private static void WakeNeededWorkers(int desiredWorkers)
     {
-        if (GetDesiredWorkerCount() <= 0) return;
-        _preWakeActive = true;
-        Volatile.Write(ref _lastJobTimestamp, Stopwatch.GetTimestamp());
-        Thread.MemoryBarrier();
         if (Volatile.Read(ref _parkedCount) > 0)
         {
             lock (ParkLock)
@@ -472,6 +479,25 @@ public static class TurboSpinPool
                 Monitor.PulseAll(ParkLock);
             }
         }
+        int neededMask = desiredWorkers >= 31 ? int.MaxValue : ((1 << desiredWorkers) - 1);
+        if ((Volatile.Read(ref _excessSleepingMask) & neededMask) != 0)
+        {
+            lock (ExcessParkLock)
+            {
+                Monitor.PulseAll(ExcessParkLock);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void PreWakeWorkers()
+    {
+        int desired = GetDesiredWorkerCount();
+        if (desired <= 0) return;
+        _preWakeActive = true;
+        Volatile.Write(ref _lastJobTimestamp, Stopwatch.GetTimestamp());
+        Thread.MemoryBarrier();
+        WakeNeededWorkers(desired);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -567,13 +593,7 @@ public static class TurboSpinPool
             Volatile.Write(ref _jobGeneration, nextGen);
             Thread.MemoryBarrier();
 
-            if (Volatile.Read(ref _parkedCount) > 0)
-            {
-                lock (ParkLock)
-                {
-                    Monitor.PulseAll(ParkLock);
-                }
-            }
+            WakeNeededWorkers(activeWorkers);
 
             DrainBatch(wb, 0);
         }
@@ -675,13 +695,7 @@ public static class TurboSpinPool
             Volatile.Write(ref _jobGeneration, nextGen);
             Thread.MemoryBarrier();
 
-            if (Volatile.Read(ref _parkedCount) > 0)
-            {
-                lock (ParkLock)
-                {
-                    Monitor.PulseAll(ParkLock);
-                }
-            }
+            WakeNeededWorkers(useWorkers);
 
             DrainBatch(wb, 0);
         }
@@ -830,33 +844,44 @@ public static class TurboSpinPool
                 {
                     Thread.SpinWait(32);
                 }
+                else if (workerId >= GetDesiredWorkerCount())
+                {
+                    checkCounter = 0;
+                    int bit = 1 << (workerId & 30);
+                    lock (ExcessParkLock)
+                    {
+                        Interlocked.Or(ref _excessSleepingMask, bit);
+                        try
+                        {
+                            while (workerId >= GetDesiredWorkerCount())
+                            {
+                                Monitor.Wait(ExcessParkLock);
+                            }
+                        }
+                        finally
+                        {
+                            Interlocked.And(ref _excessSleepingMask, ~bit);
+                        }
+                    }
+                    // Do NOT advance seenGen here: if a new batch incremented _jobGeneration just before pulsing ExcessParkLock,
+                    // keeping seenGen allows the awakened worker to immediately observe curGen != seenGen and drain that batch!
+                }
                 else
                 {
                     checkCounter = 0;
                     lock (ParkLock)
                     {
-                        bool countAsParked = workerId < GetDesiredWorkerCount();
-                        if (countAsParked)
-                        {
-                            Interlocked.Increment(ref _parkedCount);
-                        }
+                        Interlocked.Increment(ref _parkedCount);
                         try
                         {
-                            int desiredNow = GetDesiredWorkerCount();
-                            if (workerId >= desiredNow || (Volatile.Read(ref _jobGeneration) == seenGen && !_preWakeActive))
+                            if (workerId < GetDesiredWorkerCount() && Volatile.Read(ref _jobGeneration) == seenGen && !_preWakeActive)
                             {
-                                // Excess workers (when maxWorkerThreads is lowered mid-session) sleep cleanly without
-                                // incrementing _parkedCount, avoiding ParkLock spin convoys during _preWakeActive
-                                // and preventing permanent _parkedCount > 0 lock traffic on active ticks.
                                 Monitor.Wait(ParkLock);
                             }
                         }
                         finally
                         {
-                            if (countAsParked)
-                            {
-                                Interlocked.Decrement(ref _parkedCount);
-                            }
+                            Interlocked.Decrement(ref _parkedCount);
                         }
                     }
                 }

@@ -89,6 +89,7 @@ public static class FastPathFinderPatches
     {
         public readonly ColliderBufferSlot[] Slots = { new ColliderBufferSlot(), new ColliderBufferSlot() };
         public int ActiveSlotIndex;
+        public int ActiveFindPathNowCount;
         public int DoorsWarmedCount = -1;
         public int DoorsWarmedExpireTick = -1;
     }
@@ -97,6 +98,8 @@ public static class FastPathFinderPatches
     private static readonly ConcurrentDictionary<IntPtr, DoorBlockedTracker> DoorTrackers = new();
     private static readonly ConcurrentDictionary<PathFinder, Dictionary<PathFinder.MapGridRequest, CachedGridMeta>> GridMetas = new();
     private static readonly ConcurrentDictionary<Map, MapColliderBufferSet> MapColliders = new();
+    private static int _activeFindPathNowGlobal;
+    private static int _publishedTicksGame = -1;
     private static int _schedBatchCallId;
     [ThreadStatic]
     private static NativeArray<int> _lastSingleScheduledGrid;
@@ -476,6 +479,13 @@ public static class FastPathFinderPatches
         DoorTrackers.Clear();
         GridMetas.Clear();
         MapColliders.Clear();
+        Volatile.Write(ref _publishedTicksGame, -1);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void PublishCurrentMainTick(int ticksGame)
+    {
+        Volatile.Write(ref _publishedTicksGame, ticksGame);
     }
 
     private static unsafe void RemoveCalcGridTrackerFromBatchObj(object batchObj)
@@ -736,7 +746,7 @@ public static class FastPathFinderPatches
     private static int _inFindPathNowDepth;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsSimplePairwiseHostilityPawn(Pawn p)
+    internal static bool IsSimplePairwiseHostilityPawn(Pawn p)
     {
         if (p == null || p.Faction == null || p.IsShambler || p.IsMutant || p.InMentalState || p.IsSlave || p.HostFaction != null || p.kindDef == null || p.kindDef.hostileToAll)
         {
@@ -764,9 +774,22 @@ public static class FastPathFinderPatches
         return true;
     }
 
-    public static void FindPathNowPrefix(PathFinder __instance, TraverseParms traverseParms)
+    public static void FindPathNowPrefix(PathFinder __instance, TraverseParms traverseParms, out object __state)
     {
+        __state = null;
         _inFindPathNowDepth++;
+        Interlocked.Increment(ref _activeFindPathNowGlobal);
+        Map pfMap = __instance != null ? FieldAccess.PathFinderMap(__instance) : null;
+        if (pfMap != null)
+        {
+            MapColliderBufferSet bufSet = MapColliders.GetOrAdd(pfMap, static _ => new MapColliderBufferSet());
+            Interlocked.Increment(ref bufSet.ActiveFindPathNowCount);
+            __state = bufSet;
+        }
+        if (FieldAccess.TryGetPlayingTicks(out int nowTicks))
+        {
+            Volatile.Write(ref _publishedTicksGame, nowTicks);
+        }
         _forceRecycleForFindPathNow = false;
         if (!IsFastPathFinderEnabled() || __instance == null || FieldAccess.PathFinderDisposed(__instance))
         {
@@ -828,8 +851,13 @@ public static class FastPathFinderPatches
         }
     }
 
-    public static Exception FindPathNowFinalizer(Exception __exception)
+    public static Exception FindPathNowFinalizer(Exception __exception, object __state)
     {
+        if (__state is MapColliderBufferSet bufSet)
+        {
+            Interlocked.Decrement(ref bufSet.ActiveFindPathNowCount);
+        }
+        Interlocked.Decrement(ref _activeFindPathNowGlobal);
         if (_inFindPathNowDepth > 0) _inFindPathNowDepth--;
         _forceRecycleForFindPathNow = false;
         return __exception;
@@ -1177,6 +1205,7 @@ public static class FastPathFinderPatches
             return true;
         }
         int ticksGame = GenTicks.TicksGame;
+        Volatile.Write(ref _publishedTicksGame, ticksGame);
         MapColliderBufferSet bufSet = MapColliders.GetOrAdd(map, static _ => new MapColliderBufferSet());
 
         // Snapshot doors/providers/pawns once on Main Thread, warm DoorOpenSpeed in FastStatCache every 90 ticks per map,
@@ -1509,15 +1538,19 @@ public static class FastPathFinderPatches
 
         ColliderSnapshot[] preFiltered = null;
         int colCnt = -1;
-        // CRITICAL: Synchronous PathFinder.FindPathNow never updates MapColliders (ScheduleBatchedPathJobsPrefix does);
-        // only use preFiltered snapshot outside FindPathNow and when snapped on the current game tick!
+        // CRITICAL: Synchronous PathFinder.FindPathNow never updates MapColliders (ScheduleBatchedPathJobsPrefix does),
+        // AND schedules PathGridDoorsBlockedJob onto Unity Job Worker threads (where [ThreadStatic] _inFindPathNowDepth is 0).
+        // Use atomic cross-thread ActiveFindPathNowCount + published current tick so workers never consume a stale snapshot!
         if (_inFindPathNowDepth == 0 &&
+            Volatile.Read(ref _activeFindPathNowGlobal) == 0 &&
             __instance.pawns is List<Pawn> &&
-            MapColliders.TryGetValue(__instance.map, out MapColliderBufferSet bufSet))
+            MapColliders.TryGetValue(__instance.map, out MapColliderBufferSet bufSet) &&
+            Volatile.Read(ref bufSet.ActiveFindPathNowCount) == 0)
         {
             ColliderBufferSlot slot = bufSet.Slots[Volatile.Read(ref bufSet.ActiveSlotIndex)];
             int snapTick = Volatile.Read(ref slot.Tick);
-            if (snapTick >= 0 && (!UnityData.IsInMainThread || snapTick == GenTicks.TicksGame))
+            int curTick = UnityData.IsInMainThread ? GenTicks.TicksGame : Volatile.Read(ref _publishedTicksGame);
+            if (snapTick >= 0 && snapTick == curTick)
             {
                 preFiltered = slot.Buffer;
                 colCnt = slot.Count;

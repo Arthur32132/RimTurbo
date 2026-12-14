@@ -24,6 +24,7 @@ public static class FastColonyThoughtCache
         public Room BestBedroom;
         public Pawn SecondBedroomOwner;
         public float SecondBedroomScore;
+        public Room SecondBedroom;
     }
 
     private struct SeqRoomSpaceSlot
@@ -805,6 +806,7 @@ public static class FastColonyThoughtCache
         st.BestBedroom = null;
         st.SecondBedroomOwner = null;
         st.SecondBedroomScore = float.MinValue;
+        st.SecondBedroom = null;
 
         List<Pawn> playerPawns = map.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer);
         for (int i = 0; i < playerPawns.Count; i++)
@@ -821,6 +823,7 @@ public static class FastColonyThoughtCache
                 {
                     st.SecondBedroomOwner = st.BestBedroomOwner;
                     st.SecondBedroomScore = st.BestBedroomScore;
+                    st.SecondBedroom = st.BestBedroom;
                 }
                 st.BestBedroomOwner = p;
                 st.BestBedroomScore = score;
@@ -830,6 +833,7 @@ public static class FastColonyThoughtCache
             {
                 st.SecondBedroomOwner = p;
                 st.SecondBedroomScore = score;
+                st.SecondBedroom = owned;
             }
         }
     }
@@ -869,7 +873,7 @@ public static class FastColonyThoughtCache
         ref MapColonyStats st = ref GetUpdatedMapStats(map, ticksGame);
         Pawn joy = st.FirstJoyousColonist;
         if (joy == p) joy = st.SecondJoyousColonist;
-        if (joy != null && (joy.Dead || !joy.Spawned || joy.Map != map || joy.Faction != Faction.OfPlayer || joy.story?.traits == null || !joy.story.traits.HasTrait(TraitDefOf.Joyous)))
+        if (joy != null && (joy.Dead || !joy.Spawned || joy.Map != map || !joy.IsFreeNonSlaveColonist || joy.story?.traits == null || !joy.story.traits.HasTrait(TraitDefOf.Joyous)))
         {
             st.ValidUntilTick = -1;
             st = ref GetUpdatedMapStats(map, ticksGame);
@@ -906,8 +910,10 @@ public static class FastColonyThoughtCache
 
         ref MapColonyStats st = ref GetUpdatedMapStats(map, ticksGame);
         EnsureBedroomStats(ref st, map, ticksGame);
-        if (st.BestBedroomOwner != null &&
-            (st.BestBedroomOwner.Dead || !st.BestBedroomOwner.Spawned || st.BestBedroomOwner.Map != map || st.BestBedroomOwner.HostFaction != null || st.BestBedroomOwner.ownership?.OwnedRoom != st.BestBedroom))
+        if ((st.BestBedroomOwner != null &&
+             (st.BestBedroomOwner.Dead || !st.BestBedroomOwner.Spawned || st.BestBedroomOwner.Map != map || st.BestBedroomOwner.HostFaction != null || st.BestBedroomOwner.ownership?.OwnedRoom != st.BestBedroom)) ||
+            (st.SecondBedroomOwner != null &&
+             (st.SecondBedroomOwner.Dead || !st.SecondBedroomOwner.Spawned || st.SecondBedroomOwner.Map != map || st.SecondBedroomOwner.HostFaction != null || st.SecondBedroomOwner.ownership?.OwnedRoom != st.SecondBedroom)))
         {
             st.BedroomValidUntilTick = -1;
             EnsureBedroomStats(ref st, map, ticksGame);

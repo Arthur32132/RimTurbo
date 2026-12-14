@@ -127,6 +127,7 @@ public static class FastWorkAndSearchPatches
 
     internal static bool HasExternalEnemiesAreNearbyPatch => _extEnemiesAreNearby;
     internal static bool HasExternalCanReachOrDoorPatch => _extCanReach;
+    internal static bool HasExternalCanReachImmediatePatch => _extCanReachImmediate;
     internal static bool HasExternalBillIngredientsPatch => _extTryFindBestBillIngredients;
     internal static bool HasExternalStoreCellPatch => _extTryFindBestBetterStoreCellFor;
     internal static bool HasExternalVerbCanHitPatch => _extVerbCanHitTargetFrom;
@@ -3594,6 +3595,11 @@ public static class FastWorkAndSearchPatches
         {
             k = (k ^ (uint)vacProtectionQ) * mul;
         }
+        // When per-pawn door permissions exist (Locks, Locks 2, Hospitality, Prison Labor), isolate EmptyScannerCache per pawn!
+        if (_extCanReach)
+        {
+            k = (k ^ (uint)pawn.thingIDNumber) * mul;
+        }
         k ^= k >> 33;
         return k == 0UL ? 1UL : k;
     }
@@ -5140,7 +5146,7 @@ public static class FastWorkAndSearchPatches
     internal static bool TryReadCachedCanHitThreadSafe(Verb verb, IntVec3 root, LocalTargetInfo targ, int ticksGame, out bool canHit)
     {
         canHit = false;
-        if (ModCompatibility.MultiFloorSingleMapActive || verb is not Verb_LaunchProjectile || verb.verbProps?.mustCastOnOpenGround == true || !targ.IsValid) return false;
+        if (ModCompatibility.MultiFloorSingleMapActive || _extVerbCanHitTargetFrom || verb is not Verb_LaunchProjectile || verb.verbProps?.mustCastOnOpenGround == true || !targ.IsValid) return false;
         Thing caster = verb.caster;
         Map map = caster?.Map;
         if (map == null) return false;
@@ -5341,6 +5347,26 @@ public static class FastWorkAndSearchPatches
         BuildDictFieldGetter<RimWorld.Planet.TileTemperaturesComp>("cache");
     private static readonly Func<RimWorld.Planet.TileTemperaturesComp, System.Collections.IDictionary> GetTileTempUsedSlotsDict =
         BuildDictFieldGetter<RimWorld.Planet.TileTemperaturesComp>("usedSlots");
+    private static readonly Func<object, int> GetTileTempTickCachesNeedReset = BuildCachedTileTempResetTickGetter();
+
+    private static Func<object, int> BuildCachedTileTempResetTickGetter()
+    {
+        Type t = typeof(RimWorld.Planet.TileTemperaturesComp).GetNestedType("CachedTileTemperatureData", BindingFlags.NonPublic | BindingFlags.Public);
+        FieldInfo fi = t != null ? AccessTools.Field(t, "tickCachesNeedReset") : null;
+        if (fi == null || fi.FieldType != typeof(int)) return null;
+        var dm = new System.Reflection.Emit.DynamicMethod(
+            "RimTurbo_Get_CachedTileTemp_tickCachesNeedReset",
+            typeof(int),
+            new[] { typeof(object) },
+            typeof(FastWorkAndSearchPatches).Module,
+            skipVisibility: true);
+        System.Reflection.Emit.ILGenerator il = dm.GetILGenerator();
+        il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+        il.Emit(System.Reflection.Emit.OpCodes.Castclass, t);
+        il.Emit(System.Reflection.Emit.OpCodes.Ldfld, fi);
+        il.Emit(System.Reflection.Emit.OpCodes.Ret);
+        return (Func<object, int>)dm.CreateDelegate(typeof(Func<object, int>));
+    }
 
     private static Func<T, System.Collections.IDictionary> BuildDictFieldGetter<T>(string fieldName)
     {
@@ -5375,8 +5401,15 @@ public static class FastWorkAndSearchPatches
             !cacheDict.Contains(layerDef) ||
             !usedDict.Contains(layerDef) ||
             cacheDict[layerDef] is not Array arr ||
-            (uint)tile.tileId >= (uint)arr.Length ||
-            arr.GetValue(tile.tileId) == null)
+            (uint)tile.tileId >= (uint)arr.Length)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+        object entry = arr.GetValue(tile.tileId);
+        if (entry == null ||
+            GetTileTempTickCachesNeedReset == null ||
+            !FieldAccess.TryGetPlayingTicks(out int ticksNow) ||
+            GetTileTempTickCachesNeedReset(entry) <= ticksNow)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }

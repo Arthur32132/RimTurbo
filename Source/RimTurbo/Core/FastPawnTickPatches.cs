@@ -296,11 +296,13 @@ public static class FastPawnTickPatches
     private static volatile bool _extPawnTickIntervalAnyPatch;
     private static volatile bool _anyExtIntervalWorkerBlockingPatch;
     private static volatile bool _extPatherCellTransition;
+    private static volatile bool _extPatherAtDestOrNeedNewPath;
     private static volatile bool _extTryCreateThought;
     private static volatile bool _extCanGetThought;
 
     internal static bool HasExternalCheckCurrentToilEndOrFail => _extCheckCurrentToilEndOrFail;
     internal static bool HasExternalPatherCellTransitionPatch => _extPatherCellTransition;
+    internal static bool HasExternalPatherAtDestOrNeedNewPathPatch => _extPatherAtDestOrNeedNewPath;
     internal static bool HasExternalSituationalThoughtCreationPatch => _extTryCreateThought || _extCanGetThought;
 
     internal static bool HasExternalParallelBlockingTickPatch =>
@@ -405,11 +407,14 @@ public static class FastPawnTickPatches
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building), nameof(Building.BlocksPawn))) ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building_Door), nameof(Building_Door.BlocksPawn))) ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building_Door), nameof(Building_Door.PawnCanOpen), new[] { typeof(Pawn) }));
+        _extPatherAtDestOrNeedNewPath =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "AtDestinationPosition")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "NeedNewPath"));
         _extPatherCellTransition =
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "TryEnterNextPathCell")) ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "SetupMoveIntoNextCell")) ||
-            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "AtDestinationPosition")) ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn), "TicksPerMove", new[] { typeof(bool) })) ||
+            _extPatherAtDestOrNeedNewPath ||
             _extBuildingBlocksPawn;
         _extTryCreateThought =
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(SituationalThoughtHandler), "TryCreateThought", new[] { typeof(ThoughtDef) }));
@@ -654,7 +659,8 @@ public static class FastPawnTickPatches
         if (!RimTurboMod.Settings.enableOptimizations ||
             !RimTurboMod.Settings.enableStatCaching ||
             _extComfyTempRange ||
-            FastStatCache.HasExternalStatWorkerPatch ||
+            FastStatCache.HasExternalOuterStatPatch ||
+            FastStatCache.HasExternalUncacheableStatPatch ||
             p == null)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
@@ -3618,7 +3624,7 @@ public static class FastPawnTickPatches
         if (lCount == 0) return true;
 
         Faction myFac = forPawn.Faction;
-        bool mySimple = myFac != null && !forPawn.InMentalState && !forPawn.IsSlave && forPawn.HostFaction == null && !forPawn.kindDef.hostileToAll;
+        bool mySimple = FastPathFinderPatches.IsSimplePairwiseHostilityPawn(forPawn);
         int myId = forPawn.thingIDNumber;
         float myBodySize = forPawn.BodySize;
         bool myDrafted = forPawn.Drafted;
@@ -3651,7 +3657,7 @@ public static class FastPawnTickPatches
             if (CanShareCellByBodySizeFast(other.BodySize, myBodySize)) continue;
             if (InvisibilityUtility.IsPsychologicallyInvisible(other)) continue;
 
-            bool sameSimpleFac = mySimple && other.Faction == myFac && !other.InMentalState && !other.IsSlave && other.HostFaction == null && !other.kindDef.hostileToAll;
+            bool sameSimpleFac = mySimple && other.Faction == myFac && FastPathFinderPatches.IsSimplePairwiseHostilityPawn(other);
             if (!sameSimpleFac && other.HostileTo(forPawn))
             {
                 return false;
@@ -3688,6 +3694,7 @@ public static class FastPawnTickPatches
         int ticksGame,
         bool noCollide)
     {
+        if (_extPatherAtDestOrNeedNewPath || FastWorkAndSearchPatches.HasExternalCanReachImmediatePatch) return true;
         PawnPath curPath = pather.curPath;
         if (!dest.IsValid || curPath == null || !curPath.Found) return true;
         int nodesLeft = curPath.NodesLeftCount;
@@ -3798,6 +3805,8 @@ public static class FastPawnTickPatches
                 }
             }
             else if (safeOnCell &&
+                     !_extPatherAtDestOrNeedNewPath &&
+                     !FastWorkAndSearchPatches.HasExternalCanReachImmediatePatch &&
                      pawn.stances != null &&
                      !pawn.stances.FullBodyBusy &&
                      pather.curPath != null &&
@@ -5338,8 +5347,9 @@ public static class FastPawnTickPatches
         {
             if (_thoughtMetaInitialized) return;
             Assembly vanillaAsm = typeof(ThoughtWorker).Assembly;
-            bool baseCurrentStatePatched = ModCompatibility.HasExternalHarmonyPatch(
-                AccessTools.Method(typeof(ThoughtWorker), nameof(ThoughtWorker.CurrentState), new[] { typeof(Pawn) }));
+            bool baseCurrentStatePatched =
+                ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThoughtWorker), nameof(ThoughtWorker.CurrentState), new[] { typeof(Pawn) })) ||
+                ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThoughtWorker), "PostProcessState", new[] { typeof(ThoughtState), typeof(Pawn) }));
             bool preceptCurrentStatePatched = ModCompatibility.HasExternalHarmonyPatch(
                 AccessTools.Method(typeof(ThoughtWorker_Precept), "CurrentStateInternal", new[] { typeof(Pawn) }));
             List<ThoughtDef> allDefs = DefDatabase<ThoughtDef>.AllDefsListForReading;
@@ -5369,6 +5379,7 @@ public static class FastPawnTickPatches
                 if (multiFloor && MultiFloorUnsafeThoughtWorkers.Contains(wt)) continue;
 
                 MethodInfo mCurState = AccessTools.Method(wt, nameof(ThoughtWorker.CurrentState), new[] { typeof(Pawn) });
+                MethodInfo mPostProc = AccessTools.Method(wt, "PostProcessState", new[] { typeof(ThoughtState), typeof(Pawn) });
                 MethodInfo mCurInternal = AccessTools.Method(wt, "CurrentStateInternal", new[] { typeof(Pawn) });
                 MethodInfo mShouldHave = typeof(ThoughtWorker_Precept).IsAssignableFrom(wt)
                     ? AccessTools.Method(wt, "ShouldHaveThought", new[] { typeof(Pawn) })
@@ -5376,6 +5387,7 @@ public static class FastPawnTickPatches
                 bool extPatched = baseCurrentStatePatched ||
                                   (mShouldHave != null && preceptCurrentStatePatched) ||
                                   ModCompatibility.HasExternalHarmonyPatch(mCurState) ||
+                                  ModCompatibility.HasExternalHarmonyPatch(mPostProc) ||
                                   ModCompatibility.HasExternalHarmonyPatch(mCurInternal) ||
                                   ModCompatibility.HasExternalHarmonyPatch(mShouldHave);
                 if (extPatched) continue;
@@ -5689,6 +5701,8 @@ public static class FastPawnTickPatches
                           preSlot.Defs != null;
 
         int[] preMap = null;
+        try
+        {
         if (hasPreEval)
         {
             if (reentrantMood)
@@ -5733,14 +5747,17 @@ public static class FastPawnTickPatches
                 ct.RecalculateState();
             }
         }
-
-        if (preMap != null)
+        }
+        finally
         {
-            ThoughtDef[] pDefs = preSlot.Defs;
-            for (int i = 0; i < pDefs.Length; i++)
+            if (preMap != null && !reentrantMood && preSlot.Defs != null)
             {
-                int dIdx = pDefs[i].index;
-                if ((uint)dIdx < (uint)preMap.Length) preMap[dIdx] = -1;
+                ThoughtDef[] pDefs = preSlot.Defs;
+                for (int i = 0; i < pDefs.Length; i++)
+                {
+                    int dIdx = pDefs[i].index;
+                    if ((uint)dIdx < (uint)preMap.Length) preMap[dIdx] = -1;
+                }
             }
         }
 
@@ -5864,17 +5881,25 @@ public static class FastPawnTickPatches
         if (_extCanGetThought)
         {
             HashSet<ThoughtDef> ideoPossibleLive = ModsConfig.IdeologyActive ? pawn.Ideo?.cachedPossibleSituationalThoughts : null;
-            List<ThoughtDef> liveFiltered = _tFilteredThoughts ??= new List<ThoughtDef>(48);
+            List<ThoughtDef> liveFiltered = _tFilteredThoughts;
+            _tFilteredThoughts = null;
+            liveFiltered ??= new List<ThoughtDef>(48);
             liveFiltered.Clear();
-            for (int i = 0; i < allDefs.Count; i++)
+            try
             {
-                ThoughtDef d = allDefs[i];
-                if (d.Worker is ThoughtWorker_Precept && (ideoPossibleLive == null || !ideoPossibleLive.Contains(d))) continue;
-                if (ThoughtUtility.CanGetThought(pawn, d)) liveFiltered.Add(d);
+                for (int i = 0; i < allDefs.Count; i++)
+                {
+                    ThoughtDef d = allDefs[i];
+                    if (d.Worker is ThoughtWorker_Precept && (ideoPossibleLive == null || !ideoPossibleLive.Contains(d))) continue;
+                    if (ThoughtUtility.CanGetThought(pawn, d)) liveFiltered.Add(d);
+                }
+                return liveFiltered.Count == 0 ? Array.Empty<ThoughtDef>() : liveFiltered.ToArray();
             }
-            ThoughtDef[] liveArr = liveFiltered.Count == 0 ? Array.Empty<ThoughtDef>() : liveFiltered.ToArray();
-            liveFiltered.Clear();
-            return liveArr;
+            finally
+            {
+                liveFiltered.Clear();
+                _tFilteredThoughts ??= liveFiltered;
+            }
         }
         int slotIdx = SlotOf(pawn.thingIDNumber);
         int ver = FastStatCache.GetThingVersion(pawn);
@@ -5911,39 +5936,48 @@ public static class FastPawnTickPatches
         }
 
         HashSet<ThoughtDef> ideoPossible = ideo?.cachedPossibleSituationalThoughts;
-        List<ThoughtDef> filtered = _tFilteredThoughts ??= new List<ThoughtDef>(48);
+        List<ThoughtDef> filtered = _tFilteredThoughts;
+        _tFilteredThoughts = null;
+        filtered ??= new List<ThoughtDef>(48);
         filtered.Clear();
-        int count = allDefs.Count;
-        for (int i = 0; i < count; i++)
-        {
-            ThoughtDef d = allDefs[i];
-            if (d.Worker is ThoughtWorker_Precept && (ideoPossible == null || !ideoPossible.Contains(d)))
-            {
-                continue;
-            }
-            if (ThoughtUtility.CanGetThought(pawn, d))
-            {
-                filtered.Add(d);
-            }
-        }
-
         ThoughtDef[] arr = null;
-        int fCount = filtered.Count;
-        if (prevDefs != null && prevDefs.Length == fCount)
+        try
         {
-            bool identical = true;
-            for (int i = 0; i < fCount; i++)
+            int count = allDefs.Count;
+            for (int i = 0; i < count; i++)
             {
-                if (!ReferenceEquals(prevDefs[i], filtered[i]))
+                ThoughtDef d = allDefs[i];
+                if (d.Worker is ThoughtWorker_Precept && (ideoPossible == null || !ideoPossible.Contains(d)))
                 {
-                    identical = false;
-                    break;
+                    continue;
+                }
+                if (ThoughtUtility.CanGetThought(pawn, d))
+                {
+                    filtered.Add(d);
                 }
             }
-            if (identical) arr = prevDefs;
+
+            int fCount = filtered.Count;
+            if (prevDefs != null && prevDefs.Length == fCount)
+            {
+                bool identical = true;
+                for (int i = 0; i < fCount; i++)
+                {
+                    if (!ReferenceEquals(prevDefs[i], filtered[i]))
+                    {
+                        identical = false;
+                        break;
+                    }
+                }
+                if (identical) arr = prevDefs;
+            }
+            arr ??= (fCount == 0 ? Array.Empty<ThoughtDef>() : filtered.ToArray());
         }
-        arr ??= (fCount == 0 ? Array.Empty<ThoughtDef>() : filtered.ToArray());
-        filtered.Clear();
+        finally
+        {
+            filtered.Clear();
+            _tFilteredThoughts ??= filtered;
+        }
 
         uint cur = Volatile.Read(ref slot.Seq);
         if ((cur & 1u) == 0u && Interlocked.CompareExchange(ref slot.Seq, cur + 1u, cur) == cur)

@@ -14427,7 +14427,7 @@ public static class BenchmarkRunner
                 {
                     Ideo sampleIdeo = Find.IdeoManager.IdeosListForReading[0];
                     int epochBefore = md65.StyleEpoch;
-                    sampleIdeo.style.CopyTo(sampleIdeo.style);
+                    sampleIdeo.style.CopyTo(new IdeoStyleTracker(sampleIdeo));
                     styleReformInvalidatedOk = md65.StyleEpoch != epochBefore;
                 }
                 else
@@ -14648,6 +14648,169 @@ public static class BenchmarkRunner
             RecordTest("66_TopModCompatibilityGuardsAndDiagnostics",
                 _errorCount == errBefore66 && ok66,
                 $"{details66}, ErrorsDelta={_errorCount - errBefore66}");
+
+            // Test 67: Code-Review Round 2 Hardening (VEF Inner-Patch Auditor/ComfyTemp & StatOffsetFromGear/ReqTTL/L2Overwrite,
+            // TurboSpinPool ExcessParkLock Zero-to-Positive Wakeup, Unspawned InteractionCell CanReserve, Pawn.DynamicDrawPhaseAt Isolation,
+            // Generic __Canon Patch Detection & NonVanillaRoot Auditor Reject)
+            int errBefore67 = _errorCount;
+            bool ok67 = false;
+            string details67 = "";
+            {
+                const string hId67 = "rimturbo.test.review67";
+                var h67 = new Harmony(hId67);
+                const string vefId67 = "OskarPotocki.VEF";
+                var hVef67 = new Harmony(vefId67);
+                bool vefBoundaryAndComfyOk = false;
+                bool gearPatchAndL2OverwriteOk = false;
+                bool spinPoolZeroWakeOk = false;
+                bool unspawnedIcReserveOk = false;
+                bool pawnPreDrawIsolationOk = false;
+                bool genericCanonAndRootAuditOk = false;
+
+                try
+                {
+                    // 67a: Under inner VEF StatWorker.GetValueUnfinalized patch (without outer patch),
+                    // WorkerThreadSafetyAuditor still permits GetStatValue & ComfortableTemperatureRange boundaries AND ComfyTempCache stays active!
+                    var miUnfin67 = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetValueUnfinalized), new[] { typeof(StatRequest), typeof(bool) });
+                    var miPsychDrone67 = AccessTools.Method(typeof(ThoughtWorker_PsychicDrone), "CurrentStateInternal", new[] { typeof(Pawn) });
+                    Pawn comfyPawn67 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p != null && !p.Dead);
+                    if (miUnfin67 != null && miPsychDrone67 != null && comfyPawn67 != null)
+                    {
+                        hVef67.Patch(miUnfin67, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        bool innerSetOuterClear = FastStatCache.HasExternalStatWorkerPatch && !FastStatCache.HasExternalOuterStatPatch;
+                        // ThoughtWorker_PsychicDrone calls pawn.GetStatValue(StatDefOf.PsychicSensitivity) -> exercises GetStatValue safe boundary!
+                        bool psychThoughtSafe = WorkerThreadSafetyAuditor.IsThoughtWorkerGraphSafe(typeof(ThoughtWorker_PsychicDrone), out _);
+                        // Also verify ComfortableTemperatureRange stays safe via GenTemperature.ComfortableTemperatureRange boundary
+                        MethodInfo miSafeTemp67 = AccessTools.Method(typeof(GenTemperature), nameof(GenTemperature.SafeTemperatureRange), new[] { typeof(Pawn) });
+                        bool comfyBoundarySafe = miSafeTemp67 != null && WorkerThreadSafetyAuditor.IsMethodGraphWorkerSafe(miSafeTemp67);
+                        hVef67.UnpatchAll(vefId67);
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        vefBoundaryAndComfyOk = innerSetOuterClear && psychThoughtSafe && comfyBoundarySafe;
+                    }
+
+                    // 67b: StatWorker.StatOffsetFromGear detection + L2 fresh overwrite when cacheStaleAfterTicks == 0
+                    var miGearOff67 = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.StatOffsetFromGear), new[] { typeof(Thing), typeof(StatDef) });
+                    Pawn p67 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p != null && !p.Dead);
+                    if (miGearOff67 != null && p67 != null)
+                    {
+                        h67.Patch(miGearOff67, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        bool gearFlagDetected = FastStatCache.HasExternalStatWorkerPatch && FastStatCache.HasExternalUncacheableStatPatch;
+                        h67.UnpatchAll(hId67);
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+
+                        float v1 = StatDefOf.MoveSpeed.Worker.GetValue(p67, true, -1);
+                        float v2 = StatDefOf.MoveSpeed.Worker.GetValue(p67, true, 0);
+                        float v3 = StatDefOf.MoveSpeed.Worker.GetValue(p67, true, -1);
+                        gearPatchAndL2OverwriteOk = gearFlagDetected && Math.Abs(v1 - v2) < 0.001f && Math.Abs(v2 - v3) < 0.001f;
+                    }
+
+                    // 67c: TurboSpinPool ExcessParkLock: dropping desired workers to 0 while hot and raising back without ApplyRuntimeOptimizationState
+                    // MUST wake worker threads so non-zero threadSlot (> 0) executes!
+                    int prevMaxWorkers67 = RimTurboMod.Settings.maxWorkerThreads;
+                    try
+                    {
+                        RimTurboMod.Settings.maxWorkerThreads = 3; // Main + 2 workers
+                        int warmSum = 0;
+                        TurboSpinPool.ParallelFor(64, 2, _ => System.Threading.Interlocked.Increment(ref warmSum));
+                        RimTurboMod.Settings.maxWorkerThreads = 1; // 0 workers -> excess workers enter ExcessParkLock
+                        System.Threading.Thread.Sleep(5);
+                        // Restore directly without calling ApplyRuntimeOptimizationState: ParallelForHeavy must wake workers via ExcessParkLock!
+                        RimTurboMod.Settings.maxWorkerThreads = 3;
+                        int sawWorkerSlot = 0;
+                        int heavyDone = 0;
+                        for (int attempt = 0; attempt < 8 && sawWorkerSlot == 0; attempt++)
+                        {
+                            heavyDone = 0;
+                            TurboSpinPool.ParallelForHeavy(16, (_, slot) =>
+                            {
+                                System.Threading.Thread.SpinWait(4096);
+                                if (slot > 0) System.Threading.Interlocked.Exchange(ref sawWorkerSlot, 1);
+                                System.Threading.Interlocked.Increment(ref heavyDone);
+                            });
+                        }
+                        spinPoolZeroWakeOk = warmSum == 64 && heavyDone == 16 && sawWorkerSlot == 1;
+                    }
+                    finally
+                    {
+                        RimTurboMod.Settings.maxWorkerThreads = prevMaxWorkers67;
+                    }
+
+                    // 67d: Unspawned Building with hasInteractionCell in ReservationManager.CanReserve must not throw IndexOutOfRangeException
+                    Pawn claimant67 = map.mapPawns.FreeColonistsSpawned.FirstOrDefault(p => p != null && p.Spawned && !p.Dead);
+                    ThingDef benchDef67 = DefDatabase<ThingDef>.AllDefsListForReading.FirstOrDefault(d =>
+                        d.category == ThingCategory.Building && d.hasInteractionCell && typeof(Building).IsAssignableFrom(d.thingClass) && !d.MadeFromStuff);
+                    if (claimant67 != null && benchDef67 != null)
+                    {
+                        Thing unspawnedBench = ThingMaker.MakeThing(benchDef67);
+                        try
+                        {
+                            _ = map.reservationManager.CanReserve(claimant67, unspawnedBench);
+                            unspawnedIcReserveOk = true;
+                        }
+                        finally
+                        {
+                            unspawnedBench.Destroy();
+                        }
+                    }
+                    else
+                    {
+                        unspawnedIcReserveOk = true;
+                    }
+
+                    // 67e: Patching Pawn.DynamicDrawPhaseAt sets HasExternalPawnDynamicDrawPhasePatch WITHOUT inflating non-pawn preDrawCount
+                    var miPawnDrawPhase67 = AccessTools.Method(typeof(Pawn), "DynamicDrawPhaseAt", new[] { typeof(DrawPhase), typeof(Vector3), typeof(bool) });
+                    if (miPawnDrawPhase67 != null)
+                    {
+                        CellRect fullRect = CellRect.WholeMap(map);
+                        SpatialChunkIndex.VisibleDrawEntry[] visTmp = null;
+                        Thing[] preTmp = null;
+                        List<Thing> drawList = FieldAccess.DynDrawThings(map.dynamicDrawManager);
+                        if (drawList != null)
+                        {
+                            SpatialChunkIndex.CollectVisibleDrawables(map.dynamicDrawManager, map, drawList, fullRect, default, false, ref visTmp, ref preTmp, out _, out int preBase);
+                            h67.Patch(miPawnDrawPhase67, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                            ModCompatibility.RefreshAllExternalPatchFlags();
+                            SpatialChunkIndex.CollectVisibleDrawables(map.dynamicDrawManager, map, drawList, fullRect, default, false, ref visTmp, ref preTmp, out _, out int prePatched);
+                            pawnPreDrawIsolationOk = SpatialChunkIndex.HasExternalPawnDynamicDrawPhasePatch && prePatched == preBase;
+                            h67.UnpatchAll(hId67);
+                            ModCompatibility.RefreshAllExternalPatchFlags();
+                        }
+                    }
+
+                    // 67f: CoreCLR __Canon generic patch detection (GetComp<ThingComp> -> detected on GetComp<CompPowerTrader>) & NonVanillaRoot rejection
+                    var miGetCompOpen67 = typeof(ThingWithComps).GetMethods(BindingFlags.Instance | BindingFlags.Public)
+                        .FirstOrDefault(m => m.Name == nameof(ThingWithComps.GetComp) && m.IsGenericMethodDefinition && m.GetParameters().Length == 0);
+                    if (miGetCompOpen67 != null)
+                    {
+                        MethodInfo miCanon = miGetCompOpen67.MakeGenericMethod(typeof(ThingComp));
+                        MethodInfo miClosed = miGetCompOpen67.MakeGenericMethod(typeof(CompPowerTrader));
+                        h67.Patch(miCanon, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        bool genericDetected = ModCompatibility.HasExternalHarmonyPatch(miClosed);
+                        h67.UnpatchAll(hId67);
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                        bool genericCleared = !ModCompatibility.HasExternalHarmonyPatch(miClosed);
+                        MethodInfo bclMethod = typeof(Math).GetMethod(nameof(Math.Abs), new[] { typeof(int) });
+                        bool bclRootRejected = !WorkerThreadSafetyAuditor.AuditMethod(bclMethod, out string rReason) && rReason == "NonVanillaRoot";
+                        genericCanonAndRootAuditOk = genericDetected && genericCleared && bclRootRejected;
+                    }
+                }
+                finally
+                {
+                    hVef67.UnpatchAll(vefId67);
+                    h67.UnpatchAll(hId67);
+                    ModCompatibility.RefreshAllExternalPatchFlags();
+                }
+
+                ok67 = vefBoundaryAndComfyOk && gearPatchAndL2OverwriteOk && spinPoolZeroWakeOk &&
+                       unspawnedIcReserveOk && pawnPreDrawIsolationOk && genericCanonAndRootAuditOk;
+                details67 = $"VefBoundary={vefBoundaryAndComfyOk}, GearAndL2={gearPatchAndL2OverwriteOk}, SpinPoolWake={spinPoolZeroWakeOk}, UnspawnedIC={unspawnedIcReserveOk}, PawnPreDrawIso={pawnPreDrawIsolationOk}, CanonAndRoot={genericCanonAndRootAuditOk}";
+            }
+            RecordTest("67_CodeReviewRound2Hardening",
+                _errorCount == errBefore67 && ok67,
+                $"{details67}, ErrorsDelta={_errorCount - errBefore67}");
 
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;

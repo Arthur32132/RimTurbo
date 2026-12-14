@@ -199,10 +199,19 @@ public class RimTurboSettings : ModSettings
         {
             Core.ModCompatibility.RefreshAllExternalPatchFlags();
             GUIUtility.systemCopyBuffer = Core.ModCompatibility.BuildCompatibilityDiagnosticReport();
-            Messages.Message(
-                WorkAutoAssigner.Tr("RimTurbo_Settings_CopyDiagDone", "RimTurbo compatibility & diagnostics report copied to clipboard."),
-                RimWorld.MessageTypeDefOf.TaskCompletion,
-                historical: false);
+            try
+            {
+                if (RimWorld.MessageTypeDefOf.TaskCompletion != null)
+                {
+                    Messages.Message(
+                        WorkAutoAssigner.Tr("RimTurbo_Settings_CopyDiagDone", "RimTurbo compatibility & diagnostics report copied to clipboard."),
+                        RimWorld.MessageTypeDefOf.TaskCompletion,
+                        historical: false);
+                }
+            }
+            catch
+            {
+            }
         }
         listing.Gap();
         int maxTotalThreads = Core.TurboSpinPool.MaxSupportedWorkers + 1;

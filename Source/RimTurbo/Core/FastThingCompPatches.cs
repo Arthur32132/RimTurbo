@@ -41,6 +41,7 @@ public static class FastThingCompPatches
     private static MethodInfo _miFireTickInterval;
     private static MethodInfo _miThingUpdateRateTicks;
     private static MethodInfo _miThingMinTickIntervalRate;
+    private static MethodInfo _miBuildingMinTickIntervalRate;
     private static MethodInfo _miThingMaxTickIntervalRate;
     private static MethodInfo _miThingUpdateRateTickOffset;
     private static volatile bool _hasExtThingWithCompsTick;
@@ -75,6 +76,7 @@ public static class FastThingCompPatches
         _hasExtThingUpdateRate =
             ModCompatibility.HasExternalHarmonyPatch(_miThingUpdateRateTicks) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingMinTickIntervalRate) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miBuildingMinTickIntervalRate) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingMaxTickIntervalRate) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingUpdateRateTickOffset);
     }
@@ -91,6 +93,7 @@ public static class FastThingCompPatches
         _miFireTickInterval = AccessTools.Method(typeof(RimWorld.Fire), "TickInterval", new[] { typeof(int) });
         _miThingUpdateRateTicks = AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.UpdateRateTicks));
         _miThingMinTickIntervalRate = AccessTools.PropertyGetter(typeof(Thing), "MinTickIntervalRate");
+        _miBuildingMinTickIntervalRate = AccessTools.PropertyGetter(typeof(Building), "MinTickIntervalRate");
         _miThingMaxTickIntervalRate = AccessTools.PropertyGetter(typeof(Thing), "MaxTickIntervalRate");
         _miThingUpdateRateTickOffset = AccessTools.PropertyGetter(typeof(Thing), "UpdateRateTickOffset");
 

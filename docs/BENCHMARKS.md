@@ -81,7 +81,7 @@
 
 ---
 
-## 6. Автоматический набор из 65 тестов корректности и граничных случаев
+## 6. Автоматический набор из 67 тестов корректности и граничных случаев
 
 Запускается командой:
 ```powershell
@@ -91,7 +91,7 @@ powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edge
 powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Language "ChineseSimplified (简体中文)"
 ```
 
-Все **65 / 65** in-engine тестов проходят с `errorCount = 0` на английском, русском и китайском (упрощённом) языке игры:
+Все **67 / 67** in-engine тестов проходят с `errorCount = 0` на английском, русском и китайском (упрощённом) языке игры:
 1. `1_MasterToggleLiveSwitch` — горячее переключение главного рубильника оптимизаций на живой колонии из 100 пешек.
 2. `2_WorkerThreadConfigurations` — работа при `1` потоке (только Main), `Auto` P-cores и кастомном числе воркеров.
 3. `3_SaveAndClearCachesEpochReset` — сохранение игры и полный сброс эпох кэшей без рассинхронизации.
@@ -157,3 +157,5 @@ powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edge
 63. `63_MainMenuSettingsHydroponicsFlightPlayingAndVerbTickCompat` — закрытие настроек из Главного меню (`UIRoot_Entry`), посев/сбор гидропоники при холодном кэше `PlantGrowers`, сброс полётной анимации `Pawn_FlightTracker.playing` (Milira) и вызов Harmony-постфиксов `Verb.VerbTick` на оружии в покое (CeleTech).
 64. `64_AuditHolderNoDoubleTickBeamVerbRebellionAndReentrantGrower` — отсутствие двойного тика вложенных контейнеров `IThingHolder`, неблокируемость простоя `Verb_ShootBeam`, O(Lords)-проверка побегов/бунтов в `EnemiesAreNearby`, изоляция `wantedPlantDef` при реентрантном вызове `WorkGiver_Grower` и прогон `TurboSpinPool` на >2 оборота буфера.
 65. `65_AdversarialAuditCapacitiesReachKeyDormantAndAuditor` — защита `PawnCapacitiesHandler.GetLevel` от залипания `0.0f` при раскрутке сигнала отложенного выполнения, отсутствие коллизий 64-битного ключа `BuildReachKey` на высоких `Region.id` и поворотах цели, тиканье `CompCanBeDormant.TickRareWorker`, соблюдение `Building.MinTickIntervalRate == 6`, отклонение небезопасных полиморфных графов в `WorkerThreadSafetyAuditor` и 100%-ный паритет ключей локализации EN/RU/ZH.
+66. `66_TopModCompatibilityGuardsAndDiagnostics` — совместимость с `Camera+` (`Postfix` vs `Prefix` на `DrawDynamicThings`), `Locks` / `Hospitality` (`Building_Door.PawnCanOpen`), `Dubs Bad Hygiene` / `LightsOut` (`SetupMoveIntoNextCell`), `HAR` (`TryCreateThought`), `VEF` / `CE` (`Verb.TryFindShootLineFromTo`, `DoBill`), `Pick Up And Haul` (`StoreUtility.IsGoodStoreCell`), `Slower Pawn Tick Rate` (`Thing.UpdateRateTicks`), `PortraitsCache.Get`, авто-отключение воркеров при `RimThreaded` и генерация диагностического отчёта.
+67. `67_CodeReviewRound2Hardening` — сохранение границ `WorkerThreadSafetyAuditor` / `ComfyTempCache` при внутренних `GetValueUnfinalized`-патчах VEF, учёт `StatWorker.StatOffsetFromGear` и перезапись первичного слота `L2` при `cacheStaleAfterTicks = 0`, пробуждение воркеров из `ExcessParkLock` после `0 → N`, защита `CanReserve` на неспавненных зданиях с `InteractionCell`, изоляция `Pawn.DynamicDrawPhaseAt` без раздувания `PreDraw` для статических зданий, детекция `__Canon` generic Harmony-патчей и отклонение `NonVanillaRoot`.

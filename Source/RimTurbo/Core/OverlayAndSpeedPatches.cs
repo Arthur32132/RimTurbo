@@ -304,7 +304,7 @@ public static class OverlayAndSpeedPatches
     {
         harmony.Patch(
             AccessTools.PropertyGetter(typeof(TickManager), nameof(TickManager.TickRateMultiplier)),
-            postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(TickRateMultiplierPostfix)));
+            postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(TickRateMultiplierPostfix)) { priority = Priority.Last });
 
         harmony.Patch(
             AccessTools.Method(typeof(GlobalControlsUtility), nameof(GlobalControlsUtility.DoTimespeedControls)),
@@ -542,7 +542,10 @@ public static class OverlayAndSpeedPatches
 
             if (preDrawCount > 0)
             {
-                bool runParallelPreDraw = preDrawCount >= 4 && TurboSpinPool.WorkerCount > 0;
+                bool runParallelPreDraw = preDrawCount >= 4 &&
+                                          RimTurboMod.Settings.enableParallelTicking &&
+                                          !SpatialChunkIndex.HasExternalPawnDynamicDrawPhasePatch &&
+                                          TurboSpinPool.WorkerCount > 0;
                 if (runParallelPreDraw)
                 {
                     TurboSpinPool.PreWakeWorkers();

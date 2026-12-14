@@ -33,6 +33,7 @@ public static class FastReservationCache
     private static MethodInfo _miCanReserve;
     private static MethodInfo _miPhysFirstReserver;
     private static MethodInfo _miPhysIsReservedBy;
+    private static MethodInfo _miPhysIsReserved;
 
     private static volatile bool _extIsReserved;
     private static volatile bool _extFirstRespectedReserver;
@@ -41,6 +42,7 @@ public static class FastReservationCache
     private static volatile bool _extCanReserve;
     private static volatile bool _extPhysFirstReserver;
     private static volatile bool _extPhysIsReservedBy;
+    private static volatile bool _extPhysIsReserved;
 
     public static void RefreshExternalPatchFlags()
     {
@@ -48,9 +50,10 @@ public static class FastReservationCache
         _extFirstRespectedReserver = ModCompatibility.HasExternalHarmonyPatch(_miFirstRespectedReserver);
         _extTryGetReserver = ModCompatibility.HasExternalHarmonyPatch(_miTryGetReserver);
         _extReservedBy = ModCompatibility.HasExternalHarmonyPatch(_miReservedBy);
-        _extCanReserve = ModCompatibility.HasExternalHarmonyPatch(_miCanReserve);
         _extPhysFirstReserver = ModCompatibility.HasExternalHarmonyPatch(_miPhysFirstReserver);
         _extPhysIsReservedBy = ModCompatibility.HasExternalHarmonyPatch(_miPhysIsReservedBy);
+        _extPhysIsReserved = ModCompatibility.HasExternalHarmonyPatch(_miPhysIsReserved);
+        _extCanReserve = ModCompatibility.HasExternalHarmonyPatch(_miCanReserve) || _extPhysIsReserved || _extPhysIsReservedBy;
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "reservations")]
@@ -164,6 +167,8 @@ public static class FastReservationCache
         harmony.Patch(
             _miCanReserve,
             prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(CanReservePrefix)) { priority = Priority.Last });
+
+        _miPhysIsReserved = AccessTools.Method(typeof(PhysicalInteractionReservationManager), nameof(PhysicalInteractionReservationManager.IsReserved));
 
         // Fast-path PhysicalInteractionReservationManager queries (called EVERY TICK in JobDriver fail conditions!)
         _miPhysFirstReserver = AccessTools.Method(typeof(PhysicalInteractionReservationManager), nameof(PhysicalInteractionReservationManager.FirstReserverOf));
@@ -478,10 +483,23 @@ public static class FastReservationCache
                 if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
                 return true;
             }
+            if (!b.Spawned || b.Map != map)
+            {
+                // Vanilla CanReserve accesses map.edificeGrid[b.InteractionCell] without checking b.Spawned;
+                // return true (__result = true, skip original) safely when unspawned/held rather than crashing EdificeGrid!
+                __result = true;
+                return false;
+            }
             IntVec3 ic = b.InteractionCell;
+            if (!ic.InBounds(map))
+            {
+                __result = true;
+                return false;
+            }
             Building edifice = ic.GetEdifice(map);
             LocalTargetInfo checkTarget = edifice != null ? (LocalTargetInfo)edifice : (LocalTargetInfo)ic;
-            if (HasAnyReservation(__instance, checkTarget))
+            if (HasAnyPhysReservation(map.physicalInteractionReservationManager, checkTarget) ||
+                HasAnyReservation(__instance, checkTarget))
             {
                 if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
                 return true;

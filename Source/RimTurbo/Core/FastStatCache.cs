@@ -91,6 +91,10 @@ public static class FastStatCache
     private static MethodInfo _miGetValueUnfinalized;
     private static MethodInfo _miFinalizeValue;
     private static MethodInfo _miIsDisabledFor;
+    private static MethodInfo _miGetBaseValueFor;
+    private static MethodInfo _miStatOffsetFromGear;
+    private static MethodInfo _miStatFactorFromGear;
+    private static MethodInfo _miRelevantGear;
     private static MethodInfo _miStatExtGetValueThing;
     private static MethodInfo _miStatExtGetValueThingPawn;
     private static MethodInfo _miStatExtGetValueAbstract;
@@ -182,7 +186,11 @@ public static class FastStatCache
         _hasExternalInnerStatPatch =
             ModCompatibility.HasExternalHarmonyPatch(_miGetValueUnfinalized) ||
             ModCompatibility.HasExternalHarmonyPatch(_miFinalizeValue) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miIsDisabledFor);
+            ModCompatibility.HasExternalHarmonyPatch(_miIsDisabledFor) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miGetBaseValueFor) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miStatOffsetFromGear) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miStatFactorFromGear) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miRelevantGear);
         _hasExternalStatWorkerPatch = _hasExternalOuterStatPatch || _hasExternalInnerStatPatch;
         _hasExternalReqPostfix = ModCompatibility.HasExternalPostfix(_miGetValueReq);
         Patches reqInfo = _miGetValueReq != null ? Harmony.GetPatchInfo(_miGetValueReq) : null;
@@ -191,7 +199,12 @@ public static class FastStatCache
                                  ModCompatibility.HasPatchFromExternalOwner(reqInfo.Transpilers) ||
                                  ModCompatibility.HasPatchFromExternalOwner(reqInfo.InnerPrefixes))) ||
             HasUncacheableExternalStatPatch(_miGetValueUnfinalized) ||
-            HasUncacheableExternalStatPatch(_miFinalizeValue);
+            HasUncacheableExternalStatPatch(_miFinalizeValue) ||
+            HasUncacheableExternalStatPatch(_miIsDisabledFor) ||
+            HasUncacheableExternalStatPatch(_miGetBaseValueFor) ||
+            HasUncacheableExternalStatPatch(_miStatOffsetFromGear) ||
+            HasUncacheableExternalStatPatch(_miStatFactorFromGear) ||
+            HasUncacheableExternalStatPatch(_miRelevantGear);
         _hasExternalThingCompStatPatch =
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThingComp), nameof(ThingComp.GetStatOffset), new[] { typeof(StatDef) })) ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThingComp), nameof(ThingComp.GetStatFactor), new[] { typeof(StatDef) })) ||
@@ -214,10 +227,13 @@ public static class FastStatCache
     private static bool HasModdedStatCompOnWorker(Thing t)
     {
         if (_hasExternalThingCompStatPatch) return true;
-        if (t is not ThingWithComps) return false;
+        if (t is not ThingWithComps twc) return false;
         bool[] table = _defHasModdedStatComp;
         int dIdx = t.def?.index ?? -1;
-        return table == null || (uint)dIdx >= (uint)table.Length || table[dIdx];
+        if (table == null || (uint)dIdx >= (uint)table.Length || table[dIdx]) return true;
+        List<ThingComp> liveComps = twc.AllComps;
+        if (liveComps != null && liveComps.Count != (t.def?.comps?.Count ?? 0)) return true;
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1025,7 +1041,7 @@ public static class FastStatCache
         local.Ttl = miss.Ttl;
 
         ref SeqCacheSlot pSlot = ref L2[miss.L2Idx];
-        int targetSlot = (pSlot.Epoch != miss.Epoch || !FieldAccess.IsTickValid(miss.TicksGame, pSlot.ExpireTick, pSlot.Ttl)) ? miss.L2Idx : (miss.L2Idx ^ 1);
+        int targetSlot = (pSlot.Epoch != miss.Epoch || pSlot.Key == miss.Key || !FieldAccess.IsTickValid(miss.TicksGame, pSlot.ExpireTick, pSlot.Ttl)) ? miss.L2Idx : (miss.L2Idx ^ 1);
         WriteL2(targetSlot, miss.Key, computed, expire, miss.Ttl);
     }
 
@@ -1037,6 +1053,10 @@ public static class FastStatCache
         _miGetValueUnfinalized = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetValueUnfinalized), new[] { typeof(StatRequest), typeof(bool) });
         _miFinalizeValue = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.FinalizeValue), new[] { typeof(StatRequest), typeof(float).MakeByRefType(), typeof(bool) });
         _miIsDisabledFor = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.IsDisabledFor), new[] { typeof(Thing) });
+        _miGetBaseValueFor = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.GetBaseValueFor), new[] { typeof(StatRequest) });
+        _miStatOffsetFromGear = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.StatOffsetFromGear), new[] { typeof(Thing), typeof(StatDef) });
+        _miStatFactorFromGear = AccessTools.Method(typeof(StatWorker), "StatFactorFromGear", new[] { typeof(Thing), typeof(StatDef) });
+        _miRelevantGear = AccessTools.Method(typeof(StatWorker), "RelevantGear", new[] { typeof(Pawn), typeof(StatDef) });
         _miStatExtGetValueThing = AccessTools.Method(typeof(StatExtension), nameof(StatExtension.GetStatValue), new[] { typeof(Thing), typeof(StatDef), typeof(bool), typeof(int) });
         _miStatExtGetValueThingPawn = AccessTools.Method(typeof(StatExtension), nameof(StatExtension.GetStatValueForPawn), new[] { typeof(Thing), typeof(StatDef), typeof(Pawn), typeof(bool) });
         _miStatExtGetValueAbstract = AccessTools.Method(typeof(StatExtension), nameof(StatExtension.GetStatValueAbstract), new[] { typeof(BuildableDef), typeof(StatDef), typeof(ThingDef) });
@@ -1393,7 +1413,7 @@ public static class FastStatCache
     public static void PawnCapacitiesLockPrefix(PawnCapacitiesHandler __instance, out bool __state)
     {
         __state = false;
-        if (__instance != null && (ParallelPreTickEngine.InParallelPhase || !ParallelPreTickEngine.IsMainThreadFast))
+        if (__instance != null && (RimTurboMod.OptimizationsActive || ParallelPreTickEngine.InParallelPhase || !ParallelPreTickEngine.IsMainThreadFast))
         {
             Monitor.Enter(SharedMutableStatLock, ref __state);
         }
@@ -1964,7 +1984,7 @@ public static class FastStatCache
             local.Ttl = ttl;
 
             ref SeqCacheSlot pSlot = ref L2[l2Idx];
-            int targetSlot = (!FieldAccess.IsTickValid(ticksGame, pSlot.ExpireTick, pSlot.Ttl)) ? l2Idx : (l2Idx ^ 1);
+            int targetSlot = (pSlot.Epoch != curEpoch || pSlot.Key == key || !FieldAccess.IsTickValid(ticksGame, pSlot.ExpireTick, pSlot.Ttl)) ? l2Idx : (l2Idx ^ 1);
             WriteL2(targetSlot, key, computed, expire, ttl);
 
             __result = computed;
@@ -2105,6 +2125,11 @@ public static class FastStatCache
 
         ushort curEpoch = GlobalEpoch;
         Pawn reqPawn = req.Pawn;
+        if (reqPawn != null && reqPawn.thingIDNumber < 0)
+        {
+            if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            return FallbackGetValueReq(__instance, ref __state);
+        }
         ulong pawnAux = reqPawn != null
             ? (((ulong)(uint)GetThingVersion(reqPawn) << 32) | (uint)reqPawn.thingIDNumber)
             : 0UL;
@@ -2150,17 +2175,24 @@ public static class FastStatCache
         }
 
         LocalCacheSlot[] l1 = _tL1 ??= new LocalCacheSlot[L1Size];
+        int maxAllowedReqAge = _hasExternalReqNonPostfixPatch ? 0 : -1;
         int l1Idx = HashSlot(key, L1Mask);
         ref LocalCacheSlot local = ref l1[l1Idx];
-        if (local.Epoch == curEpoch && local.Key == key && local.Ttl > 0 && FieldAccess.IsTickValid(ticksGame, local.ExpireTick, local.Ttl))
+        if (local.Epoch == curEpoch &&
+            local.Key == key &&
+            local.Ttl > 0 &&
+            FieldAccess.IsTickValid(ticksGame, local.ExpireTick, local.Ttl) &&
+            (maxAllowedReqAge < 0 || (ticksGame - (local.ExpireTick - local.Ttl)) <= maxAllowedReqAge))
         {
             __result = local.Value;
             return false;
         }
 
         int l2Idx = HashSlot(key, L2Mask);
-        if (TryReadL2(l2Idx, key, ticksGame, out float cached, out int exp, out int l2Ttl) ||
-            TryReadL2(l2Idx ^ 1, key, ticksGame, out cached, out exp, out l2Ttl))
+        if ((TryReadL2(l2Idx, key, ticksGame, out float cached, out int exp, out int l2Ttl) &&
+             (maxAllowedReqAge < 0 || (ticksGame - (exp - l2Ttl)) <= maxAllowedReqAge)) ||
+            (TryReadL2(l2Idx ^ 1, key, ticksGame, out cached, out exp, out l2Ttl) &&
+             (maxAllowedReqAge < 0 || (ticksGame - (exp - l2Ttl)) <= maxAllowedReqAge)))
         {
             local.Epoch = curEpoch;
             local.Key = key;
@@ -2199,7 +2231,7 @@ public static class FastStatCache
             local.Ttl = ttl;
 
             ref SeqCacheSlot pSlot = ref L2[l2Idx];
-            int targetSlot = (!FieldAccess.IsTickValid(ticksGame, pSlot.ExpireTick, pSlot.Ttl)) ? l2Idx : (l2Idx ^ 1);
+            int targetSlot = (pSlot.Epoch != curEpoch || pSlot.Key == key || !FieldAccess.IsTickValid(ticksGame, pSlot.ExpireTick, pSlot.Ttl)) ? l2Idx : (l2Idx ^ 1);
             WriteL2(targetSlot, key, computed, expire, ttl);
 
             __result = computed;

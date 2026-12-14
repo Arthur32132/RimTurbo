@@ -299,6 +299,17 @@ internal static class WorkerThreadSafetyAuditor
             if (!AuditMethodForConcreteType(mCurrentState, workerType, out rejectReason)) return false;
         }
 
+        MethodInfo mPostProcess = workerType.GetMethod(
+            "PostProcessState",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            null,
+            new[] { typeof(ThoughtState), typeof(Pawn) },
+            null);
+        if (mPostProcess != null && mPostProcess.DeclaringType != typeof(ThoughtWorker))
+        {
+            if (!AuditMethodForConcreteType(mPostProcess, workerType, out rejectReason)) return false;
+        }
+
         MethodInfo mCurrentInternal = workerType.GetMethod(
             "CurrentStateInternal",
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
@@ -320,6 +331,11 @@ internal static class WorkerThreadSafetyAuditor
         rejectReason = null;
         try
         {
+            if (root == null || root.DeclaringType == null || root.DeclaringType.Assembly != VanillaAsm)
+            {
+                rejectReason = "NonVanillaRoot";
+                return false;
+            }
             bool rootIsToilFailClosure = allowRootToilClosureDelegateFields &&
                                          !root.IsStatic &&
                                          root.DeclaringType != null &&
@@ -375,28 +391,23 @@ internal static class WorkerThreadSafetyAuditor
                     return false;
                 }
 
-                if (method.IsAbstract || decl.IsInterface)
+                // Resolve concrete overrides for BOTH abstract AND non-abstract virtual template methods
+                // on the audited concrete ThoughtWorker / StatWorker / StatPart hierarchy (e.g. ThoughtWorker.PostProcessState,
+                // ThoughtWorker_Precept.ShouldHaveThought, StatPart_Curve.AppliesTo/CurveXGetter).
+                if (concreteSelfType != null && method.IsVirtual && !method.IsFinal && !decl.IsInterface && decl.IsAssignableFrom(concreteSelfType))
                 {
-                    // 1) StatPart.TransformValue is audited per concrete StatPart attached to StatDef.parts.
-                    if (decl == typeof(StatPart) && method.Name == nameof(StatPart.TransformValue))
+                    ParameterInfo[] ps = method.GetParameters();
+                    Type[] pTypes = new Type[ps.Length];
+                    for (int pi = 0; pi < ps.Length; pi++) pTypes[pi] = ps[pi].ParameterType;
+                    MethodInfo concreteImpl = concreteSelfType.GetMethod(
+                        method.Name,
+                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                        null,
+                        pTypes,
+                        null);
+                    if (concreteImpl != null && !concreteImpl.IsAbstract && concreteImpl.DeclaringType != null)
                     {
-                        continue;
-                    }
-                    // 2) Template-method dispatch on the concrete ThoughtWorker/StatWorker/StatPart hierarchy being audited
-                    //    (e.g. ThoughtWorker_Precept.ShouldHaveThought, ThoughtWorker_ApparelThought.ApparelCounts,
-                    //    ThoughtWorker_WearingColor.Color, StatPart_Curve.AppliesTo/CurveXGetter): resolve and enqueue the concrete override!
-                    if (concreteSelfType != null && !decl.IsInterface && decl.IsAssignableFrom(concreteSelfType))
-                    {
-                        ParameterInfo[] ps = method.GetParameters();
-                        Type[] pTypes = new Type[ps.Length];
-                        for (int pi = 0; pi < ps.Length; pi++) pTypes[pi] = ps[pi].ParameterType;
-                        MethodInfo concreteImpl = concreteSelfType.GetMethod(
-                            method.Name,
-                            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                            null,
-                            pTypes,
-                            null);
-                        if (concreteImpl != null && !concreteImpl.IsAbstract && concreteImpl.DeclaringType != null)
+                        if (!ReferenceEquals(concreteImpl, method))
                         {
                             if (visited.Add(concreteImpl))
                             {
@@ -410,7 +421,16 @@ internal static class WorkerThreadSafetyAuditor
                             continue;
                         }
                     }
-                    // 3) Trivial read-only container/holder property getters (83/83 IThingHolder.ParentHolder, 2/2 ThingOwner.Count,
+                }
+
+                if (method.IsAbstract || decl.IsInterface)
+                {
+                    // 1) StatPart.TransformValue is audited per concrete StatPart attached to StatDef.parts.
+                    if (decl == typeof(StatPart) && method.Name == nameof(StatPart.TransformValue))
+                    {
+                        continue;
+                    }
+                    // 2) Trivial read-only container/holder property getters (83/83 IThingHolder.ParentHolder, 2/2 ThingOwner.Count,
                     //    5/5 IThingHolderWithDrawnPawn.HeldPawnPosture in vanilla, plus runtime verification of any modded implementations).
                     if (IsVerifiedTrivialHolderGetter(decl, method.Name))
                     {
@@ -542,10 +562,13 @@ internal static class WorkerThreadSafetyAuditor
                             {
                                 loadedRootClosureDelegateField = true;
                             }
-                            if (fi != null && !fi.IsStatic && op == OpCodes.Stfld && fi.DeclaringType != null && typeof(JobDriver).IsAssignableFrom(fi.DeclaringType))
+                            if (fi != null && !fi.IsStatic && op == OpCodes.Stfld && fi.DeclaringType != null &&
+                                (typeof(JobDriver).IsAssignableFrom(fi.DeclaringType) ||
+                                 typeof(Toil).IsAssignableFrom(fi.DeclaringType) ||
+                                 (fi.DeclaringType == decl && decl.Name.StartsWith("<>c__DisplayClass", StringComparison.Ordinal))))
                             {
-                                // Stateful FailOn/EndCondition mutating JobDriver fields (e.g. JobDriver_Lessontaking.waitingForTeacherTicks++)
-                                // would double-increment when re-verified on Main Thread!
+                                // Stateful FailOn/EndCondition mutating JobDriver, Toil, or captured closure fields
+                                // (e.g. JobDriver_Lessontaking.waitingForTeacherTicks++) would double-increment when re-verified on Main Thread!
                                 rejectReason = $"StatefulJobDriverFieldWrite:{fi.DeclaringType.Name}.{fi.Name}";
                                 return false;
                             }
@@ -903,39 +926,59 @@ internal static class WorkerThreadSafetyAuditor
 
     private static bool VerifyInterfaceGetterImpl(Type concreteType, Type iface, string getterName, bool isVanilla)
     {
-        if (concreteType.ContainsGenericParameters) return true;
+        if (concreteType.ContainsGenericParameters)
+        {
+            // Type.GetInterfaceMap throws on open generic definitions; inspect matching method implementations directly across the hierarchy (fail-closed if none found).
+            bool foundAny = false;
+            string dotSuffix = "." + getterName;
+            for (Type cur = concreteType; cur != null && cur != typeof(object); cur = cur.BaseType)
+            {
+                MethodInfo[] methods = cur.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                for (int i = 0; i < methods.Length; i++)
+                {
+                    MethodInfo m = methods[i];
+                    if (m.Name == getterName || m.Name.EndsWith(dotSuffix, StringComparison.Ordinal))
+                    {
+                        foundAny = true;
+                        if (!VerifySingleHolderGetterImpl(m, cur.Assembly == VanillaAsm, 0)) return false;
+                    }
+                }
+            }
+            return foundAny;
+        }
         InterfaceMapping map = concreteType.GetInterfaceMap(iface);
         for (int i = 0; i < map.InterfaceMethods.Length; i++)
         {
             if (map.InterfaceMethods[i].Name == getterName)
             {
-                return VerifySingleHolderGetterImpl(map.TargetMethods[i], isVanilla);
+                return VerifySingleHolderGetterImpl(map.TargetMethods[i], isVanilla, 0);
             }
         }
         return true;
     }
 
-    private static bool VerifySingleHolderGetterImpl(MethodInfo impl, bool isVanillaType)
+    private static bool VerifySingleHolderGetterImpl(MethodInfo impl, bool isVanillaType, int depth = 0)
     {
-        if (impl == null || impl.DeclaringType == null) return false;
+        if (impl == null || impl.DeclaringType == null || depth > 3) return false;
         if (ModCompatibility.HasExternalHarmonyPatch(impl)) return false;
         if (impl.DeclaringType.Assembly == VanillaAsm)
         {
             return AnalyzeMethodGraph(impl, 6, allowRootToilClosureDelegateFields: false, out _, concreteSelfType: null);
         }
         // For a modded IThingHolder / ThingOwner override, accept ONLY provably pure read-only field/local/branch getters
-        // (no static field writes, no instance field writes, and no calls except ThingOwner.get_Owner or List<T>.get_Count).
+        // (including safe forwarding getters such as `=> parent?.ParentHolder` or explicit interface property forwarding).
         MethodBody body = impl.GetMethodBody();
         byte[] il = body?.GetILAsByteArray();
         if (il == null || il.Length == 0 || il.Length > 64) return false;
         Module mod = impl.Module;
         Type[] tArgs = impl.DeclaringType.IsGenericType ? impl.DeclaringType.GetGenericArguments() : Type.EmptyTypes;
+        Type[] mArgs = impl.IsGenericMethod ? impl.GetGenericArguments() : Type.EmptyTypes;
         int off = 0;
         while (off < il.Length)
         {
             byte b = il[off++];
             OpCode op = b == 0xFE ? (off < il.Length ? TwoByteOpCodes[il[off++]] : OpCodes.Nop) : SingleByteOpCodes[b];
-            if (op == OpCodes.Stfld || op == OpCodes.Stsfld || op == OpCodes.Newobj || op == OpCodes.Throw) return false;
+            if (op == OpCodes.Stfld || op == OpCodes.Stsfld || op == OpCodes.Newobj || op == OpCodes.Throw || op == OpCodes.Calli) return false;
             switch (op.OperandType)
             {
                 case OperandType.InlineNone: break;
@@ -954,20 +997,35 @@ internal static class WorkerThreadSafetyAuditor
                 case OperandType.InlineField:
                 {
                     int tok = BitConverter.ToInt32(il, off); off += 4;
-                    FieldInfo fi = mod.ResolveField(tok, tArgs, Type.EmptyTypes);
+                    FieldInfo fi = mod.ResolveField(tok, tArgs, mArgs);
                     if (fi == null || fi.IsStatic) return false;
                     break;
                 }
                 case OperandType.InlineMethod:
                 {
                     int tok = BitConverter.ToInt32(il, off); off += 4;
-                    MethodBase callee = mod.ResolveMethod(tok, tArgs, Type.EmptyTypes);
-                    if (callee == null || callee.DeclaringType == null) return false;
-                    if (ModCompatibility.HasExternalHarmonyPatch(callee)) return false;
-                    bool okCall = (callee.DeclaringType == typeof(ThingOwner) && callee.Name == "get_Owner") ||
-                                  (callee.DeclaringType.IsGenericType && callee.DeclaringType.GetGenericTypeDefinition() == typeof(List<>) && (callee.Name == "get_Count" || callee.Name == "get_Item"));
-                    if (!okCall) return false;
-                    break;
+                    if (op == OpCodes.Ldftn || op == OpCodes.Ldvirtftn) return false;
+                    MethodBase callee = mod.ResolveMethod(tok, tArgs, mArgs);
+                    if (callee is not MethodInfo calleeMi || calleeMi.DeclaringType == null) return false;
+                    if (ModCompatibility.HasExternalHarmonyPatch(calleeMi)) return false;
+                    bool okBcl = (calleeMi.DeclaringType == typeof(ThingOwner) && calleeMi.Name == "get_Owner") ||
+                                 (calleeMi.DeclaringType.IsGenericType && calleeMi.DeclaringType.GetGenericTypeDefinition() == typeof(List<>) && (calleeMi.Name == "get_Count" || calleeMi.Name == "get_Item"));
+                    if (okBcl) break;
+                    if (calleeMi.DeclaringType.Assembly == VanillaAsm && !calleeMi.IsAbstract && !calleeMi.DeclaringType.IsInterface)
+                    {
+                        if (!calleeMi.IsVirtual || calleeMi.IsFinal || op == OpCodes.Call)
+                        {
+                            if (AnalyzeMethodGraph(calleeMi, 4, allowRootToilClosureDelegateFields: false, out _, concreteSelfType: null)) break;
+                        }
+                    }
+                    else if (IsModdedAssembly(calleeMi.DeclaringType.Assembly) && !calleeMi.IsAbstract && !calleeMi.DeclaringType.IsInterface)
+                    {
+                        if (!calleeMi.IsVirtual || calleeMi.IsFinal || op == OpCodes.Call)
+                        {
+                            if (VerifySingleHolderGetterImpl(calleeMi, false, depth + 1)) break;
+                        }
+                    }
+                    return false;
                 }
                 default: return false;
             }
@@ -1001,15 +1059,15 @@ internal static class WorkerThreadSafetyAuditor
         if (decl == typeof(Find) && method.Name == "get_Anomaly") return true;
 
         // FastStatCache handles all thread-safe L1/L2 caching, locking, and DeferToMainThreadSignal for StatWorker.GetValue
-        // (yield to Main Thread if ANY StatWorker.GetValue / StatExtension.GetStatValue* method is externally Harmony-patched!).
+        // (workers read warm L1/L2 hits lock-free and defer on miss when inner StatWorker patches like VEF exist; yield entry if outer GetStatValue/GetValue is patched!).
         if ((decl == typeof(StatExtension) && method.Name.StartsWith("GetStatValue", StringComparison.Ordinal)) ||
             (decl == typeof(StatWorker) && method.Name == nameof(StatWorker.GetValue)))
         {
-            return !FastStatCache.HasExternalStatWorkerPatch && !ModCompatibility.HasExternalHarmonyPatch(method);
+            return !FastStatCache.HasExternalOuterStatPatch && !ModCompatibility.HasExternalHarmonyPatch(method);
         }
-        // FastPawnTickPatches caches ComfortableTemperatureRange safely (yield to Main Thread if externally Harmony-patched!).
+        // FastPawnTickPatches caches ComfortableTemperatureRange safely (yield to Main Thread if outer StatWorker or ComfortableTemperatureRange is externally Harmony-patched!).
         if (decl == typeof(GenTemperature) && method.Name == nameof(GenTemperature.ComfortableTemperatureRange) &&
-            !FastStatCache.HasExternalStatWorkerPatch &&
+            !FastStatCache.HasExternalOuterStatPatch &&
             !ModCompatibility.HasExternalHarmonyPatch(method))
         {
             return true;

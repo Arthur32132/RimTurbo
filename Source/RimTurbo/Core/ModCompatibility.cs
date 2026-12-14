@@ -29,6 +29,7 @@ public static class ModCompatibility
 
     public static readonly List<string> DetectedOverlappingPerfMods = new();
     public static readonly List<string> DetectedMajorFrameworkMods = new();
+    private static volatile HashSet<MethodBase> _externallyPatchedGenericDefs = new();
 
     private static readonly (string Token, string DisplayName)[] KnownOverlappingPerfMods =
     {
@@ -242,9 +243,14 @@ public static class ModCompatibility
     {
         var sb = new StringBuilder(1024);
         sb.AppendLine("=== RimTurbo 1.7 Compatibility & Diagnostics Report ===");
-        sb.AppendLine($"RimWorld: {RimWorld.VersionControl.CurrentVersionStringWithRev} | .NET: {Environment.Version} | CPUs: {Environment.ProcessorCount}");
+        sb.AppendLine($"RimTurbo: v{UI.ChangelogNotifier.CurrentVersion} | RimWorld: {RimWorld.VersionControl.CurrentVersionStringWithRev} | .NET: {Environment.Version} | CPUs: {Environment.ProcessorCount}");
         int modCount = LoadedModManager.RunningModsListForReading?.Count ?? 0;
-        sb.AppendLine($"Active Mods: {modCount} | Master: {RimTurboMod.Settings?.enableOptimizations} | Parallel: {RimTurboMod.Settings?.enableParallelTicking} | Workers: {TurboSpinPool.WorkerCount}");
+        bool effParallel = RimTurboMod.OptimizationsActive &&
+                           (RimTurboMod.Settings?.enableOptimizations ?? false) &&
+                           (RimTurboMod.Settings?.enableParallelTicking ?? false) &&
+                           !IncompatibleMultiThreaderActive;
+        int effWorkers = effParallel ? TurboSpinPool.WorkerCount : 0;
+        sb.AppendLine($"Active Mods: {modCount} | Active: {RimTurboMod.OptimizationsActive} | Master: {RimTurboMod.Settings?.enableOptimizations} | Parallel: {RimTurboMod.Settings?.enableParallelTicking} | Workers: {effWorkers}");
         sb.AppendLine($"MultiFloorSafeMode: {MultiFloorSingleMapActive} ({DetectedMultiFloorModName ?? "none"})");
         sb.AppendLine($"IncompatibleMultiThreader: {IncompatibleMultiThreaderActive} ({DetectedIncompatibleMultiThreaderName ?? "none"})");
         sb.AppendLine($"Detected Frameworks: {(DetectedMajorFrameworkMods.Count > 0 ? string.Join(", ", DetectedMajorFrameworkMods) : "none")}");
@@ -283,6 +289,7 @@ public static class ModCompatibility
 
     public static void RefreshAllExternalPatchFlags()
     {
+        RefreshExternallyPatchedGenericDefinitions();
         // Refresh work/stat patch flags and clear IL auditor cache FIRST so FastStatCache,
         // FastPawnTickPatches, and ParallelPreTickEngine never re-audit against stale flags/verdicts!
         FastWorkAndSearchPatches.RefreshExternalPatchFlags();
@@ -303,7 +310,26 @@ public static class ModCompatibility
         UI.ColonistBarGrouping.RefreshExternalPatchFlags();
     }
 
-    public static bool HasExternalHarmonyPatch(MethodBase method)
+    private static void RefreshExternallyPatchedGenericDefinitions()
+    {
+        var set = new HashSet<MethodBase>();
+        try
+        {
+            foreach (MethodBase pm in Harmony.GetAllPatchedMethods())
+            {
+                if (pm is MethodInfo mi && mi.IsGenericMethod && HasDirectExternalHarmonyPatch(mi))
+                {
+                    set.Add(mi.GetGenericMethodDefinition());
+                }
+            }
+        }
+        catch
+        {
+        }
+        _externallyPatchedGenericDefs = set;
+    }
+
+    private static bool HasDirectExternalHarmonyPatch(MethodBase method)
     {
         if (method == null) return false;
         Patches info = Harmony.GetPatchInfo(method);
@@ -315,6 +341,21 @@ public static class ModCompatibility
                HasPatchFromExternalOwner(info.InnerPrefixes) ||
                HasPatchFromExternalOwner(info.InnerPostfixes) ||
                HasPatchFromExternalOwner(info.InnerFinalizers);
+    }
+
+    public static bool HasExternalHarmonyPatch(MethodBase method)
+    {
+        if (method == null) return false;
+        if (HasDirectExternalHarmonyPatch(method)) return true;
+        if (method is MethodInfo mi && mi.IsGenericMethod)
+        {
+            MethodInfo gDef = mi.GetGenericMethodDefinition();
+            if (_externallyPatchedGenericDefs.Contains(gDef) || (!ReferenceEquals(gDef, mi) && HasDirectExternalHarmonyPatch(gDef)))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static bool HasExternalPrefixOrTranspiler(MethodBase method)

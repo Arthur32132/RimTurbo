@@ -741,7 +741,7 @@ public static class ParallelPreTickEngine
                 continue;
             }
 
-            if (!pawn.Spawned || pawn.Dead || pawn.Suspended || (noAnimals && pawn.IsAnimal))
+            if (!pawn.Spawned || pawn.Dead || pawn.Suspended || (noAnimals && pawn.IsAnimal) || pawn.GetType() != typeof(Pawn))
             {
                 mItems[mCount++] = pawn;
                 continue;
@@ -919,6 +919,10 @@ public static class ParallelPreTickEngine
 
         _currentParallelTick = -1;
         _sameTickWorldMutationTick = -1;
+        if (ticksGame > 0 && ticksGame % 15000 == 0)
+        {
+            Array.Clear(ToilSafeCache, 0, ToilSafeCache.Length);
+        }
         return false;
     }
 
@@ -1114,6 +1118,30 @@ public static class ParallelPreTickEngine
                     {
                         mote.curvedScale = mp.scalers.ScaleAtTime(ageSecs);
                     }
+                    if (isOffscreenAttached && mote.link1.Linked)
+                    {
+                        bool activeLink = !mote.link1.Target.ThingDestroyed &&
+                                          (mote.detachAfterTicks == -1 || ticksGame - mote.spawnTick < mote.detachAfterTicks);
+                        if (activeLink)
+                        {
+                            mote.link1.UpdateDrawPos();
+                            if (mote.link1.rotateWithTarget && mote.link1.Target.Thing != null)
+                            {
+                                mote.Rotation = mote.link1.Target.Thing.Rotation;
+                            }
+                        }
+                        mote.exactPosition = mote.link1.LastDrawPos + mp.attachedDrawOffset;
+                        IntVec3 tp = mote.exactPosition.ToIntVec3();
+                        if (mote.Spawned && !tp.InBounds(mote.Map))
+                        {
+                            mote.Destroy();
+                            return;
+                        }
+                        if (tp != mote.Position)
+                        {
+                            mote.Position = tp;
+                        }
+                    }
                 }
                 if (!mote.animationPaused)
                 {
@@ -1122,30 +1150,6 @@ public static class ParallelPreTickEngine
                 if (mote.paused)
                 {
                     mote.pausedTicks++;
-                }
-                if (isOffscreenAttached && mote.link1.Linked)
-                {
-                    bool activeLink = !mote.link1.Target.ThingDestroyed &&
-                                      (mote.detachAfterTicks == -1 || ticksGame - mote.spawnTick < mote.detachAfterTicks);
-                    if (activeLink)
-                    {
-                        mote.link1.UpdateDrawPos();
-                        if (mote.link1.rotateWithTarget && mote.link1.Target.Thing != null)
-                        {
-                            mote.Rotation = mote.link1.Target.Thing.Rotation;
-                        }
-                    }
-                    mote.exactPosition = mote.link1.LastDrawPos + mp.attachedDrawOffset;
-                    IntVec3 tp = mote.exactPosition.ToIntVec3();
-                    if (mote.Spawned && !tp.InBounds(mote.Map))
-                    {
-                        mote.Destroy();
-                        return;
-                    }
-                    if (tp != mote.Position)
-                    {
-                        mote.Position = tp;
-                    }
                 }
                 return;
             }
@@ -2363,6 +2367,10 @@ public static class ParallelPreTickEngine
     private static bool TryCheckMidCellWalkSafe(Pawn pawn, JobDriver driver, Pawn_PathFollower pather, Map map, MapSpatialCache.MapData mapData, int ticksGame, bool noCollide, out float walkCost)
     {
         walkCost = 0f;
+        if (FastPawnTickPatches.HasExternalPatherAtDestOrNeedNewPathPatch || FastWorkAndSearchPatches.HasExternalCanReachImmediatePatch)
+        {
+            return false;
+        }
         LocalTargetInfo dest = FieldAccess.PatherDestination(pather);
         PathEndMode peMode = FieldAccess.PatherPeMode(pather);
         int minSafeDistSq = FastPawnTickPatches.ComputeMinSafeDistSq(dest, peMode);

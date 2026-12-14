@@ -631,6 +631,7 @@ public static class MapSpatialCache
         MapData data = GetOrCreate(map);
         if (data == null || data.PreparedTick == ticksGame) return;
         data.PreparedTick = ticksGame;
+        FastPathFinderPatches.PublishCurrentMainTick(ticksGame);
 
         // 1. Ensure RegionGrid, Reservation sets & WealthWatcher/Expectations are up to date on main thread before any worker thread reads them
         map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
