@@ -48,6 +48,7 @@ public static class MapSpatialCache
         public bool IsUltrafastSpeed;
         public CellRect PaddedCameraRect;
         public int CameraUpdateRate = 15;
+        public bool IsZoomedOutBeyondClosest;
         public bool HasVacuum;
         public bool HasAnyVacuumExposedPawn;
         public bool HasGravEngine;
@@ -120,6 +121,10 @@ public static class MapSpatialCache
 
         // Room StyleDominance cache: key = ((long)roomId << 32) | (uint)ideoId
         public readonly System.Collections.Concurrent.ConcurrentDictionary<long, (float score, int expireTick)> RoomStyleCache = new();
+
+        // Lazily cached BreakdownManager reference so collection queries never scan map.components
+        public BreakdownManager CachedBreakdownManager;
+        public bool BreakdownManagerResolved;
     }
 
     public struct HostileEntry
@@ -249,10 +254,14 @@ public static class MapSpatialCache
         if (thing.Stuff != null || thing is Pawn) return false;
         ThingDef def = thing.def;
         int idx = def.index;
+        if ((uint)idx >= (uint)ushort.MaxValue)
+        {
+            return ComputeZeroBaseDeteriorationUncached(def);
+        }
         byte[] arr = _defZeroBaseDeterCache;
         if (arr == null || idx >= arr.Length)
         {
-            int newLen = Math.Max(idx + 64, Math.Max(DefDatabase<ThingDef>.DefCount + 16, arr?.Length * 2 ?? 512));
+            int newLen = Math.Min((int)ushort.MaxValue, Math.Max(idx + 64, Math.Max(DefDatabase<ThingDef>.DefCount + 16, arr?.Length * 2 ?? 512)));
             byte[] next = new byte[newLen];
             if (arr != null) Array.Copy(arr, next, arr.Length);
             arr = _defZeroBaseDeterCache = next;
@@ -260,6 +269,13 @@ public static class MapSpatialCache
         byte state = arr[idx];
         if (state != 0) return state == 1;
 
+        bool isZero = ComputeZeroBaseDeteriorationUncached(def);
+        arr[idx] = isZero ? (byte)1 : (byte)2;
+        return isZero;
+    }
+
+    private static bool ComputeZeroBaseDeteriorationUncached(ThingDef def)
+    {
         bool isZero = false;
         if (def.GetStatValueAbstract(StatDefOf.DeteriorationRate) <= 0f)
         {
@@ -280,7 +296,6 @@ public static class MapSpatialCache
                 }
             }
         }
-        arr[idx] = isZero ? (byte)1 : (byte)2;
         return isZero;
     }
 
@@ -491,6 +506,39 @@ public static class MapSpatialCache
             if (d != null && d.Map == map) return d;
         }
         return null;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static BreakdownManager GetBreakdownManagerFast(Map map)
+    {
+        if (map == null) return null;
+        MapData data = GetOrCreate(map);
+        if (data != null)
+        {
+            if (data.BreakdownManagerResolved)
+            {
+                return data.CachedBreakdownManager;
+            }
+            List<MapComponent> comps = map.components;
+            if (comps != null && comps.Count > 0)
+            {
+                for (int i = 0; i < comps.Count; i++)
+                {
+                    if (comps[i] is BreakdownManager bm)
+                    {
+                        data.CachedBreakdownManager = bm;
+                        data.BreakdownManagerResolved = true;
+                        return bm;
+                    }
+                }
+                if (Scribe.mode == LoadSaveMode.Inactive)
+                {
+                    data.BreakdownManagerResolved = true;
+                }
+            }
+            return null;
+        }
+        return map.GetComponent<BreakdownManager>();
     }
 
     internal static bool HasOnlyExpectedSurvivorSlots(Map expectedSurvivor, int expectedIdx)
@@ -766,6 +814,37 @@ public static class MapSpatialCache
                 }
             }
         }
+        if (!hasAutoCaravan && !map.IsPlayerHome)
+        {
+            List<Pawn> freeCols = map.mapPawns?.FreeColonistsSpawned;
+            if (freeCols != null)
+            {
+                for (int i = 0; i < freeCols.Count; i++)
+                {
+                    if (freeCols[i]?.CurJob?.exitMapOnArrival == true)
+                    {
+                        hasAutoCaravan = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasAutoCaravan && map.Tile.Valid)
+            {
+                List<RimWorld.Planet.Caravan> caravans = Find.WorldObjects?.Caravans;
+                if (caravans != null)
+                {
+                    for (int i = 0; i < caravans.Count; i++)
+                    {
+                        RimWorld.Planet.Caravan car = caravans[i];
+                        if (car != null && car.Tile == map.Tile && car.autoJoinable)
+                        {
+                            hasAutoCaravan = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         data.HasChimera = anyChimera;
         data.HasActiveRitualLord = hasRitual;
         data.HasAutoJoinableCaravan = hasAutoCaravan;
@@ -783,11 +862,13 @@ public static class MapSpatialCache
             data.IsCurrentDrawnMap = true;
             data.PaddedCameraRect = cd.CurrentViewRect.ExpandedBy(1);
             data.CameraUpdateRate = Math.Clamp((int)(cd.CurrentZoom + 1), 1, 15);
+            data.IsZoomedOutBeyondClosest = cd.CurrentZoom != CameraZoomRange.Closest && Find.ScreenshotModeHandler?.Active != true;
         }
         else
         {
             data.IsCurrentDrawnMap = false;
             data.CameraUpdateRate = 15;
+            data.IsZoomedOutBeyondClosest = Find.ScreenshotModeHandler?.Active != true;
         }
 
         // 5. Precompute O(1) ConstantThinkTree & PawnTickInterval map flags once per tick
@@ -1670,7 +1751,7 @@ public static class MapSpatialCache
                 MapData gData = GetOrCreate(map);
                 if (gData != null) gData.GravEngineDirty = true;
             }
-            if (t is Corpse || t is IObservedThoughtGiver || (t.def.building != null && !t.def.building.isNaturalRock && t.def.StatBaseDefined(StatDefOf.TerrorSource)))
+            if (t is Corpse || t is IObservedThoughtGiver || (t.def.building != null && !t.def.building.isNaturalRock && FastColonyThoughtCache.DefCanHaveTerrorSource(t.def)))
             {
                 MapData obsData = GetOrCreate(map);
                 if (obsData != null)

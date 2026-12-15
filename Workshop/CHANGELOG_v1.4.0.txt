@@ -1,0 +1,28 @@
+v1.4.0 — Ускорение рейдов, верстаков и интерфейса, большое обновление совместимости с модами и диагностика / Faster Raids, Crafting & UI, Major Mod Compatibility Upgrade & Diagnostics
+
+[RU]
+• Ещё выше скорость в тяжёлых сценах: до +10% TPS в крупных рейдах и +5–7% на мульти-картах с DLC и орбитой, заметно меньше пиковых подтормаживаний и расхода памяти. Ускорены заказы на верстаках, квесты, неактивные мировые пешки и распределение задач между ядрами процессора.
+• Плавнее интерфейс и дальняя камера: переработаны кэши подписей и панели колонистов, уведомления о тревогах, проверки невидимости в бою и невидимые издалека полоски прогресса — меньше микрофризов и до −26% нагрузки на память при максимальном отдалении.
+• Большое обновление совместимости со сборками модов: улучшена работа с Vanilla Expanded Framework (существенно выше TPS на сборках с VEF при полном сохранении его механик), Combat Extended, Camera+, Show Me Your Hands, Vehicle Framework, Locks / Locks 2, Hospitality, Prison Labor, Dubs Bad Hygiene, LightsOut, Humanoid Alien Races, Pick Up And Haul, Adaptive / Deep Storage, Achtung!, Slower Pawn Tick Rate, Smart Speed и модами портретов.
+• Автоматическое обнаружение модов на лету: RimTurbo теперь замечает патчи сторонних модов, даже если они включаются уже во время игры, а не при старте — и аккуратно уступает там, где нужно. При наличии несовместимого RimThreaded многопоточность безопасно отключается с понятным предупреждением.
+• Новая кнопка в настройках мода: «Скопировать отчёт о совместимости и диагностике» в один клик — удобно прикладывать, если нашли баг или конфликт.
+• Большая чистка редких багов многопоточности, кэшей характеристик, ролей идеологии, прогресс-баров за кадром и гравикораблей Odyssey.
+• 71/71 автотестов внутри движка на EN / RU / ZH (0 ошибок).
+
+[EN]
+• Faster where it hurts most: up to +10% higher TPS in large raids and +5–7% on multi-map DLC / orbital saves, with smoother frame spikes and lower memory pressure. Faster crafting bills, quest ticks, unspawned world pawns, and multi-core workload balancing.
+• Smoother UI and zoomed-out camera: reworked pawn labels, colonist bar, alerts, combat invisibility checks, and off-zoom progress bars — fewer micro-stutters and up to −26% lower memory allocation at max zoom-out.
+• Major modpack compatibility upgrade: smoother support for Vanilla Expanded Framework (noticeably higher TPS on VEF modpacks while keeping all VEF effects intact), Combat Extended, Camera+, Show Me Your Hands, Vehicle Framework, Locks / Locks 2, Hospitality, Prison Labor, Dubs Bad Hygiene, LightsOut, Humanoid Alien Races, Pick Up And Haul, Adaptive / Deep Storage, Achtung!, Slower Pawn Tick Rate, Smart Speed, and portrait mods.
+• Automatic runtime mod detection: RimTurbo now catches Harmony patches applied or toggled after startup and yields cleanly where needed. If incompatible RimThreaded is present, parallel workers auto-disable with a clear warning.
+• New Mod Settings button: one-click "Copy Compatibility & Diagnostics Report" to make reporting conflicts quick and easy.
+• Broad stability & parity pass across multi-threading, stat caches, ideology roles, off-screen progress bars, and Odyssey gravships.
+• 71/71 in-engine automated tests passing across EN / RU / ZH (0 errors).
+
+[ZH]
+• 重载场景再度提速：大型袭击 TPS 最高再提升约 10%，多地图与 DLC / 轨道存档提升 5–7%，卡顿峰值和内存压力明显下降。加快了工作台清单、任务刻、未生成世界角色以及多核任务调度。
+• 界面与远景更顺滑：重构了名称标签、殖民者栏、警报、战斗隐身判定以及远景不可见的进度条——微卡顿更少，镜头拉至最远时内存分配最高降低 26%。
+• 热门模组兼容性大升级：改进了与 Vanilla Expanded Framework（在 VEF 整合包上提速明显且完整保留原有效果）、Combat Extended、Camera+、Show Me Your Hands、Vehicle Framework、Locks / Locks 2、Hospitality、Prison Labor、Dubs Bad Hygiene、LightsOut、Humanoid Alien Races、Pick Up And Haul、Adaptive / Deep Storage、Achtung!、Slower Pawn Tick Rate、Smart Speed 以及头像类模组的兼容。
+• 运行时动态补丁识别：即使其他模组在游戏启动后才启用或切换 Harmony 补丁，RimTurbo 也能自动发现并安全避让；检测到不兼容的 RimThreaded 时会自动关闭多线程并给出清晰提示。
+• 模组设置新功能：新增一键“复制兼容性与诊断报告”按钮，反馈问题更方便。
+• 全面加固多线程、属性缓存、理念职位、屏幕外进度条与 Odyssey 重力飞船的细节稳定性。
+• 71/71 项引擎内自动化测试在 EN / RU / ZH 下全部通过（0 错误）。

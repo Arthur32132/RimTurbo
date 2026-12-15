@@ -41,6 +41,12 @@ public static class FastFrameRenderPatches
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "map")]
     private static extern ref Map MapDrawLayerMap(MapDrawLayer instance);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "section")]
+    private static extern ref Section SectionLayerSection(SectionLayer instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "affectedPawnsResult")]
+    private static extern ref List<Pawn> AlertThoughtAffectedResult(Alert_Thought instance);
+
     // =========================================================================
     // Harmony MethodInfo handles & external-patch flags
     // =========================================================================
@@ -74,6 +80,32 @@ public static class FastFrameRenderPatches
     private static MethodInfo _miThingWithCompsDrawGuiOverlay;
     private static MethodInfo _miThingCompDrawGuiOverlay;
     private static MethodInfo _miPawnDrawGuiOverlay;
+    private static MethodInfo _miDrawThingLabelVec;
+    private static MethodInfo _miDrawThingLabelThing2;
+    private static MethodInfo _miDrawThingLabelThing3;
+
+    // Subsystem 4: AlertsReadout & Heavy Vanilla Alert Accelerators
+    private static MethodInfo _miAlertRecalculate;
+    private static MethodInfo _miBreakRiskExtreme;
+    private static MethodInfo _miBreakRiskMajor;
+    private static MethodInfo _miBreakRiskMinor;
+    private static MethodInfo _miBreakRiskLabel;
+    private static MethodInfo _miBreakRiskExplanation;
+    private static MethodInfo _miBreakRiskClear;
+    private static MethodInfo _miMentalBreakExtreme;
+    private static MethodInfo _miMentalBreakMajor;
+    private static MethodInfo _miMentalBreakMinor;
+    private static MethodInfo _miMentalBreakThreshExtreme;
+    private static MethodInfo _miMentalBreakThreshMajor;
+    private static MethodInfo _miMentalBreakThreshMinor;
+    private static MethodInfo _miMentalBreakBlocked;
+    private static MethodInfo _miMentalBreakCurMood;
+    private static MethodInfo _miPawnsFinderAliveSpawnedFreeNoSusp;
+    private static MethodInfo _miPawnsFinderOffMapAlive;
+    private static MethodInfo _miPawnsFinderOffMapAliveOrDead;
+    private static MethodInfo _miAlertThoughtAffectedPawns;
+    private static MethodInfo _miAlertFireInHomeGetReport;
+    private static MethodInfo _miAlertFireInHomeGetter;
 
     private static volatile bool _extSilhouetteDrawPatch;
     private static volatile bool _extSectionDrawPatch;
@@ -81,6 +113,12 @@ public static class FastFrameRenderPatches
     private static volatile bool _extSunShadowsDrawPatch;
     private static volatile bool _extThingOverlaysPatch;
     private static volatile bool _extPawnDrawGuiOverlayPatch;
+    private static volatile bool _extDrawThingLabelPatch;
+    private static volatile bool _extAlertRecalculatePatch;
+    private static volatile bool _extBreakRiskAlertPatch;
+    private static volatile bool _extOffMapPawnsFinderPatch;
+    private static volatile bool _extAlertThoughtAffectedPatch;
+    private static volatile bool _extAlertFireInHomePatch;
 
     internal static bool HasExternalSilhouetteDrawPatch => _extSilhouetteDrawPatch;
     internal static bool HasExternalSectionDrawPatch => _extSectionDrawPatch;
@@ -88,6 +126,9 @@ public static class FastFrameRenderPatches
     internal static bool HasExternalSunShadowsDrawPatch => _extSunShadowsDrawPatch;
     internal static bool HasExternalThingOverlaysPatch => _extThingOverlaysPatch;
     internal static bool HasExternalPawnDrawGuiOverlayPatch => _extPawnDrawGuiOverlayPatch;
+    internal static bool HasExternalDrawThingLabelPatch => _extDrawThingLabelPatch;
+    internal static bool HasExternalAlertRecalculatePatch => _extAlertRecalculatePatch;
+    internal static bool HasExternalBreakRiskAlertPatch => _extBreakRiskAlertPatch;
 
     // Diagnostics for live regression tests & micro-benchmarks
     internal static long DiagSilhouettesDrawnFast;
@@ -256,8 +297,51 @@ public static class FastFrameRenderPatches
     private static readonly Func<Type, bool> ComputeCompOverridesGuiOverlayDelegate = ComputeCompOverridesGuiOverlay;
     private static readonly ConcurrentDictionary<Type, bool> ThingOverridesGuiOverlayCache = new();
     private static readonly Func<Type, bool> ComputeThingOverridesGuiOverlayDelegate = ComputeThingOverridesGuiOverlay;
-    private static readonly ConcurrentDictionary<ThingDef, bool> PawnDefHasNoGuiOverlayCompsCache = new();
+    // Flat O(1) def.index table: 0 = unknown, 1 = no GUI overlay comps, -1 = has GUI overlay comps
+    private static sbyte[] _pawnDefNoGuiOverlayComps = new sbyte[16384];
     private static MapOverlayCache[] _mapOverlayCaches = new MapOverlayCache[32];
+
+    // Direct-mapped 4096-slot GameFont.Tiny width cache for DrawThingLabelVecPrefix (avoids GenUI.GetWidthCached cross-font pollution & per-call StripTags)
+    private struct ThingLabelWidthSlot
+    {
+        public string Text;
+        public int UiScaleBits;
+        public byte EffectiveTinyFlag; // 0 = empty, 1 = TinyFontSupported:false, 2 = TinyFontSupported:true
+        public float Width;
+    }
+
+    private static readonly ThingLabelWidthSlot[] ThingLabelWidthCache = new ThingLabelWidthSlot[4096];
+
+    // =========================================================================
+    // Subsystem 4: Alert Same-Tick & Single-Pass Per-Tick Caches
+    // =========================================================================
+    public sealed class AlertTickStamp
+    {
+        public int LastTick = int.MinValue;
+        public int LastFrame = -10000;
+        public int LastInputEpoch = -1;
+        public int EligibilityEpoch;
+        public byte Eligible; // 0 = unknown, 1 = eligible, 2 = ineligible
+    }
+
+    private static volatile int _guiInputEpoch = 1;
+
+    private static readonly ConditionalWeakTable<Alert, AlertTickStamp> AlertRecalcStamps = new();
+    private static readonly ConditionalWeakTable<Alert_Thought, AlertTickStamp> AlertThoughtStamps = new();
+    private static readonly ConcurrentDictionary<Type, bool> AlertTypeSameTickEligibleCache = new();
+    private static readonly Func<Type, bool> ComputeAlertTypeEligibleDelegate = ComputeAlertTypeSameTickEligible;
+    private static volatile int _alertEligibilityEpoch = 1;
+
+    private static readonly List<Pawn> BreakRiskExtremeList =
+        AccessTools.Field(typeof(BreakRiskAlertUtility), "pawnsAtRiskExtremeResult")?.GetValue(null) as List<Pawn>;
+    private static readonly List<Pawn> BreakRiskMajorList =
+        AccessTools.Field(typeof(BreakRiskAlertUtility), "pawnsAtRiskMajorResult")?.GetValue(null) as List<Pawn>;
+    private static readonly List<Pawn> BreakRiskMinorList =
+        AccessTools.Field(typeof(BreakRiskAlertUtility), "pawnsAtRiskMinorResult")?.GetValue(null) as List<Pawn>;
+    private static int _breakRiskCachedTick = int.MinValue;
+    private static int _breakRiskCachedFrame = -10000;
+    private static ushort _breakRiskCachedEpoch;
+    private static uint _breakRiskCachedStateSig;
 
     // =========================================================================
     // Installation & External Patch Detection
@@ -330,6 +414,17 @@ public static class FastFrameRenderPatches
                 prefix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(SectionTryUpdatePrefix)),
                 postfix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(SectionTryUpdatePostfix)));
         }
+        // Catch direct ((SectionLayer)section.GetLayer(t)).Regenerate() calls (e.g. Dubs Bad Hygiene) when a layer transitions subMeshes 0 -> 1
+        MethodInfo miGetSubMesh = AccessTools.Method(typeof(MapDrawLayer), nameof(MapDrawLayer.GetSubMesh), new[] { typeof(Material) });
+        if (miGetSubMesh != null)
+        {
+            harmony.Patch(miGetSubMesh, prefix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(OnMapDrawLayerGetSubMeshPrefix)));
+        }
+        MethodInfo miUiRootOnGui = AccessTools.Method(typeof(UIRoot), nameof(UIRoot.UIRootOnGUI));
+        if (miUiRootOnGui != null)
+        {
+            harmony.Patch(miUiRootOnGui, prefix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(OnUIRootOnGUIInputTrackPrefix)) { priority = Priority.First });
+        }
 
         // Subsystem 3: ThingOverlays.ThingOverlaysOnGUI & Pawn.DrawGUIOverlay
         _miThingOverlaysOnGui = AccessTools.Method(typeof(ThingOverlays), nameof(ThingOverlays.ThingOverlaysOnGUI));
@@ -345,6 +440,70 @@ public static class FastFrameRenderPatches
         if (_miPawnDrawGuiOverlay != null)
         {
             harmony.Patch(_miPawnDrawGuiOverlay, prefix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(PawnDrawGUIOverlayPrefix)) { priority = Priority.Last });
+        }
+
+        _miDrawThingLabelVec = AccessTools.Method(typeof(GenMapUI), nameof(GenMapUI.DrawThingLabel), new[] { typeof(Vector2), typeof(string), typeof(Color) });
+        _miDrawThingLabelThing2 = AccessTools.Method(typeof(GenMapUI), nameof(GenMapUI.DrawThingLabel), new[] { typeof(Thing), typeof(string) });
+        _miDrawThingLabelThing3 = AccessTools.Method(typeof(GenMapUI), nameof(GenMapUI.DrawThingLabel), new[] { typeof(Thing), typeof(string), typeof(Color) });
+        if (_miDrawThingLabelVec != null)
+        {
+            harmony.Patch(_miDrawThingLabelVec, prefix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(DrawThingLabelVecPrefix)) { priority = Priority.Last });
+        }
+
+        // Subsystem 4: AlertsReadout & Heavy Vanilla Alert Accelerators
+        _miAlertRecalculate = AccessTools.Method(typeof(Alert), nameof(Alert.Recalculate));
+        if (_miAlertRecalculate != null)
+        {
+            harmony.Patch(_miAlertRecalculate,
+                prefix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(AlertRecalculatePrefix)) { priority = Priority.Last },
+                postfix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(AlertRecalculatePostfix)));
+        }
+
+        _miBreakRiskExtreme = AccessTools.PropertyGetter(typeof(BreakRiskAlertUtility), nameof(BreakRiskAlertUtility.PawnsAtRiskExtreme));
+        _miBreakRiskMajor = AccessTools.PropertyGetter(typeof(BreakRiskAlertUtility), nameof(BreakRiskAlertUtility.PawnsAtRiskMajor));
+        _miBreakRiskMinor = AccessTools.PropertyGetter(typeof(BreakRiskAlertUtility), nameof(BreakRiskAlertUtility.PawnsAtRiskMinor));
+        _miBreakRiskLabel = AccessTools.PropertyGetter(typeof(BreakRiskAlertUtility), nameof(BreakRiskAlertUtility.AlertLabel));
+        _miBreakRiskExplanation = AccessTools.PropertyGetter(typeof(BreakRiskAlertUtility), nameof(BreakRiskAlertUtility.AlertExplanation));
+        _miBreakRiskClear = AccessTools.Method(typeof(BreakRiskAlertUtility), nameof(BreakRiskAlertUtility.Clear));
+        _miMentalBreakExtreme = AccessTools.PropertyGetter(typeof(Verse.AI.MentalBreaker), nameof(Verse.AI.MentalBreaker.BreakExtremeIsImminent));
+        _miMentalBreakMajor = AccessTools.PropertyGetter(typeof(Verse.AI.MentalBreaker), nameof(Verse.AI.MentalBreaker.BreakMajorIsImminent));
+        _miMentalBreakMinor = AccessTools.PropertyGetter(typeof(Verse.AI.MentalBreaker), nameof(Verse.AI.MentalBreaker.BreakMinorIsImminent));
+        _miMentalBreakThreshExtreme = AccessTools.PropertyGetter(typeof(Verse.AI.MentalBreaker), nameof(Verse.AI.MentalBreaker.BreakThresholdExtreme));
+        _miMentalBreakThreshMajor = AccessTools.PropertyGetter(typeof(Verse.AI.MentalBreaker), nameof(Verse.AI.MentalBreaker.BreakThresholdMajor));
+        _miMentalBreakThreshMinor = AccessTools.PropertyGetter(typeof(Verse.AI.MentalBreaker), nameof(Verse.AI.MentalBreaker.BreakThresholdMinor));
+        _miMentalBreakBlocked = AccessTools.PropertyGetter(typeof(Verse.AI.MentalBreaker), nameof(Verse.AI.MentalBreaker.Blocked));
+        _miMentalBreakCurMood = AccessTools.PropertyGetter(typeof(Verse.AI.MentalBreaker), nameof(Verse.AI.MentalBreaker.CurMood));
+        _miPawnsFinderAliveSpawnedFreeNoSusp = AccessTools.PropertyGetter(typeof(PawnsFinder), nameof(PawnsFinder.AllMapsCaravansAndTravellingTransporters_AliveSpawned_FreeColonists_NoSuspended));
+        _miPawnsFinderOffMapAlive = AccessTools.PropertyGetter(typeof(PawnsFinder), nameof(PawnsFinder.AllCaravansAndTravellingTransporters_Alive));
+        _miPawnsFinderOffMapAliveOrDead = AccessTools.PropertyGetter(typeof(PawnsFinder), nameof(PawnsFinder.AllCaravansAndTravellingTransporters_AliveOrDead));
+
+        if (BreakRiskExtremeList != null && BreakRiskMajorList != null && BreakRiskMinorList != null)
+        {
+            if (_miBreakRiskExtreme != null)
+                harmony.Patch(_miBreakRiskExtreme, prefix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(BreakRiskExtremePrefix)) { priority = Priority.Last });
+            if (_miBreakRiskMajor != null)
+                harmony.Patch(_miBreakRiskMajor, prefix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(BreakRiskMajorPrefix)) { priority = Priority.Last });
+            if (_miBreakRiskMinor != null)
+                harmony.Patch(_miBreakRiskMinor, prefix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(BreakRiskMinorPrefix)) { priority = Priority.Last });
+            if (_miBreakRiskLabel != null)
+                harmony.Patch(_miBreakRiskLabel, prefix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(BreakRiskAlertLabelPrefix)) { priority = Priority.Last });
+            if (_miBreakRiskClear != null)
+                harmony.Patch(_miBreakRiskClear, postfix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(OnBreakRiskClearPostfix)));
+        }
+
+        _miAlertThoughtAffectedPawns = AccessTools.PropertyGetter(typeof(Alert_Thought), "AffectedPawns");
+        if (_miAlertThoughtAffectedPawns != null)
+        {
+            harmony.Patch(_miAlertThoughtAffectedPawns,
+                prefix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(AlertThoughtAffectedPawnsPrefix)) { priority = Priority.Last },
+                postfix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(AlertThoughtAffectedPawnsPostfix)));
+        }
+
+        _miAlertFireInHomeGetReport = AccessTools.Method(typeof(Alert_FireInHomeArea), nameof(Alert_FireInHomeArea.GetReport));
+        _miAlertFireInHomeGetter = AccessTools.PropertyGetter(typeof(Alert_FireInHomeArea), "FireInHomeArea");
+        if (_miAlertFireInHomeGetReport != null)
+        {
+            harmony.Patch(_miAlertFireInHomeGetReport, prefix: new HarmonyMethod(typeof(FastFrameRenderPatches), nameof(AlertFireInHomeAreaGetReportPrefix)) { priority = Priority.Last });
         }
 
         RefreshExternalPatchFlags();
@@ -407,6 +566,42 @@ public static class FastFrameRenderPatches
             ModCompatibility.HasExternalHarmonyPatch(_miDrawGuiSilhouette) ||
             ModCompatibility.HasExternalHarmonyPatch(_miShouldDrawPawnDotSilhouette) ||
             ModCompatibility.HasExternalHarmonyPatch(_miCanHighlightAny);
+
+        _extDrawThingLabelPatch =
+            ModCompatibility.HasExternalHarmonyPatch(_miDrawThingLabelVec) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miDrawThingLabelThing2) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miDrawThingLabelThing3);
+
+        _extAlertRecalculatePatch = ModCompatibility.HasExternalHarmonyPatch(_miAlertRecalculate);
+        AlertTypeSameTickEligibleCache.Clear();
+        System.Threading.Interlocked.Increment(ref _alertEligibilityEpoch);
+
+        _extBreakRiskAlertPatch =
+            ModCompatibility.HasExternalHarmonyPatch(_miBreakRiskExtreme) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miBreakRiskMajor) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miBreakRiskMinor) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miBreakRiskLabel) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miBreakRiskExplanation) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miBreakRiskClear) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMentalBreakExtreme) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMentalBreakMajor) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMentalBreakMinor) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMentalBreakThreshExtreme) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMentalBreakThreshMajor) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMentalBreakThreshMinor) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMentalBreakBlocked) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miMentalBreakCurMood) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPawnsFinderAliveSpawnedFreeNoSusp);
+
+        _extOffMapPawnsFinderPatch =
+            ModCompatibility.HasExternalHarmonyPatch(_miPawnsFinderOffMapAlive) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPawnsFinderOffMapAliveOrDead);
+
+        _extAlertThoughtAffectedPatch = ModCompatibility.HasExternalHarmonyPatch(_miAlertThoughtAffectedPawns);
+
+        _extAlertFireInHomePatch =
+            ModCompatibility.HasExternalHarmonyPatch(_miAlertFireInHomeGetReport) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miAlertFireInHomeGetter);
     }
 
     // =========================================================================
@@ -418,13 +613,19 @@ public static class FastFrameRenderPatches
         {
             Array.Clear(_mapSectionCaches, 0, _mapSectionCaches.Length);
             Array.Clear(_mapOverlayCaches, 0, _mapOverlayCaches.Length);
+            Array.Clear(_pawnDefNoGuiOverlayComps, 0, _pawnDefNoGuiOverlayComps.Length);
         }
         SilhouetteMatCache.Clear();
         SilhouetteMpbCache.Clear();
+        Array.Clear(ThingLabelWidthCache, 0, ThingLabelWidthCache.Length);
         _cachedUnitPlane = null;
         _cachedUnitPlaneFlip = null;
         _lastSilAlphaFrame = -1;
-        PawnDefHasNoGuiOverlayCompsCache.Clear();
+        AlertRecalcStamps.Clear();
+        AlertThoughtStamps.Clear();
+        _breakRiskCachedTick = int.MinValue;
+        _breakRiskCachedFrame = -10000;
+        _breakRiskCachedStateSig = 0u;
     }
 
     public static void RemoveMap(Map map)
@@ -748,6 +949,28 @@ public static class FastFrameRenderPatches
     public static void SectionTryUpdatePostfix(Section __instance, bool __state)
     {
         if (__state) InvalidateSection(__instance);
+    }
+
+    public static void OnMapDrawLayerGetSubMeshPrefix(MapDrawLayer __instance)
+    {
+        if (__instance is SectionLayer sl && sl.subMeshes.Count == 0)
+        {
+            Section sec = SectionLayerSection(sl);
+            if (sec != null) InvalidateSection(sec);
+        }
+    }
+
+    public static void OnUIRootOnGUIInputTrackPrefix()
+    {
+        Event ev = Event.current;
+        if (ev != null)
+        {
+            EventType et = ev.rawType;
+            if (et == EventType.MouseDown || et == EventType.MouseUp || et == EventType.KeyDown || et == EventType.KeyUp)
+            {
+                _guiInputEpoch++;
+            }
+        }
     }
 
     private static void RebuildSectionEntry(Section section, SectionCacheEntry entry)
@@ -1152,6 +1375,103 @@ public static class FastFrameRenderPatches
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool DoesPawnDefHaveNoGuiOverlayComps(ThingDef def)
+    {
+        ushort idx = def.index;
+        sbyte[] arr = _pawnDefNoGuiOverlayComps;
+        if ((uint)idx < (uint)arr.Length)
+        {
+            sbyte cached = arr[idx];
+            if (cached != 0)
+            {
+                return cached > 0;
+            }
+        }
+        return ComputePawnDefNoGuiOverlayCompsSlow(def, idx);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ComputePawnDefNoGuiOverlayCompsSlow(ThingDef def, ushort idx)
+    {
+        bool noGui = true;
+        List<CompProperties> props = def.comps;
+        if (props != null)
+        {
+            for (int i = 0; i < props.Count; i++)
+            {
+                Type ct = props[i]?.compClass;
+                if (ct == null || CompOverridesGuiOverlayCache.GetOrAdd(ct, ComputeCompOverridesGuiOverlayDelegate))
+                {
+                    noGui = false;
+                    break;
+                }
+            }
+        }
+        if (idx != ushort.MaxValue)
+        {
+            lock (CacheLock)
+            {
+                if (idx >= _pawnDefNoGuiOverlayComps.Length)
+                {
+                    int newLen = Math.Max((int)idx + 1024, _pawnDefNoGuiOverlayComps.Length * 2);
+                    if (newLen > ushort.MaxValue) newLen = ushort.MaxValue;
+                    var bigger = new sbyte[newLen];
+                    Array.Copy(_pawnDefNoGuiOverlayComps, bigger, _pawnDefNoGuiOverlayComps.Length);
+                    System.Threading.Volatile.Write(ref _pawnDefNoGuiOverlayComps, bigger);
+                }
+                _pawnDefNoGuiOverlayComps[idx] = (sbyte)(noGui ? 1 : -1);
+            }
+        }
+        return noGui;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static float MeasureThingLabelTinyWidthFast(string text, bool tinySupported)
+    {
+        byte effTinyFlag = tinySupported ? (byte)2 : (byte)1;
+        int uiScaleBits = BitConverter.SingleToInt32Bits(Prefs.UIScale);
+        int slotIdx = (int)(((uint)text.GetHashCode() * 2654435761u) >> 20) & 4095;
+        ref ThingLabelWidthSlot wSlot = ref ThingLabelWidthCache[slotIdx];
+        if (wSlot.EffectiveTinyFlag == effTinyFlag &&
+            wSlot.UiScaleBits == uiScaleBits &&
+            string.Equals(wSlot.Text, text, StringComparison.Ordinal))
+        {
+            return wSlot.Width;
+        }
+        float w = Text.CalcSize(text).x;
+        wSlot.Text = text;
+        wSlot.UiScaleBits = uiScaleBits;
+        wSlot.EffectiveTinyFlag = effTinyFlag;
+        wSlot.Width = w;
+        return w;
+    }
+
+    public static bool DrawThingLabelVecPrefix(Vector2 screenPos, string text, Color textColor)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations ||
+            !RimTurboMod.Settings.enableFrameOptimizations ||
+            _extDrawThingLabelPatch ||
+            text == null)
+        {
+            return true;
+        }
+
+        Text.Font = GameFont.Tiny;
+        bool tinySupported = Text.TinyFontSupported;
+        float x = MeasureThingLabelTinyWidthFast(text, tinySupported);
+        float extra = tinySupported ? 4f : 6f;
+        float height = tinySupported ? 12f : 16f;
+        GUI.DrawTexture(new Rect(screenPos.x - x * 0.5f - extra, screenPos.y, x + extra * 2f, height), TexUI.GrayTextBG);
+        GUI.color = textColor;
+        Text.Anchor = TextAnchor.UpperCenter;
+        Widgets.Label(new Rect(screenPos.x - x * 0.5f, screenPos.y - 3f, x, 999f), text);
+        GUI.color = Color.white;
+        Text.Anchor = TextAnchor.UpperLeft;
+        Text.Font = GameFont.Small;
+        return false;
+    }
+
     public static bool PawnDrawGUIOverlayPrefix(Pawn __instance)
     {
         if (!RimTurboMod.Settings.enableOptimizations ||
@@ -1174,20 +1494,7 @@ public static class FastFrameRenderPatches
             // Only trust def.comps cache if AllComps has never been mutated (no in-place replacement/remove/insert) after InitializeComps()
             if (def != null && def.comps != null && compCount == def.comps.Count && FieldAccess.ThingCompListVersion(comps) == compCount)
             {
-                skipAllComps = PawnDefHasNoGuiOverlayCompsCache.GetOrAdd(def, static d =>
-                {
-                    List<CompProperties> props = d.comps;
-                    if (props == null) return true;
-                    for (int i = 0; i < props.Count; i++)
-                    {
-                        Type ct = props[i]?.compClass;
-                        if (ct == null || CompOverridesGuiOverlayCache.GetOrAdd(ct, ComputeCompOverridesGuiOverlayDelegate))
-                        {
-                            return false;
-                        }
-                    }
-                    return true;
-                });
+                skipAllComps = DoesPawnDefHaveNoGuiOverlayComps(def);
             }
 
             if (!skipAllComps)
@@ -1214,6 +1521,370 @@ public static class FastFrameRenderPatches
         }
 
         DiagFastPawnGuiOverlayDraws++;
+        return false;
+    }
+
+    // =========================================================================
+    // SUBSYSTEM 4 IMPLEMENTATION: Heavy Vanilla Alert Accelerators
+    // =========================================================================
+    private static bool ComputeAlertTypeSameTickEligible(Type t)
+    {
+        try
+        {
+            if (t == null ||
+                t.Assembly != typeof(Alert).Assembly ||
+                typeof(Alert_Critical).IsAssignableFrom(t) ||
+                typeof(Alert_Custom).IsAssignableFrom(t))
+            {
+                return false;
+            }
+            MethodInfo miReport = t.GetMethod(nameof(Alert.GetReport), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (miReport == null || ModCompatibility.HasExternalHarmonyPatch(miReport))
+            {
+                return false;
+            }
+            MethodInfo miLabel = t.GetMethod(nameof(Alert.GetLabel), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (miLabel != null && ModCompatibility.HasExternalHarmonyPatch(miLabel))
+            {
+                return false;
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool AlertRecalculatePrefix(Alert __instance, out AlertTickStamp __state)
+    {
+        __state = null;
+        if (!RimTurboMod.Settings.enableOptimizations ||
+            !RimTurboMod.Settings.enableFrameOptimizations ||
+            _extAlertRecalculatePatch ||
+            __instance == null ||
+            __instance is Alert_Critical)
+        {
+            return true;
+        }
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            return true;
+        }
+        AlertTickStamp stamp = AlertRecalcStamps.GetOrCreateValue(__instance);
+        int eligEpoch = _alertEligibilityEpoch;
+        byte elig = stamp.EligibilityEpoch == eligEpoch ? stamp.Eligible : (byte)0;
+        if (elig == 0)
+        {
+            elig = AlertTypeSameTickEligibleCache.GetOrAdd(__instance.GetType(), ComputeAlertTypeEligibleDelegate) ? (byte)1 : (byte)2;
+            stamp.Eligible = elig;
+            stamp.EligibilityEpoch = eligEpoch;
+        }
+        if (elig != 1)
+        {
+            return true;
+        }
+
+        int curFrame = RealTime.frameCount;
+        int inputEpoch = _guiInputEpoch;
+        if (stamp.LastTick == ticksGame &&
+            stamp.LastInputEpoch == inputEpoch &&
+            (!Find.TickManager.Paused || stamp.LastFrame == curFrame))
+        {
+            return false;
+        }
+
+        __state = stamp;
+        return true;
+    }
+
+    public static void AlertRecalculatePostfix(AlertTickStamp __state)
+    {
+        if (__state != null && FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            __state.LastTick = ticksGame;
+            __state.LastFrame = RealTime.frameCount;
+            __state.LastInputEpoch = _guiInputEpoch;
+        }
+    }
+
+    public static void OnBreakRiskClearPostfix()
+    {
+        _breakRiskCachedTick = int.MinValue;
+        _breakRiskCachedFrame = -10000;
+        _breakRiskCachedStateSig = 0u;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ComputeFastColonistMoodSignature()
+    {
+        uint sig = 2166136261u;
+        List<Map> maps = Find.Maps;
+        if (maps != null)
+        {
+            for (int m = 0; m < maps.Count; m++)
+            {
+                List<Pawn> cols = maps[m]?.mapPawns?.FreeColonistsSpawned;
+                if (cols == null) continue;
+                ReadOnlySpan<Pawn> span = CollectionsMarshal.AsSpan(cols);
+                sig = (sig ^ (uint)span.Length) * 16777619u;
+                for (int i = 0; i < span.Length; i++)
+                {
+                    Pawn p = span[i];
+                    if (p == null) continue;
+                    int moodBits = p.needs?.mood != null ? BitConverter.SingleToInt32Bits(p.needs.mood.CurLevel) : -1;
+                    bool mbBlocked = p.mindState?.mentalBreaker != null && p.mindState.mentalBreaker.Blocked;
+                    uint pBits = (uint)moodBits ^
+                                 (uint)p.thingIDNumber ^
+                                 ((uint)FastStatCache.GetThingVersion(p) * 2654435761u) ^
+                                 (p.Downed ? 0x55AA55AAu : 0u) ^
+                                 (mbBlocked ? 0x33CC33CCu : 0u) ^
+                                 (p.MentalStateDef != null ? (uint)p.MentalStateDef.shortHash : 0u);
+                    sig = (sig ^ pBits) * 16777619u;
+                }
+            }
+        }
+        RimWorld.Planet.WorldObjectsHolder worldObjs = Current.Game?.World?.worldObjects;
+        int caravansCount = worldObjs?.CaravansCount ?? 0;
+        int transportersCount = worldObjs?.TravellingTransporters?.Count ?? 0;
+        bool hasGravship = Current.Game?.Gravship != null;
+        bool checkOffMap = caravansCount > 0 || transportersCount > 0 || hasGravship ||
+                           (_extOffMapPawnsFinderPatch && (worldObjs?.AllWorldObjects?.Count ?? 0) > 0);
+        sig = (sig ^ (uint)caravansCount ^ ((uint)transportersCount << 16) ^ (hasGravship ? 0x9E3779B9u : 0u)) * 16777619u;
+        if (checkOffMap)
+        {
+            List<Pawn> offMapAlive = PawnsFinder.AllCaravansAndTravellingTransporters_Alive;
+            ReadOnlySpan<Pawn> offSpan = CollectionsMarshal.AsSpan(offMapAlive);
+            sig = (sig ^ (uint)offSpan.Length) * 16777619u;
+            for (int i = 0; i < offSpan.Length; i++)
+            {
+                Pawn p = offSpan[i];
+                if (p == null || !p.IsFreeColonist || p.Suspended) continue;
+                int moodBits = p.needs?.mood != null ? BitConverter.SingleToInt32Bits(p.needs.mood.CurLevel) : -1;
+                bool mbBlocked = p.mindState?.mentalBreaker != null && p.mindState.mentalBreaker.Blocked;
+                uint pBits = (uint)moodBits ^
+                             (uint)p.thingIDNumber ^
+                             ((uint)FastStatCache.GetThingVersion(p) * 2654435761u) ^
+                             (p.Downed ? 0x55AA55AAu : 0u) ^
+                             (mbBlocked ? 0x33CC33CCu : 0u) ^
+                             (p.MentalStateDef != null ? (uint)p.MentalStateDef.shortHash : 0u);
+                sig = (sig ^ pBits) * 16777619u;
+            }
+        }
+        return sig;
+    }
+
+    private static void EnsureBreakRiskComputed(int ticksGame, out List<Pawn> extreme, out List<Pawn> major, out List<Pawn> minor)
+    {
+        extreme = BreakRiskExtremeList;
+        major = BreakRiskMajorList;
+        minor = BreakRiskMinorList;
+
+        ushort epoch = FastStatCache.GlobalEpoch;
+        int curFrame = RealTime.frameCount;
+        uint stateSig = ComputeFastColonistMoodSignature();
+        if (_breakRiskCachedTick == ticksGame &&
+            _breakRiskCachedEpoch == epoch &&
+            _breakRiskCachedStateSig == stateSig &&
+            (!Find.TickManager.Paused || _breakRiskCachedFrame == curFrame))
+        {
+            return;
+        }
+
+        extreme.Clear();
+        major.Clear();
+        minor.Clear();
+
+        List<Pawn> colonists = PawnsFinder.AllMapsCaravansAndTravellingTransporters_AliveSpawned_FreeColonists_NoSuspended;
+        ReadOnlySpan<Pawn> span = CollectionsMarshal.AsSpan(colonists);
+        for (int i = 0; i < span.Length; i++)
+        {
+            Pawn item = span[i];
+            if (item == null || item.Downed || item.MentalStateDef != null) continue;
+            Verse.AI.MentalBreaker mb = item.mindState?.mentalBreaker;
+            if (mb == null) continue;
+
+            float mood = mb.CurMood;
+            float threshMinor = mb.BreakThresholdMinor;
+            if (mood >= threshMinor && threshMinor >= 0f)
+            {
+                continue;
+            }
+            if (mb.Blocked)
+            {
+                continue;
+            }
+            if (mood < threshMinor * (1f / 7f))
+            {
+                extreme.Add(item);
+            }
+            else if (mood < threshMinor * 0.5714286f)
+            {
+                major.Add(item);
+            }
+            else if (mood < threshMinor)
+            {
+                minor.Add(item);
+            }
+        }
+
+        _breakRiskCachedTick = ticksGame;
+        _breakRiskCachedFrame = curFrame;
+        _breakRiskCachedEpoch = epoch;
+        _breakRiskCachedStateSig = stateSig;
+    }
+
+    public static bool BreakRiskExtremePrefix(ref List<Pawn> __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableFrameOptimizations || _extBreakRiskAlertPatch)
+        {
+            return true;
+        }
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            return true;
+        }
+        EnsureBreakRiskComputed(ticksGame, out List<Pawn> extreme, out _, out _);
+        __result = extreme;
+        return false;
+    }
+
+    public static bool BreakRiskMajorPrefix(ref List<Pawn> __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableFrameOptimizations || _extBreakRiskAlertPatch)
+        {
+            return true;
+        }
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            return true;
+        }
+        EnsureBreakRiskComputed(ticksGame, out _, out List<Pawn> major, out _);
+        __result = major;
+        return false;
+    }
+
+    public static bool BreakRiskMinorPrefix(ref List<Pawn> __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableFrameOptimizations || _extBreakRiskAlertPatch)
+        {
+            return true;
+        }
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            return true;
+        }
+        EnsureBreakRiskComputed(ticksGame, out _, out _, out List<Pawn> minor);
+        __result = minor;
+        return false;
+    }
+
+    public static bool BreakRiskAlertLabelPrefix(ref string __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableFrameOptimizations || _extBreakRiskAlertPatch)
+        {
+            return true;
+        }
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            return true;
+        }
+        EnsureBreakRiskComputed(ticksGame, out List<Pawn> extreme, out List<Pawn> major, out List<Pawn> minor);
+        int num = extreme.Count;
+        string text;
+        if (num > 0)
+        {
+            text = "BreakRiskExtreme".Translate();
+        }
+        else
+        {
+            num = major.Count;
+            if (num > 0)
+            {
+                text = "BreakRiskMajor".Translate();
+            }
+            else
+            {
+                num = minor.Count;
+                text = "BreakRiskMinor".Translate();
+            }
+        }
+        if (num > 1)
+        {
+            text = text + " x" + num.ToStringCached();
+        }
+        __result = text;
+        return false;
+    }
+
+    public static bool AlertThoughtAffectedPawnsPrefix(Alert_Thought __instance, ref List<Pawn> __result, out AlertTickStamp __state)
+    {
+        __state = null;
+        if (!RimTurboMod.Settings.enableOptimizations ||
+            !RimTurboMod.Settings.enableFrameOptimizations ||
+            _extAlertThoughtAffectedPatch ||
+            __instance == null)
+        {
+            return true;
+        }
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            return true;
+        }
+
+        AlertTickStamp stamp = AlertThoughtStamps.GetOrCreateValue(__instance);
+        int curFrame = RealTime.frameCount;
+        int inputEpoch = _guiInputEpoch;
+        if (stamp.LastTick == ticksGame &&
+            stamp.LastInputEpoch == inputEpoch &&
+            (!Find.TickManager.Paused || stamp.LastFrame == curFrame))
+        {
+            __result = AlertThoughtAffectedResult(__instance);
+            return false;
+        }
+
+        __state = stamp;
+        return true;
+    }
+
+    public static void AlertThoughtAffectedPawnsPostfix(AlertTickStamp __state)
+    {
+        if (__state != null && FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            __state.LastTick = ticksGame;
+            __state.LastFrame = RealTime.frameCount;
+            __state.LastInputEpoch = _guiInputEpoch;
+        }
+    }
+
+    public static bool AlertFireInHomeAreaGetReportPrefix(ref AlertReport __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations ||
+            !RimTurboMod.Settings.enableFrameOptimizations ||
+            _extAlertFireInHomePatch)
+        {
+            return true;
+        }
+        if (!FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            return true;
+        }
+        List<Map> maps = Find.Maps;
+        if (maps == null)
+        {
+            return true;
+        }
+        for (int i = 0; i < maps.Count; i++)
+        {
+            Map map = maps[i];
+            if (map == null) continue;
+            MapSpatialCache.MapData md = MapSpatialCache.GetOrCreate(map);
+            if (md == null || md.PreparedTick != ticksGame || md.FireCountDirty || md.FireCount > 0)
+            {
+                return true;
+            }
+        }
+        __result = AlertReport.Inactive;
         return false;
     }
 

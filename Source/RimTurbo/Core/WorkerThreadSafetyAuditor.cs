@@ -31,6 +31,7 @@ internal static class WorkerThreadSafetyAuditor
 
     private static readonly ConcurrentDictionary<MethodBase, bool> SafeMethodCache = new();
     private static readonly ConcurrentDictionary<MethodBase, bool> SafeToilPredicateMethodCache = new();
+    private static readonly ConcurrentDictionary<Type, bool> SafeSpecialThingFilterWorkerCache = new();
     private static readonly ConcurrentDictionary<MethodBase, string> RejectReasonCache = new();
 
     private static readonly MethodInfo MiRandValueAsync = typeof(Rand).GetMethod(nameof(Rand.ValueAsync), BindingFlags.Public | BindingFlags.Static);
@@ -70,22 +71,77 @@ internal static class WorkerThreadSafetyAuditor
         null,
         new[] { typeof(PlanetTile) },
         null);
+    private static readonly MethodInfo MiSkillPermanentlyDisabled = typeof(SkillRecord).GetProperty(
+        nameof(SkillRecord.PermanentlyDisabled),
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetGetMethod();
+    private static readonly MethodInfo MiSkillCalcTotallyDisabled = typeof(SkillRecord).GetMethod(
+        "CalculateTotallyDisabled",
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly MethodInfo MiSkillCalcPermanentlyDisabled = typeof(SkillRecord).GetMethod(
+        "CalculatePermanentlyDisabled",
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly MethodInfo MiJobMakeDriver = typeof(Job).GetMethod(
+        nameof(Job.MakeDriver),
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+        null,
+        new[] { typeof(Pawn) },
+        null);
+    private static readonly MethodInfo MiVerbTrackerAllVerbs = typeof(VerbTracker).GetProperty(
+        nameof(VerbTracker.AllVerbs),
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetGetMethod();
+    private static readonly MethodInfo MiVerbTrackerInitVerbsFromZero = typeof(VerbTracker).GetMethod(
+        nameof(VerbTracker.InitVerbsFromZero),
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly MethodInfo MiPreceptNobleWeapons = typeof(Precept_Weapon).GetProperty(
+        "NobleWeapons",
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetGetMethod(nonPublic: true);
+    private static readonly MethodInfo MiPreceptDespisedWeapons = typeof(Precept_Weapon).GetProperty(
+        "DespisedWeapons",
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetGetMethod(nonPublic: true);
+    private static readonly MethodInfo MiPreceptRoleIsAssigned = typeof(Precept_Role).GetMethod(
+        nameof(Precept_Role.IsAssigned),
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+        null,
+        new[] { typeof(Pawn) },
+        null);
     private static volatile bool _trainableDefsPrewarmed;
+    private static volatile bool _specialThingFilterWorkersPrewarmed;
 
     internal static void EnsureReadOnlyVanillaTablesPrewarmed()
     {
-        if (_trainableDefsPrewarmed) return;
-        try
+        if (!_trainableDefsPrewarmed)
         {
-            if (MiGetNextHighestTrainability != null && DefDatabase<TrainabilityDef>.DefCount > 0)
+            try
             {
-                MiGetNextHighestTrainability.Invoke(null, new object[] { null });
-                _trainableDefsPrewarmed = true;
+                if (MiGetNextHighestTrainability != null && DefDatabase<TrainabilityDef>.DefCount > 0)
+                {
+                    MiGetNextHighestTrainability.Invoke(null, new object[] { null });
+                    _trainableDefsPrewarmed = true;
+                }
+            }
+            catch
+            {
+                _trainableDefsPrewarmed = false;
             }
         }
-        catch
+        if (!_specialThingFilterWorkersPrewarmed)
         {
-            _trainableDefsPrewarmed = false;
+            try
+            {
+                List<SpecialThingFilterDef> all = DefDatabase<SpecialThingFilterDef>.AllDefsListForReading;
+                if (all != null && all.Count > 0)
+                {
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        _ = all[i]?.Worker;
+                    }
+                    _specialThingFilterWorkersPrewarmed = true;
+                }
+            }
+            catch
+            {
+                _specialThingFilterWorkersPrewarmed = false;
+            }
         }
     }
 
@@ -110,15 +166,22 @@ internal static class WorkerThreadSafetyAuditor
     private static volatile int _trivialHolderGettersState; // 0 = unknown, 1 = safe, -1 = unsafe
     private static volatile int _jobEndableGetActorState;   // 0 = unknown, 1 = safe, -1 = unsafe
     private static volatile int _buildableDriverRectState;  // 0 = unknown, 1 = safe, -1 = unsafe
+    private static volatile int _preceptRoleIsAssignedState; // 0 = unknown, 1 = safe, -1 = unsafe
+    private static volatile int _billGiverUsableState;      // 0 = unknown, 1 = safe, -1 = unsafe
+    private static volatile HashSet<Assembly> _knownLoadedModAssemblies;
 
     public static void ClearCache()
     {
         SafeMethodCache.Clear();
         SafeToilPredicateMethodCache.Clear();
+        SafeSpecialThingFilterWorkerCache.Clear();
         RejectReasonCache.Clear();
         _trivialHolderGettersState = 0;
         _jobEndableGetActorState = 0;
         _buildableDriverRectState = 0;
+        _preceptRoleIsAssignedState = 0;
+        _billGiverUsableState = 0;
+        _knownLoadedModAssemblies = null;
     }
 
     public static bool IsMethodGraphWorkerSafe(MethodBase root)
@@ -324,6 +387,23 @@ internal static class WorkerThreadSafetyAuditor
         if (!AuditMethodForConcreteType(mCurrentInternal, workerType, out rejectReason)) return false;
 
         return true;
+    }
+
+    public static bool IsSpecialThingFilterWorkerSafe(Type workerType)
+    {
+        if (workerType == null || workerType.Assembly != VanillaAsm) return false;
+        return SafeSpecialThingFilterWorkerCache.GetOrAdd(workerType, static wt =>
+        {
+            if (!typeof(SpecialThingFilterWorker).IsAssignableFrom(wt)) return false;
+            MethodInfo mMatches = wt.GetMethod(
+                nameof(SpecialThingFilterWorker.Matches),
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null,
+                new[] { typeof(Thing) },
+                null);
+            if (mMatches == null) return false;
+            return AuditMethodForConcreteType(mMatches, wt, out _);
+        });
     }
 
     private static bool AnalyzeMethodGraph(MethodBase root, int maxDepth, bool allowRootToilClosureDelegateFields, out string rejectReason, Type concreteSelfType = null)
@@ -572,6 +652,11 @@ internal static class WorkerThreadSafetyAuditor
                                 rejectReason = $"StatefulJobDriverFieldWrite:{fi.DeclaringType.Name}.{fi.Name}";
                                 return false;
                             }
+                            if (fi != null && !fi.IsStatic && (op == OpCodes.Ldfld || op == OpCodes.Ldflda) && IsMutableInstanceScratchField(fi))
+                            {
+                                rejectReason = $"MutableInstanceScratch:{fi.DeclaringType?.Name}.{fi.Name}";
+                                return false;
+                            }
                             if (fi != null && fi.IsStatic)
                             {
                                 if (IsForbiddenType(fi.DeclaringType, out rejectReason))
@@ -609,7 +694,7 @@ internal static class WorkerThreadSafetyAuditor
                             {
                                 sawLdftnInMethod = true;
                             }
-                            else if (callee is MethodInfo miRet && typeof(Delegate).IsAssignableFrom(miRet.ReturnType))
+                            else if (op == OpCodes.Ldvirtftn || (callee is MethodInfo miRet && typeof(Delegate).IsAssignableFrom(miRet.ReturnType)))
                             {
                                 sawNonCacheDelegateSource = true;
                                 sawForeignDelegateSource = true;
@@ -639,6 +724,9 @@ internal static class WorkerThreadSafetyAuditor
                                 callee == MiGetFirstDirectRelationPawn &&
                                 (op == OpCodes.Call || op == OpCodes.Callvirt) &&
                                 prevOp == OpCodes.Ldnull &&
+                                !methodHasDelegateParam &&
+                                !sawNonCacheDelegateSource &&
+                                !sawLdftnInMethod &&
                                 !ModCompatibility.HasExternalHarmonyPatch(callee);
 
                             // 2) PawnOrCorpseStatUtility.TryGetPawnOrCorpseStat(req, pawnGetter, defGetter, out stat):
@@ -827,6 +915,22 @@ internal static class WorkerThreadSafetyAuditor
             _buildableDriverRectState = bSafe ? 1 : -1;
             return bSafe;
         }
+        if (decl == typeof(Precept_Role) && methodName == nameof(Precept_Role.IsAssigned))
+        {
+            int rState = _preceptRoleIsAssignedState;
+            if (rState != 0) return rState > 0;
+            bool rSafe = VerifyAllLoadedPreceptRoleIsAssignedImpls();
+            _preceptRoleIsAssignedState = rSafe ? 1 : -1;
+            return rSafe;
+        }
+        if (decl == typeof(IBillGiver) && methodName == nameof(IBillGiver.CurrentlyUsableForBills))
+        {
+            int bgState = _billGiverUsableState;
+            if (bgState != 0) return bgState > 0;
+            bool bgSafe = VerifyAllLoadedInterfaceMethodImpls(typeof(IBillGiver), nameof(IBillGiver.CurrentlyUsableForBills));
+            _billGiverUsableState = bgSafe ? 1 : -1;
+            return bgSafe;
+        }
         if (!((decl == typeof(IThingHolder) && methodName == "get_ParentHolder") ||
               (decl == typeof(ThingOwner) && (methodName == "get_Count" || methodName == "GetAt")) ||
               (decl == typeof(IThingHolderWithDrawnPawn) && methodName == "get_HeldPawnPosture")))
@@ -866,6 +970,55 @@ internal static class WorkerThreadSafetyAuditor
                     if (iface.IsAssignableFrom(t))
                     {
                         if (!VerifyInterfaceGetterImpl(t, iface, methodName, isVanilla)) return false;
+                    }
+                }
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool VerifyAllLoadedPreceptRoleIsAssignedImpls()
+    {
+        try
+        {
+            if (MiPreceptRoleIsAssigned == null || ModCompatibility.HasExternalHarmonyPatch(MiPreceptRoleIsAssigned))
+            {
+                return false;
+            }
+            Assembly[] asms = AppDomain.CurrentDomain.GetAssemblies();
+            for (int ai = 0; ai < asms.Length; ai++)
+            {
+                Assembly asm = asms[ai];
+                if (asm == null || asm == RimTurboAsm) continue;
+                bool isVanilla = asm == VanillaAsm;
+                if (!isVanilla && !IsModdedAssembly(asm)) continue;
+
+                Type[] types;
+                try { types = asm.GetTypes(); }
+                catch (ReflectionTypeLoadException ex) { types = ex.Types; }
+                if (types == null) continue;
+
+                for (int ti = 0; ti < types.Length; ti++)
+                {
+                    Type t = types[ti];
+                    if (t == null || t.IsAbstract || t.IsInterface) continue;
+                    if (typeof(Precept_Role).IsAssignableFrom(t))
+                    {
+                        if (t.ContainsGenericParameters) return false;
+                        MethodInfo m = t.GetMethod(
+                            nameof(Precept_Role.IsAssigned),
+                            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                            null,
+                            new[] { typeof(Pawn) },
+                            null);
+                        if (m == null || m.IsAbstract || !VerifySingleHolderGetterImpl(m, isVanilla))
+                        {
+                            return false;
+                        }
                     }
                 }
             }
@@ -1033,15 +1186,118 @@ internal static class WorkerThreadSafetyAuditor
         return true;
     }
 
-    private static bool IsModdedAssembly(Assembly asm)
+    private static readonly string EngineBaseDir = NormalizeDir(AppContext.BaseDirectory);
+
+    private static string NormalizeDir(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return "";
+        try
+        {
+            return System.IO.Path.GetFullPath(path).TrimEnd(System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar);
+        }
+        catch
+        {
+            return path.TrimEnd(System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar);
+        }
+    }
+
+    private static bool IsMutableInstanceScratchField(FieldInfo fi)
+    {
+        Type ft = fi.FieldType;
+        if (ft.IsArray) return false;
+        string fn = fi.Name;
+        if (!(fn.StartsWith("tmp", StringComparison.OrdinalIgnoreCase) ||
+              fn.StartsWith("temp", StringComparison.OrdinalIgnoreCase) ||
+              fn.StartsWith("working", StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+        if (ft.IsGenericType)
+        {
+            Type g = ft.GetGenericTypeDefinition();
+            return g == typeof(List<>) ||
+                   g == typeof(HashSet<>) ||
+                   g == typeof(Dictionary<,>) ||
+                   g == typeof(Queue<>) ||
+                   g == typeof(Stack<>);
+        }
+        return typeof(System.Collections.ICollection).IsAssignableFrom(ft);
+    }
+
+    private static HashSet<Assembly> GetKnownLoadedModAssemblies()
+    {
+        HashSet<Assembly> cached = _knownLoadedModAssemblies;
+        if (cached != null) return cached;
+        var set = new HashSet<Assembly>();
+        try
+        {
+            List<ModContentPack> mods = LoadedModManager.RunningModsListForReading;
+            if (mods != null)
+            {
+                for (int i = 0; i < mods.Count; i++)
+                {
+                    List<Assembly> asms = mods[i]?.assemblies?.loadedAssemblies;
+                    if (asms == null) continue;
+                    for (int a = 0; a < asms.Count; a++)
+                    {
+                        Assembly ma = asms[a];
+                        if (ma != null && ma != VanillaAsm && ma != RimTurboAsm)
+                        {
+                            set.Add(ma);
+                        }
+                    }
+                }
+            }
+            if (mods != null && mods.Count > 0)
+            {
+                _knownLoadedModAssemblies = set;
+            }
+        }
+        catch
+        {
+        }
+        return set;
+    }
+
+    internal static bool IsModdedAssembly(Assembly asm)
     {
         if (asm == null || asm == VanillaAsm || asm == RimTurboAsm) return false;
+        if (GetKnownLoadedModAssemblies().Contains(asm)) return true;
+        if (!asm.IsDynamic && !string.IsNullOrEmpty(EngineBaseDir))
+        {
+            try
+            {
+                string loc = asm.Location;
+                if (!string.IsNullOrEmpty(loc))
+                {
+                    string dir = System.IO.Path.GetDirectoryName(loc);
+                    if (!string.IsNullOrEmpty(dir) &&
+                        string.Equals(NormalizeDir(dir), EngineBaseDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
         string name = asm.GetName().Name ?? "";
-        if (name.StartsWith("System", StringComparison.Ordinal) ||
-            name.StartsWith("mscorlib", StringComparison.Ordinal) ||
-            name.StartsWith("netstandard", StringComparison.Ordinal) ||
-            name.StartsWith("Unity", StringComparison.Ordinal) ||
-            name.StartsWith("Waylith", StringComparison.Ordinal))
+        if (name == "System" ||
+            name.StartsWith("System.", StringComparison.Ordinal) ||
+            name == "mscorlib" ||
+            name == "netstandard" ||
+            name.StartsWith("Microsoft.", StringComparison.Ordinal) ||
+            name == "UnityEngine" ||
+            name.StartsWith("UnityEngine.", StringComparison.Ordinal) ||
+            name.StartsWith("Unity.", StringComparison.Ordinal) ||
+            name == "UnityStubs" ||
+            name == "Waylith" ||
+            name.StartsWith("Waylith.", StringComparison.Ordinal) ||
+            name.StartsWith("Brutal.", StringComparison.Ordinal) ||
+            name.StartsWith("Mono.", StringComparison.Ordinal) ||
+            name.StartsWith("MonoMod.", StringComparison.Ordinal) ||
+            name == "0Harmony")
         {
             return false;
         }
@@ -1058,10 +1314,10 @@ internal static class WorkerThreadSafetyAuditor
         if (decl == typeof(GenTypes) && method.Name == nameof(GenTypes.IsSealedWithCache)) return true;
         if (decl == typeof(Find) && method.Name == "get_Anomaly") return true;
 
-        // FastStatCache handles all thread-safe L1/L2 caching, locking, and DeferToMainThreadSignal for StatWorker.GetValue
+        // FastStatCache handles all thread-safe L1/L2 caching, locking, and DeferToMainThreadSignal for StatWorker.GetValue / GetValueAbstract
         // (workers read warm L1/L2 hits lock-free and defer on miss when inner StatWorker patches like VEF exist; yield entry if outer GetStatValue/GetValue is patched!).
         if ((decl == typeof(StatExtension) && method.Name.StartsWith("GetStatValue", StringComparison.Ordinal)) ||
-            (decl == typeof(StatWorker) && method.Name == nameof(StatWorker.GetValue)))
+            (decl == typeof(StatWorker) && (method.Name == nameof(StatWorker.GetValue) || method.Name == nameof(StatWorker.GetValueAbstract))))
         {
             return !FastStatCache.HasExternalOuterStatPatch && !ModCompatibility.HasExternalHarmonyPatch(method);
         }
@@ -1100,11 +1356,68 @@ internal static class WorkerThreadSafetyAuditor
         {
             return true;
         }
-        // FastModdedLookupsPatches guards Pawn_GeneTracker.GenesListForReading and Job.GetCachedDriver with Priority.First
-        // DeferToMainThreadSignal prefixes on cache miss; on cache hit they are pure read-only field returns (yield if externally patched!).
+        // FastModdedLookupsPatches guards Pawn_GeneTracker.GenesListForReading, Job.GetCachedDriver, Pawn.GetDisabledWorkTypes,
+        // SkillRecord (TotallyDisabled, PermanentlyDisabled, Aptitude), VerbTracker (AllVerbs, PrimaryVerb),
+        // CompEquippableAbility.AbilityForReading, and Precept_Weapon.GetDispositionForWeapon with Priority.First
+        // DeferToMainThreadSignal prefixes on cache miss; on cache hit they are pure read-only returns (yield if externally patched!).
         if (((decl == typeof(Pawn_GeneTracker) && method.Name == "get_GenesListForReading") ||
-             (decl == typeof(Job) && method.Name == nameof(Job.GetCachedDriver))) &&
+             (decl == typeof(Job) && method.Name == nameof(Job.GetCachedDriver) &&
+              MiJobMakeDriver != null && !ModCompatibility.HasExternalHarmonyPatch(MiJobMakeDriver)) ||
+             (decl == typeof(Pawn) && (method.Name == nameof(Pawn.GetDisabledWorkTypes) || method.Name == nameof(Pawn.CurrentlyUsableForBills))) ||
+             (decl == typeof(Corpse) && method.Name == nameof(Corpse.CurrentlyUsableForBills)) ||
+             (decl == typeof(ResearchManager) && method.Name == "get_CurrentAnomalyKnowledgeProjects") ||
+             (decl == typeof(SkillRecord) && method.Name == "get_Aptitude") ||
+             (decl == typeof(SkillRecord) && method.Name == "get_PermanentlyDisabled" &&
+              MiSkillCalcPermanentlyDisabled != null && !ModCompatibility.HasExternalHarmonyPatch(MiSkillCalcPermanentlyDisabled)) ||
+             (decl == typeof(VerbTracker) && method.Name == "get_AllVerbs" &&
+              MiVerbTrackerInitVerbsFromZero != null && !ModCompatibility.HasExternalHarmonyPatch(MiVerbTrackerInitVerbsFromZero)) ||
+             (decl == typeof(CompEquippableAbility) && method.Name == "get_AbilityForReading")) &&
             !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
+        if (((decl == typeof(VacuumUtility) && method.Name == nameof(VacuumUtility.GetVacuum)) ||
+             (decl == typeof(CompRefuelable) && method.Name == "get_HasFuel")) &&
+            !FastModdedLookupsPatches.HasExternalGetVacuumPatch &&
+            !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
+        if (decl == typeof(ResearchProjectDef) && method.Name == nameof(ResearchProjectDef.CanBeResearchedAt) &&
+            !FastModdedLookupsPatches.HasExternalCanBeResearchedAtPatch &&
+            !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
+        if (decl == typeof(StoreUtility) && method.Name == nameof(StoreUtility.IsValidStorageFor) &&
+            !FastModdedLookupsPatches.HasExternalIsValidStorageForPatch &&
+            !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
+        if (decl == typeof(SkillRecord) && method.Name == "get_TotallyDisabled" &&
+            !ModCompatibility.HasExternalHarmonyPatch(method) &&
+            (MiSkillPermanentlyDisabled == null || !ModCompatibility.HasExternalHarmonyPatch(MiSkillPermanentlyDisabled)) &&
+            MiSkillCalcTotallyDisabled != null && !ModCompatibility.HasExternalHarmonyPatch(MiSkillCalcTotallyDisabled) &&
+            MiSkillCalcPermanentlyDisabled != null && !ModCompatibility.HasExternalHarmonyPatch(MiSkillCalcPermanentlyDisabled))
+        {
+            return true;
+        }
+        if (decl == typeof(VerbTracker) && method.Name == "get_PrimaryVerb" &&
+            !ModCompatibility.HasExternalHarmonyPatch(method) &&
+            MiVerbTrackerAllVerbs != null &&
+            !ModCompatibility.HasExternalHarmonyPatch(MiVerbTrackerAllVerbs) &&
+            MiVerbTrackerInitVerbsFromZero != null &&
+            !ModCompatibility.HasExternalHarmonyPatch(MiVerbTrackerInitVerbsFromZero))
+        {
+            return true;
+        }
+        if (decl == typeof(Precept_Weapon) && method.Name == nameof(Precept_Weapon.GetDispositionForWeapon) &&
+            !ModCompatibility.HasExternalHarmonyPatch(method) &&
+            MiPreceptNobleWeapons != null &&
+            !ModCompatibility.HasExternalHarmonyPatch(MiPreceptNobleWeapons) &&
+            MiPreceptDespisedWeapons != null &&
+            !ModCompatibility.HasExternalHarmonyPatch(MiPreceptDespisedWeapons))
         {
             return true;
         }
@@ -1272,15 +1585,10 @@ internal static class WorkerThreadSafetyAuditor
             return true;
         }
 
-        // Non-thread-safe instance lazy caches / scratch buffers (TraitSet.tmpTraits, Pawn.cachedDisabledWorkTypes, Pawn_GeneTracker, Ideo lazy lists/dicts)
+        // Non-thread-safe instance lazy caches / scratch buffers (TraitSet.tmpTraits, Pawn_GeneTracker, Ideo lazy lists/dicts)
         if (decl == typeof(TraitSet) && method.Name == "get_TraitsSorted")
         {
             reason = "TraitSetTmpTraitsRace";
-            return true;
-        }
-        if (decl == typeof(Pawn) && method.Name == nameof(Pawn.GetDisabledWorkTypes))
-        {
-            reason = "PawnDisabledWorkTypesLazyInit";
             return true;
         }
         if (decl == typeof(Pawn_GeneTracker) &&
@@ -1428,9 +1736,11 @@ internal static class WorkerThreadSafetyAuditor
         }
 
         if ((fi.IsInitOnly && fi.Name.StartsWith("Empty", StringComparison.Ordinal)) ||
-            (decl == typeof(ThingDef) && fi.Name == "EmptyVerbPropertiesList"))
+            (decl == typeof(ThingDef) && fi.Name == "EmptyVerbPropertiesList") ||
+            (decl == typeof(ThoughtWorker_Precept_ResettledRecently) && fi.IsInitOnly && fi.Name == "Levels"))
         {
             // Immutable empty sentinel lists (ThingWithComps.EmptyCompsList, ThingGrid.EmptyThingList, ThingDef.EmptyVerbPropertiesList)
+            // and immutable static readonly ThoughtWorker_Precept_ResettledRecently.Levels tuple table
             return false;
         }
 

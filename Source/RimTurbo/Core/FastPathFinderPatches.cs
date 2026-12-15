@@ -1832,12 +1832,7 @@ public static class FastPathFinderPatches
 
                     if (canSkipSameFac &&
                         other.Faction == myFac &&
-                        !other.IsShambler &&
-                        !other.IsMutant &&
-                        !other.InMentalState &&
-                        !other.IsSlave &&
-                        other.HostFaction == null &&
-                        !other.kindDef.hostileToAll)
+                        IsSimplePairwiseHostilityPawn(other))
                     {
                         continue;
                     }

@@ -46,6 +46,26 @@ public static class FastWorkAndSearchPatches
     private static int _pendingNegEpoch;
     [ThreadStatic]
     private static int _inJobGiverWorkTryIssueDepth;
+    [ThreadStatic]
+    private static WorkGiver_DoBill _cachedDoBillGiver;
+    [ThreadStatic]
+    private static Pawn _cachedDoBillPawn;
+    [ThreadStatic]
+    private static Thing _cachedDoBillThing;
+    [ThreadStatic]
+    private static int _cachedDoBillTick;
+    [ThreadStatic]
+    private static Job _cachedDoBillJob;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ClearDoBillJobHandoff()
+    {
+        _cachedDoBillGiver = null;
+        _cachedDoBillPawn = null;
+        _cachedDoBillThing = null;
+        _cachedDoBillTick = -1;
+        _cachedDoBillJob = null;
+    }
 
     private static readonly List<IntVec3> SharedGrowCellsBuffer = new(2048);
     private static readonly List<int> SharedGrowSegmentBoundaries = new(32);
@@ -92,6 +112,11 @@ public static class FastWorkAndSearchPatches
     private static MethodInfo _miPawnCanUseWorkGiver;
     private static MethodInfo _miDoBillShouldSkip;
     private static MethodInfo _miScannerPotentialWorkThings;
+    private static MethodInfo _miThingIsUsableBillGiver;
+    private static MethodInfo _miDoBillJobOnThing;
+    private static MethodInfo _miScannerHasJobOnThing;
+    private static MethodInfo _miDoBillStartOrResume;
+    private static MethodInfo _miDoBillTryStartNew;
     private static volatile bool _extTryFindCastPosition;
     private static volatile bool _extTryFindBestBillIngredients;
     private static volatile bool _extTryRebuildDirtyRegions;
@@ -124,6 +149,8 @@ public static class FastWorkAndSearchPatches
     private static volatile bool _extPawnCanUseWorkGiver;
     private static volatile bool _extDoBillShouldSkip;
     private static volatile bool _extScannerPotentialWorkThings;
+    private static volatile bool _extThingIsUsableBillGiver;
+    private static volatile bool _extDoBillJobOnThing;
 
     internal static bool HasExternalEnemiesAreNearbyPatch => _extEnemiesAreNearby;
     internal static bool HasExternalCanReachOrDoorPatch => _extCanReach;
@@ -272,6 +299,12 @@ public static class FastWorkAndSearchPatches
         _extPawnCanUseWorkGiver = ModCompatibility.HasExternalHarmonyPatch(_miPawnCanUseWorkGiver);
         _extDoBillShouldSkip = ModCompatibility.HasExternalHarmonyPatch(_miDoBillShouldSkip);
         _extScannerPotentialWorkThings = ModCompatibility.HasExternalHarmonyPatch(_miScannerPotentialWorkThings);
+        _extThingIsUsableBillGiver = ModCompatibility.HasExternalHarmonyPatch(_miThingIsUsableBillGiver);
+        _extDoBillJobOnThing =
+            ModCompatibility.HasExternalHarmonyPatch(_miDoBillJobOnThing) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miScannerHasJobOnThing) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miDoBillStartOrResume) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miDoBillTryStartNew);
         bool extGenAdj = false;
         foreach (System.Reflection.MethodInfo gm in AccessTools.GetDeclaredMethods(typeof(GenAdjFast)))
         {
@@ -826,7 +859,7 @@ public static class FastWorkAndSearchPatches
                 postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(PawnCanUseWorkGiverPostfix)) { priority = Priority.Last });
         }
 
-        // 9. WorkGiver_DoBill fast def-indexed ShouldSkip & PotentialWorkThingsGlobal (eliminates scanning 200+ Pawns as billGivers!)
+        // 9. WorkGiver_DoBill fast def-indexed ShouldSkip, PotentialWorkThingsGlobal & single-entry JobOnThing handoff
         _miDoBillShouldSkip = AccessTools.Method(typeof(WorkGiver_DoBill), nameof(WorkGiver_DoBill.ShouldSkip));
         if (_miDoBillShouldSkip != null)
         {
@@ -837,6 +870,18 @@ public static class FastWorkAndSearchPatches
         if (_miScannerPotentialWorkThings != null)
         {
             harmony.Patch(_miScannerPotentialWorkThings, prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(ScannerPotentialWorkThingsPrefix)) { priority = Priority.Last });
+        }
+
+        _miThingIsUsableBillGiver = AccessTools.Method(typeof(WorkGiver_DoBill), nameof(WorkGiver_DoBill.ThingIsUsableBillGiver));
+        _miDoBillJobOnThing = AccessTools.Method(typeof(WorkGiver_DoBill), nameof(WorkGiver_DoBill.JobOnThing));
+        _miScannerHasJobOnThing = AccessTools.Method(typeof(WorkGiver_Scanner), nameof(WorkGiver_Scanner.HasJobOnThing));
+        _miDoBillStartOrResume = AccessTools.Method(typeof(WorkGiver_DoBill), "StartOrResumeBillJob");
+        _miDoBillTryStartNew = AccessTools.Method(typeof(WorkGiver_DoBill), nameof(WorkGiver_DoBill.TryStartNewDoBillJob));
+        if (_miDoBillJobOnThing != null)
+        {
+            harmony.Patch(_miDoBillJobOnThing,
+                prefix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(DoBillJobOnThingPrefix)) { priority = Priority.Last },
+                postfix: new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(DoBillJobOnThingPostfix)) { priority = Priority.Last });
         }
 
         _miTryFindBestBillIngredients = AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestBillIngredients");
@@ -1496,6 +1541,7 @@ public static class FastWorkAndSearchPatches
         SharedGrowSegmentBoundaries.Clear();
         _sharedGrowBufferInUse = false;
         _sharedBillBufferInUse = false;
+        ClearDoBillJobHandoff();
         RefreshExternalPatchFlags();
     }
 
@@ -3129,6 +3175,16 @@ public static class FastWorkAndSearchPatches
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBillIngredientStackCandidate(Thing item, IntVec3 billGiverPos, float radiusSq, Pawn pawn)
+    {
+        return item != null &&
+               item.Spawned &&
+               (float)(item.Position - billGiverPos).LengthHorizontalSquared < radiusSq &&
+               !item.IsForbidden(pawn) &&
+               pawn.CanReserve(item);
+    }
+
     public static bool TryFindBestBillIngredientsPrefix(
         Bill bill,
         Pawn pawn,
@@ -3145,6 +3201,8 @@ public static class FastWorkAndSearchPatches
             bill?.recipe?.ingredients == null ||
             bill.GetType().Assembly != typeof(Bill).Assembly ||
             pawn?.Map == null ||
+            billGiver == null ||
+            !billGiver.Spawned ||
             billGiver is Pawn ||
             billGiver is Building_WorkTableAutonomous)
         {
@@ -3158,6 +3216,9 @@ public static class FastWorkAndSearchPatches
             return true;
         }
 
+        IntVec3 billGiverPos = billGiver.Position;
+        float searchRadius = bill.ingredientSearchRadius;
+        float radiusSq = searchRadius * searchRadius;
         ListerThings lister = map.listerThings;
         ThingFilter billFilter = bill.ingredientFilter;
         bool allowMix = bill.recipe.allowMixingIngredients;
@@ -3182,44 +3243,67 @@ public static class FastWorkAndSearchPatches
                     __result = false;
                     return false;
                 }
-                if (!takeEntireStacks)
+                if (takeEntireStacks)
                 {
-                    if (!allowMix)
+                    bool anyValid = false;
+                    for (int k = 0; k < cnt; k++)
                     {
-                        int req = ic.CountRequiredOfFor(fixedDef, bill.recipe, bill);
-                        int total = 0;
-                        for (int k = 0; k < cnt && total < req; k++)
+                        if (IsBillIngredientStackCandidate(list[k], billGiverPos, radiusSq, pawn))
                         {
-                            total += list[k].stackCount;
-                        }
-                        if (total < req)
-                        {
-                            chosen?.Clear();
-                            __result = false;
-                            return false;
+                            anyValid = true;
+                            break;
                         }
                     }
-                    else if (valGetter != null)
+                    if (!anyValid)
                     {
-                        float vpu = valGetter.ValuePerUnitOf(fixedDef);
-                        if (vpu <= 0f)
+                        chosen?.Clear();
+                        __result = false;
+                        return false;
+                    }
+                }
+                else if (!allowMix)
+                {
+                    int req = ic.CountRequiredOfFor(fixedDef, bill.recipe, bill);
+                    int total = 0;
+                    for (int k = 0; k < cnt && total < req; k++)
+                    {
+                        Thing item = list[k];
+                        if (IsBillIngredientStackCandidate(item, billGiverPos, radiusSq, pawn))
                         {
-                            chosen?.Clear();
-                            __result = false;
-                            return false;
+                            total += item.stackCount;
                         }
-                        float needed = baseCount - 0.0001f;
-                        float totalVal = 0f;
-                        for (int k = 0; k < cnt && totalVal < needed; k++)
+                    }
+                    if (total < req)
+                    {
+                        chosen?.Clear();
+                        __result = false;
+                        return false;
+                    }
+                }
+                else if (valGetter != null)
+                {
+                    float vpu = valGetter.ValuePerUnitOf(fixedDef);
+                    if (vpu <= 0f)
+                    {
+                        chosen?.Clear();
+                        __result = false;
+                        return false;
+                    }
+                    float needed = baseCount - 0.0001f;
+                    float totalVal = 0f;
+                    for (int k = 0; k < cnt && totalVal < needed; k++)
+                    {
+                        Thing item = list[k];
+                        if (IsBillIngredientStackCandidate(item, billGiverPos, radiusSq, pawn))
                         {
-                            totalVal += list[k].stackCount * vpu;
+                            totalVal += item.stackCount * vpu;
                         }
-                        if (totalVal < needed)
-                        {
-                            chosen?.Clear();
-                            __result = false;
-                            return false;
-                        }
+                    }
+                    if (totalVal < needed)
+                    {
+                        chosen?.Clear();
+                        __result = false;
+                        return false;
                     }
                 }
             }
@@ -3236,14 +3320,26 @@ public static class FastWorkAndSearchPatches
                         if (cnt == 0) continue;
                         if (takeEntireStacks)
                         {
-                            anySatisfiableDef = true;
-                            break;
+                            for (int k = 0; k < cnt; k++)
+                            {
+                                if (IsBillIngredientStackCandidate(list[k], billGiverPos, radiusSq, pawn))
+                                {
+                                    anySatisfiableDef = true;
+                                    break;
+                                }
+                            }
+                            if (anySatisfiableDef) break;
+                            continue;
                         }
                         int req = ic.CountRequiredOfFor(td, bill.recipe, bill);
                         int total = 0;
                         for (int k = 0; k < cnt && total < req; k++)
                         {
-                            total += list[k].stackCount;
+                            Thing item = list[k];
+                            if (IsBillIngredientStackCandidate(item, billGiverPos, radiusSq, pawn))
+                            {
+                                total += item.stackCount;
+                            }
                         }
                         if (total >= req)
                         {
@@ -3269,17 +3365,30 @@ public static class FastWorkAndSearchPatches
                         List<Thing> list = lister.ThingsOfDef(td);
                         int cnt = list.Count;
                         if (cnt == 0) continue;
-                        anyFound = true;
                         if (takeEntireStacks || valGetter == null)
                         {
-                            totalVal = needed;
-                            break;
+                            for (int k = 0; k < cnt; k++)
+                            {
+                                if (IsBillIngredientStackCandidate(list[k], billGiverPos, radiusSq, pawn))
+                                {
+                                    anyFound = true;
+                                    totalVal = needed;
+                                    break;
+                                }
+                            }
+                            if (anyFound) break;
+                            continue;
                         }
                         float vpu = valGetter.ValuePerUnitOf(td);
                         if (vpu <= 0f) continue;
                         for (int k = 0; k < cnt && totalVal < needed; k++)
                         {
-                            totalVal += list[k].stackCount * vpu;
+                            Thing item = list[k];
+                            if (IsBillIngredientStackCandidate(item, billGiverPos, radiusSq, pawn))
+                            {
+                                anyFound = true;
+                                totalVal += item.stackCount * vpu;
+                            }
                         }
                         if (totalVal >= needed) break;
                     }
@@ -3297,7 +3406,14 @@ public static class FastWorkAndSearchPatches
 
     public static bool DoBillShouldSkipPrefix(WorkGiver_DoBill __instance, Pawn pawn, bool forced, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extDoBillShouldSkip || __instance == null || pawn?.Map == null)
+        if (!RimTurboMod.Settings.enableOptimizations ||
+            !RimTurboMod.Settings.enableWorkGiverOptimizations ||
+            ModCompatibility.MultiFloorSingleMapActive ||
+            _extDoBillShouldSkip ||
+            _extThingIsUsableBillGiver ||
+            __instance == null ||
+            __instance.GetType() != typeof(WorkGiver_DoBill) ||
+            pawn?.Map == null)
         {
             return true;
         }
@@ -3310,11 +3426,11 @@ public static class FastWorkAndSearchPatches
             return true;
         }
 
+        Map map = pawn.Map;
         WorkGiverDef d = __instance.def;
+        WorkTypeDef wt = d.workType;
         if (UsesOnlyFixedBillGiverDefs(d))
         {
-            Map map = pawn.Map;
-            WorkTypeDef wt = d.workType;
             List<ThingDef> defs = d.fixedBillGiverDefs;
             for (int i = 0; i < defs.Count; i++)
             {
@@ -3332,12 +3448,39 @@ public static class FastWorkAndSearchPatches
             __result = true;
             return false;
         }
+
+        List<Thing> all = map.listerThings.ThingsInGroup(ThingRequestGroup.PotentialBillGiver);
+        for (int i = 0; i < all.Count; i++)
+        {
+            Thing t = all[i];
+            if (t is IBillGiver bg && bg != pawn && HasAnyReadyBillForPawn(bg, t, pawn, wt, ticksGame, forced) && __instance.ThingIsUsableBillGiver(t))
+            {
+                __result = false;
+                return false;
+            }
+        }
+        __result = true;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBenchPreFilterReady(IBillGiver bg, Thing t, Pawn pawn, bool canPreFilterBench)
+    {
+        if (!canPreFilterBench) return true;
+        if (t.IsBurning() || !bg.UsableForBillsAfterFueling() || !pawn.CanReserve(t)) return false;
+        if (t.def.hasInteractionCell && !pawn.CanReserveSittableOrSpot(t.InteractionCell, t)) return false;
         return true;
     }
 
     public static bool ScannerPotentialWorkThingsPrefix(WorkGiver_Scanner __instance, Pawn pawn, ref IEnumerable<Thing> __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extScannerPotentialWorkThings || __instance == null || pawn?.Map == null)
+        if (!RimTurboMod.Settings.enableOptimizations ||
+            !RimTurboMod.Settings.enableWorkGiverOptimizations ||
+            ModCompatibility.MultiFloorSingleMapActive ||
+            _extScannerPotentialWorkThings ||
+            _extThingIsUsableBillGiver ||
+            __instance == null ||
+            pawn?.Map == null)
         {
             return true;
         }
@@ -3350,10 +3493,11 @@ public static class FastWorkAndSearchPatches
             return true;
         }
 
-        if (__instance is not WorkGiver_DoBill doBill)
+        if (__instance.GetType() != typeof(WorkGiver_DoBill))
         {
             return true;
         }
+        WorkGiver_DoBill doBill = (WorkGiver_DoBill)__instance;
 
         bool useSharedBill = !_sharedBillBufferInUse && _closestDepth == 0;
         List<Thing> billBuf = useSharedBill ? SharedBillGiversBuffer : new List<Thing>(16);
@@ -3361,6 +3505,7 @@ public static class FastWorkAndSearchPatches
         Map map = pawn.Map;
         WorkGiverDef d = doBill.def;
         WorkTypeDef wt = d.workType;
+        bool canPreFilterBench = !_extDoBillJobOnThing && FloatMenuMakerMap.makingFor != pawn && FloatMenuMakerMap.currentProvider == null;
 
         if (UsesOnlyFixedBillGiverDefs(d))
         {
@@ -3371,7 +3516,7 @@ public static class FastWorkAndSearchPatches
                 for (int j = 0; j < things.Count; j++)
                 {
                     Thing t = things[j];
-                    if (t is IBillGiver bg && bg != pawn && HasAnyReadyBillForPawn(bg, t, pawn, wt, ticksGame))
+                    if (t is IBillGiver bg && bg != pawn && HasAnyReadyBillForPawn(bg, t, pawn, wt, ticksGame) && IsBenchPreFilterReady(bg, t, pawn, canPreFilterBench))
                     {
                         billBuf.Add(t);
                     }
@@ -3384,7 +3529,7 @@ public static class FastWorkAndSearchPatches
             for (int i = 0; i < all.Count; i++)
             {
                 Thing t = all[i];
-                if (t is IBillGiver bg && bg != pawn && HasAnyReadyBillForPawn(bg, t, pawn, wt, ticksGame) && doBill.ThingIsUsableBillGiver(t))
+                if (t is IBillGiver bg && bg != pawn && HasAnyReadyBillForPawn(bg, t, pawn, wt, ticksGame) && doBill.ThingIsUsableBillGiver(t) && IsBenchPreFilterReady(bg, t, pawn, canPreFilterBench))
                 {
                     billBuf.Add(t);
                 }
@@ -3395,15 +3540,81 @@ public static class FastWorkAndSearchPatches
         return false;
     }
 
+    public static bool DoBillJobOnThingPrefix(WorkGiver_DoBill __instance, Pawn pawn, Thing thing, bool forced, ref Job __result)
+    {
+        if (_closestDepth == 0 && _cachedDoBillJob != null)
+        {
+            Job cached = _cachedDoBillJob;
+            bool match =
+                _inJobGiverWorkTryIssueDepth > 0 &&
+                !forced &&
+                RimTurboMod.Settings.enableOptimizations &&
+                RimTurboMod.Settings.enableWorkGiverOptimizations &&
+                !ModCompatibility.MultiFloorSingleMapActive &&
+                !_extDoBillJobOnThing &&
+                !_extTryFindBestBillIngredients &&
+                FloatMenuMakerMap.makingFor == null &&
+                FloatMenuMakerMap.currentProvider == null &&
+                __instance != null &&
+                __instance.GetType() == typeof(WorkGiver_DoBill) &&
+                ReferenceEquals(__instance, _cachedDoBillGiver) &&
+                ReferenceEquals(pawn, _cachedDoBillPawn) &&
+                ReferenceEquals(thing, _cachedDoBillThing) &&
+                thing != null &&
+                thing.Spawned &&
+                !thing.Destroyed &&
+                FieldAccess.TryGetPlayingTicks(out int ticksGame) &&
+                ticksGame == _cachedDoBillTick;
+
+            ClearDoBillJobHandoff();
+            if (match)
+            {
+                __result = cached;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static void DoBillJobOnThingPostfix(WorkGiver_DoBill __instance, Pawn pawn, Thing thing, bool forced, Job __result)
+    {
+        if (__result != null &&
+            _closestDepth > 0 &&
+            _inJobGiverWorkTryIssueDepth > 0 &&
+            !forced &&
+            RimTurboMod.Settings.enableOptimizations &&
+            RimTurboMod.Settings.enableWorkGiverOptimizations &&
+            !ModCompatibility.MultiFloorSingleMapActive &&
+            !_extDoBillJobOnThing &&
+            !_extTryFindBestBillIngredients &&
+            FloatMenuMakerMap.makingFor == null &&
+            FloatMenuMakerMap.currentProvider == null &&
+            __instance != null &&
+            __instance.GetType() == typeof(WorkGiver_DoBill) &&
+            thing != null &&
+            thing.Spawned &&
+            !thing.Destroyed &&
+            FieldAccess.TryGetPlayingTicks(out int ticksGame))
+        {
+            _cachedDoBillGiver = __instance;
+            _cachedDoBillPawn = pawn;
+            _cachedDoBillThing = thing;
+            _cachedDoBillTick = ticksGame;
+            _cachedDoBillJob = __result;
+        }
+    }
+
     public static void JobGiverWorkTryIssuePrefix()
     {
         _pendingNegKey = 0UL;
+        ClearDoBillJobHandoff();
         _inJobGiverWorkTryIssueDepth++;
     }
 
     public static Exception JobGiverWorkTryIssueFinalizer(Exception __exception)
     {
         _pendingNegKey = 0UL;
+        ClearDoBillJobHandoff();
         if (_inJobGiverWorkTryIssueDepth > 0)
         {
             _inJobGiverWorkTryIssueDepth--;
@@ -3414,17 +3625,20 @@ public static class FastWorkAndSearchPatches
     public static void ClearPendingNegKeyHook()
     {
         _pendingNegKey = 0UL;
+        ClearDoBillJobHandoff();
     }
 
     public static Exception ClearPendingNegKeyFinalizer(Exception __exception)
     {
         _pendingNegKey = 0UL;
+        ClearDoBillJobHandoff();
         return __exception;
     }
 
     public static bool PawnCanUseWorkGiverPrefix(Pawn pawn, WorkGiver giver, ref bool __result, out ulong __state)
     {
         _pendingNegKey = 0UL;
+        ClearDoBillJobHandoff();
         __state = 0UL;
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPawnCanUseWorkGiver || pawn?.Map == null || giver == null)
         {
@@ -3941,7 +4155,11 @@ public static class FastWorkAndSearchPatches
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
-        if (_closestDepth == 0) _pendingNegKey = 0UL;
+        if (_closestDepth == 0)
+        {
+            _pendingNegKey = 0UL;
+            ClearDoBillJobHandoff();
+        }
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableHaulAndStorageIndex || ModCompatibility.MultiFloorSingleMapActive || _extClosestGlobal)
         {
             return true;
@@ -3951,42 +4169,38 @@ public static class FastWorkAndSearchPatches
             return true;
         }
 
-        // 16x16 spatial chunk fast-path for List<Thing> / HashSet<Thing> / List<Building> (expanding rings >= 512 when priorityGetter == null; bounded chunk-box >= 64 when priorityGetter != null!)
-        if (SpatialChunkIndex.IsSupportedCollection(searchSet, priorityGetter != null, out _))
+        // 16x16 spatial chunk fast-path for List<Thing> / HashSet<Thing> / List<Building> (expanding rings >= 160 for map-managed or >= 512 ad-hoc when priorityGetter == null; bounded chunk-box >= 64 when priorityGetter != null!)
+        if (SpatialChunkIndex.IsSupportedCollectionForGlobal(searchSet, priorityGetter != null, out Map inferredMap))
         {
-            Map inferredMap = SpatialChunkIndex.TryInferMapFromCollection(searchSet);
-            if (inferredMap != null)
+            _closestDepth++;
+            bool handled;
+            Thing chunkBest;
+            try
             {
-                _closestDepth++;
-                bool handled;
-                Thing chunkBest;
-                try
-                {
-                    handled = SpatialChunkIndex.TrySearchClosestCollection(
-                        center,
-                        inferredMap,
-                        searchSet,
-                        checkReachability: false,
-                        reachUseSpawnedParent: false,
-                        PathEndMode.None,
-                        default,
-                        maxDistance,
-                        validator,
-                        priorityGetter,
-                        lookInHaulSources,
-                        careAboutHaulSourceEnabled: false,
-                        allowHaulableInventory: true,
-                        out chunkBest);
-                }
-                finally
-                {
-                    _closestDepth--;
-                }
-                if (handled)
-                {
-                    __result = chunkBest;
-                    return false;
-                }
+                handled = SpatialChunkIndex.TrySearchClosestCollection(
+                    center,
+                    inferredMap,
+                    searchSet,
+                    checkReachability: false,
+                    reachUseSpawnedParent: false,
+                    PathEndMode.None,
+                    default,
+                    maxDistance,
+                    validator,
+                    priorityGetter,
+                    lookInHaulSources,
+                    careAboutHaulSourceEnabled: false,
+                    allowHaulableInventory: true,
+                    out chunkBest);
+            }
+            finally
+            {
+                _closestDepth--;
+            }
+            if (handled)
+            {
+                __result = chunkBest;
+                return false;
             }
         }
 
@@ -4134,7 +4348,11 @@ public static class FastWorkAndSearchPatches
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
         ulong capturedPending = _closestDepth == 0 ? _pendingNegKey : 0UL;
-        if (_closestDepth == 0) _pendingNegKey = 0UL;
+        if (_closestDepth == 0)
+        {
+            _pendingNegKey = 0UL;
+            ClearDoBillJobHandoff();
+        }
         __state = capturedPending;
 
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extClosestGlobalReachable || map == null)
@@ -4146,8 +4364,8 @@ public static class FastWorkAndSearchPatches
             return true;
         }
 
-        // 16x16 spatial chunk fast-path for List<Thing> / HashSet<Thing> / List<Building> (expanding rings >= 512 when priorityGetter == null; bounded chunk-box >= 64 when priorityGetter != null!)
-        if (SpatialChunkIndex.IsSupportedCollection(searchSet, priorityGetter != null, out _))
+        // 16x16 spatial chunk fast-path for List<Thing> / HashSet<Thing> / List<Building> (expanding rings >= 160 for map-managed or >= 512 ad-hoc when priorityGetter == null; bounded chunk-box >= 64 when priorityGetter != null!)
+        if (SpatialChunkIndex.IsSupportedCollection(map, searchSet, priorityGetter != null, out _))
         {
             bool careEnabledChunk = canLookInHaulableSources && traverseParams.pawn != null && traverseParams.pawn.IsColonist;
 
@@ -4311,6 +4529,48 @@ public static class FastWorkAndSearchPatches
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsKnownValidatorEquivalentSubset(Map map, ThingRequest thingReq, IEnumerable<Thing> customGlobalSearchSet, Predicate<Thing> validator)
+    {
+        if (validator == null || customGlobalSearchSet == null) return false;
+        if (ReferenceEquals(customGlobalSearchSet, SharedBillGiversEnumerable)) return true;
+        if (thingReq.group == ThingRequestGroup.BuildingArtificial)
+        {
+            ListerBuildingsRepairable lbr = map.listerBuildingsRepairable;
+            if (lbr != null)
+            {
+                if (customGlobalSearchSet is List<Thing> lt)
+                {
+                    Dictionary<Faction, List<Thing>> rep = FieldAccess.ListerRepairablesLists(lbr);
+                    if (rep != null)
+                    {
+                        foreach (KeyValuePair<Faction, List<Thing>> kv in rep)
+                        {
+                            if (ReferenceEquals(kv.Value, lt)) return true;
+                        }
+                    }
+                }
+                else if (customGlobalSearchSet is HashSet<Thing> hsRep)
+                {
+                    Dictionary<Faction, HashSet<Thing>> repSet = FieldAccess.ListerRepairablesSets(lbr);
+                    if (repSet != null)
+                    {
+                        foreach (KeyValuePair<Faction, HashSet<Thing>> kv in repSet)
+                        {
+                            if (ReferenceEquals(kv.Value, hsRep)) return true;
+                        }
+                    }
+                }
+            }
+            if (customGlobalSearchSet is HashSet<Thing> hsBm)
+            {
+                BreakdownManager bm = MapSpatialCache.GetBreakdownManagerFast(map);
+                if (bm != null && ReferenceEquals(hsBm, bm.brokenDownThings)) return true;
+            }
+        }
+        return false;
+    }
+
     public static bool ClosestThingReachablePrefix(
         IntVec3 root,
         Map map,
@@ -4334,7 +4594,11 @@ public static class FastWorkAndSearchPatches
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
         ulong capturedPending = _closestDepth == 0 ? _pendingNegKey : 0UL;
-        if (_closestDepth == 0) _pendingNegKey = 0UL;
+        if (_closestDepth == 0)
+        {
+            _pendingNegKey = 0UL;
+            ClearDoBillJobHandoff();
+        }
         __state = capturedPending;
 
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableWorkGiverOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extClosestReachable || map == null)
@@ -4362,8 +4626,11 @@ public static class FastWorkAndSearchPatches
             return true;
         }
 
-        // If a region-searchable thingReq AND customGlobalSearchSet are both supplied, vanilla runs RegionwiseBFSWorker on thingReq FIRST!
-        if (!thingReq.IsUndefined && thingReq.CanBeFoundInRegion && customGlobalSearchSet != null)
+        // If a region-searchable thingReq AND customGlobalSearchSet are both supplied, vanilla runs RegionwiseBFSWorker on thingReq FIRST —
+        // UNLESS searchRegionsMax < 0 and customGlobalSearchSet is a known exact validator-equivalent subset of thingReq!
+        bool isSubsetWithRegionReq = !thingReq.IsUndefined && thingReq.CanBeFoundInRegion && customGlobalSearchSet != null;
+        if (isSubsetWithRegionReq &&
+            !(searchRegionsMax < 0 && IsKnownValidatorEquivalentSubset(map, thingReq, customGlobalSearchSet, validator)))
         {
             return true;
         }
@@ -4377,9 +4644,10 @@ public static class FastWorkAndSearchPatches
 
         IEnumerable<Thing> candidates = customGlobalSearchSet ?? (!thingReq.IsUndefined ? map.listerThings.ThingsMatching(thingReq) : null);
 
-        // 16x16 spatial chunk expanding-ring fast-path for List<Thing> / HashSet<Thing> / List<Building> >= 512 (zero O(N log N) whole-map sort, no 1200 cap on global/non-region lists!)
+        // 16x16 spatial chunk expanding-ring fast-path for List<Thing> / HashSet<Thing> / List<Building> (>= 160 map-managed or >= 512 ad-hoc)
         if (allowGlobal &&
-            SpatialChunkIndex.IsSupportedCollection(candidates, hasPriorityGetter: false, out int chunkCandCount) &&
+            !isSubsetWithRegionReq &&
+            SpatialChunkIndex.IsSupportedCollection(map, candidates, hasPriorityGetter: false, out int chunkCandCount) &&
             (thingReq.IsUndefined || !thingReq.CanBeFoundInRegion || chunkCandCount <= 1200))
         {
             _closestDepth++;
@@ -4422,6 +4690,11 @@ public static class FastWorkAndSearchPatches
         if (roList != null)
         {
             totalCount = roList.Count;
+        }
+        else if (ReferenceEquals(candidates, SharedBillGiversEnumerable) && !_sharedBillBufferInUse)
+        {
+            roList = SharedBillGiversBuffer;
+            totalCount = SharedBillGiversBuffer.Count;
         }
         else if (candidates is ICollection<Thing> c)
         {
@@ -4640,13 +4913,42 @@ public static class FastWorkAndSearchPatches
                 try
                 {
                     Reachability reach = map.reachability;
-                    for (int i = 0; i < count; i++)
+                    // Preserve vanilla RegionwiseBFSWorker 0-hop same-region priority so pawns never pick a cross-wall target over a same-room target!
+                    Region rLocal = (isSubsetWithRegionReq && searchRegionsMin <= 0 && count > 1)
+                        ? map.regionGrid.GetValidRegionAt_NoRebuild(root)
+                        : null;
+                    if (rLocal != null && (rLocal.type & RegionType.Set_Passable) != 0)
                     {
-                        Thing cand = things[i];
-                        if (reach.CanReach(root, cand, peMode, traverseParams) && (validator == null || validator(cand)))
+                        for (int i = 0; i < count; i++)
                         {
-                            best = cand;
-                            break;
+                            Thing cand = things[i];
+                            if (!cand.Spawned || !thingReq.Accepts(cand)) continue;
+                            Region rCand = map.regionGrid.GetValidRegionAt_NoRebuild(cand.Position);
+                            if (rCand != rLocal &&
+                                !(peMode == PathEndMode.InteractionCell && cand.def.hasInteractionCell &&
+                                  cand.InteractionCell.InBounds(map) && map.regionGrid.GetValidRegionAt_NoRebuild(cand.InteractionCell) == rLocal))
+                            {
+                                continue;
+                            }
+                            if (reach.CanReach(root, cand, peMode, traverseParams) && (validator == null || validator(cand)))
+                            {
+                                best = cand;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (best == null)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            Thing cand = things[i];
+                            if (isSubsetWithRegionReq && !thingReq.Accepts(cand)) continue;
+                            if (reach.CanReach(root, cand, peMode, traverseParams) && (validator == null || validator(cand)))
+                            {
+                                best = cand;
+                                break;
+                            }
                         }
                     }
                 }

@@ -321,6 +321,10 @@ public static class FastReservationCache
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
             }
+            if (!idx.Dirty)
+            {
+                FastWorkAndSearchPatches.BumpWorkEpoch();
+            }
             idx.ReservedTargets.Clear();
             for (int i = 0; i < list.Count; i++)
             {
@@ -345,6 +349,10 @@ public static class FastReservationCache
             if (ParallelPreTickEngine.ShouldDeferToMainThread)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
+            if (!idx.Dirty)
+            {
+                FastWorkAndSearchPatches.BumpWorkEpoch();
             }
             idx.ReservedTargets.Clear();
             for (int i = 0; i < list.Count; i++)

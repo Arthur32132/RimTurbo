@@ -197,7 +197,10 @@ internal static class FieldAccess
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "FinalizeTick")]
     public static extern void CallJobTrackerFinalizeTick(Pawn_JobTracker instance);
 
-    // Pawn sustainers, flight, observer
+    // Pawn sustainers, drawer, flight, observer
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "drawer")]
+    public static extern ref Pawn_DrawTracker PawnDrawerField(Pawn instance);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "sustainerAmbient")]
     public static extern ref Verse.Sound.Sustainer PawnSustainerAmbient(Pawn instance);
 
@@ -660,6 +663,9 @@ internal static class FieldAccess
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "comps")]
     public static extern ref List<ThingComp> ThingWithCompsList(ThingWithComps instance);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "compsByTypeLast")]
+    public static extern ref ThingComp ThingWithCompsByTypeLast(ThingWithComps instance);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "growthInt")]
     public static extern ref float PlantGrowthInt(Plant instance);
 
@@ -946,4 +952,43 @@ internal static class FieldAccess
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "listsByDef")]
     public static extern ref Dictionary<ThingDef, List<Thing>> ListerThingsListsByDef(ListerThings instance);
+
+    // ListerMergeables & ListerBuildingsRepairable (Block B1)
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "mergeables")]
+    public static extern ref List<Thing> ListerMergeablesList(ListerMergeables instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "repairables")]
+    public static extern ref Dictionary<Faction, List<Thing>> ListerRepairablesLists(ListerBuildingsRepairable instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "repairablesSet")]
+    public static extern ref Dictionary<Faction, HashSet<Thing>> ListerRepairablesSets(ListerBuildingsRepairable instance);
+
+    // Quest & QuestPart_SubquestGenerator (Block B4)
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
+    public static extern ref int QuestListVersion(List<Quest> list);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
+    public static extern ref int QuestPartListVersion(List<QuestPart> list);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "currentInterval")]
+    public static extern ref int? SubquestGenCurrentInterval(QuestPart_SubquestGenerator instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "lastSubquestTick")]
+    public static extern ref float SubquestGravcoresLastTick(QuestPart_SubquestGenerator_Gravcores instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "givenFirstSubquest")]
+    public static extern ref bool SubquestGravcoresGivenFirst(QuestPart_SubquestGenerator_Gravcores instance);
+
+    // Block C4: Pawn_InfectionVectorTracker & ThingComp idle fields
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pathways")]
+    public static extern ref Dictionary<InfectionPathwayDef, InfectionPathway> InfectionTrackerPathways(Pawn_InfectionVectorTracker instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "effect")]
+    public static extern ref Effecter CompOverseerEffect(CompOverseerSubject instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "wickStarted")]
+    public static extern ref bool CompHunterDroneWickStarted(CompHunterDrone instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_version")]
+    public static extern ref int CompPropsListVersion(List<CompProperties> list);
 }

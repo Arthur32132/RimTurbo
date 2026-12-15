@@ -30,6 +30,61 @@ public static class ModCompatibility
     public static readonly List<string> DetectedOverlappingPerfMods = new();
     public static readonly List<string> DetectedMajorFrameworkMods = new();
     private static volatile HashSet<MethodBase> _externallyPatchedGenericDefs = new();
+    private static volatile bool _externalPatchesDirty;
+    private static Dictionary<MethodBase, byte[]> _harmonyStateDict;
+    private static Dictionary<MethodInfo, MethodBase> _harmonyOriginalsDict;
+    private static HashSet<MethodBase> _harmonyInstallingSet;
+    private static bool _harmonyStateResolved;
+    private static volatile int _lastSyncedHarmonyStateVer = -1;
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "_version")]
+    private static extern ref int HarmonyStateDictVersion(Dictionary<MethodBase, byte[]> dict);
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "_version")]
+    private static extern ref int HarmonyOriginalsDictVersion(Dictionary<MethodInfo, MethodBase> dict);
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "_version")]
+    private static extern ref int HarmonyInstallingSetVersion(HashSet<MethodBase> set);
+
+    private static void EnsureHarmonyStateResolved()
+    {
+        if (_harmonyStateResolved) return;
+        _harmonyStateResolved = true;
+        try
+        {
+            Type ssType = typeof(Harmony).Assembly.GetType("HarmonyLib.HarmonySharedState", throwOnError: false);
+            FieldInfo fState = ssType?.GetField("state", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            _harmonyStateDict = fState?.GetValue(null) as Dictionary<MethodBase, byte[]>;
+            FieldInfo fOrig = ssType?.GetField("originals", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            _harmonyOriginalsDict = fOrig?.GetValue(null) as Dictionary<MethodInfo, MethodBase>;
+            _harmonyInstallingSet = AppDomain.CurrentDomain.GetData("Harmony.MethodBodyPatching.Installing.v1") as HashSet<MethodBase>;
+        }
+        catch
+        {
+            _harmonyStateDict = null;
+            _harmonyOriginalsDict = null;
+            _harmonyInstallingSet = null;
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static bool TryGetHarmonyPatchSignature(out int sig)
+    {
+        if (!_harmonyStateResolved) EnsureHarmonyStateResolved();
+        Dictionary<MethodBase, byte[]> sDict = _harmonyStateDict;
+        Dictionary<MethodInfo, MethodBase> oDict = _harmonyOriginalsDict;
+        HashSet<MethodBase> iSet = _harmonyInstallingSet;
+        if (sDict == null && oDict == null && iSet == null)
+        {
+            sig = 0;
+            return false;
+        }
+        int v0 = sDict != null ? HarmonyStateDictVersion(sDict) : 0;
+        int v1 = oDict != null ? HarmonyOriginalsDictVersion(oDict) : 0;
+        int v2 = iSet != null ? HarmonyInstallingSetVersion(iSet) : 0;
+        sig = unchecked(v0 ^ (v1 * 397) ^ (v2 * 7919));
+        return true;
+    }
 
     private static readonly (string Token, string DisplayName)[] KnownOverlappingPerfMods =
     {
@@ -256,7 +311,7 @@ public static class ModCompatibility
         sb.AppendLine($"Detected Frameworks: {(DetectedMajorFrameworkMods.Count > 0 ? string.Join(", ", DetectedMajorFrameworkMods) : "none")}");
         sb.AppendLine($"Overlapping Perf Mods: {(DetectedOverlappingPerfMods.Count > 0 ? string.Join(", ", DetectedOverlappingPerfMods) : "none")}");
 
-        var yielded = new List<string>(16);
+        var yielded = new List<string>(24);
         if (FastStatCache.HasExternalOuterStatPatch) yielded.Add("FastStatCache(OuterWorkerDefer)");
         else if (FastStatCache.HasExternalStatWorkerPatch) yielded.Add("FastStatCache(InnerMissDefer)");
         if (FastStatCache.HasExternalUncacheableStatPatch) yielded.Add("FastStatCache(SameTickTTL)");
@@ -271,6 +326,11 @@ public static class ModCompatibility
         if (SpatialChunkIndex.HasExternalDrawPatch) yielded.Add("SpatialDynamicDraw");
         if (OverlayAndSpeedPatches.HasExternalPortraitsPatch) yielded.Add("PortraitsFastCache");
         if (OverlayAndSpeedPatches.HasExternalDrawColonistPatch || UI.ColonistBarGrouping.HasExternalBarOverhaulPatch) yielded.Add("ColonistBarFastDraw");
+        if (OverlayAndSpeedPatches.HasExternalMoteProgressBarPatch) yielded.Add("ZoomProgressBarCull");
+        if (FastFrameRenderPatches.HasExternalDrawThingLabelPatch) yielded.Add("DrawThingLabelFast");
+        if (FastFrameRenderPatches.HasExternalAlertRecalculatePatch) yielded.Add("AlertSameTickGuard");
+        if (FastFrameRenderPatches.HasExternalBreakRiskAlertPatch) yielded.Add("BreakRiskSinglePass");
+        if (FastModdedLookupsPatches.HasExternalInvisibilityPatch) yielded.Add("InvisibilityFastCache");
         sb.AppendLine($"Auto-Yielded Hooks: {(yielded.Count > 0 ? string.Join(", ", yielded) : "none (100% active)")}");
 
         List<ModContentPack> running = LoadedModManager.RunningModsListForReading;
@@ -287,8 +347,37 @@ public static class ModCompatibility
         return sb.ToString();
     }
 
+    public static void MarkExternalPatchesDirty()
+    {
+        _externalPatchesDirty = true;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static void FlushExternalPatchFlagsIfDirty()
+    {
+        if (_externalPatchesDirty || (TryGetHarmonyPatchSignature(out int sig) && sig != _lastSyncedHarmonyStateVer))
+        {
+            RefreshAllExternalPatchFlags();
+        }
+    }
+
     public static void RefreshAllExternalPatchFlags()
     {
+        _externalPatchesDirty = false;
+        if (_harmonyInstallingSet == null)
+        {
+            try
+            {
+                _harmonyInstallingSet = AppDomain.CurrentDomain.GetData("Harmony.MethodBodyPatching.Installing.v1") as HashSet<MethodBase>;
+            }
+            catch
+            {
+            }
+        }
+        if (TryGetHarmonyPatchSignature(out int sig))
+        {
+            _lastSyncedHarmonyStateVer = sig;
+        }
         RefreshExternallyPatchedGenericDefinitions();
         // Refresh work/stat patch flags and clear IL auditor cache FIRST so FastStatCache,
         // FastPawnTickPatches, and ParallelPreTickEngine never re-audit against stale flags/verdicts!
@@ -297,8 +386,8 @@ public static class ModCompatibility
         WorkerThreadSafetyAuditor.ClearCache();
         FastReservationCache.RefreshExternalPatchFlags();
         FastPathFinderPatches.RefreshExternalPatchFlags();
-        FastPawnTickPatches.RefreshExternalPatchFlags();
         FastThingCompPatches.RefreshExternalPatchFlags();
+        FastPawnTickPatches.RefreshExternalPatchFlags();
         FastModdedLookupsPatches.RefreshExternalPatchFlags();
         MapSpatialCache.RefreshExternalPatchFlags();
         SpatialChunkIndex.RefreshExternalPatchFlags();

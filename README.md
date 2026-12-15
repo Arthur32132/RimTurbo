@@ -7,14 +7,14 @@
 **Многоядерный и алгоритмический оптимизатор симуляции для RimWorld 1.7 (`Waylith` / `.NET 8–10`), спроектированный под колонии на 100+ пешек без урезания игровой логики**
 
 [![Steam Workshop](https://img.shields.io/badge/Steam_Workshop-Subscribe_(3852321284)-1b2838?style=flat-square&logo=steam)](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284)
-[![Version](https://img.shields.io/badge/Version-v1.3.1-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.3.1)
+[![Version](https://img.shields.io/badge/Version-v1.4.0-f0b429?style=flat-square)](https://github.com/Arthur32132/RimTurbo/releases/tag/v1.4.0)
 [![RimWorld](https://img.shields.io/badge/RimWorld-1.7-d98b2b?style=flat-square)](https://rimworldgame.com/)
 [![Runtime](https://img.shields.io/badge/Runtime-Waylith_%2F_.NET_8--10-512bd4?style=flat-square)](docs/ARCHITECTURE.md)
 [![DLC](https://img.shields.io/badge/DLC-Core_%2B_All_5_DLCs-2ea043?style=flat-square)](docs/BENCHMARKS.md)
-[![Tests](https://img.shields.io/badge/Edge--Case_Tests-64%2F64_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
+[![Tests](https://img.shields.io/badge/Edge--Case_Tests-71%2F71_Passing-brightgreen?style=flat-square)](docs/BENCHMARKS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.3.1`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**English README**](README.en.md) · [**Архитектура**](docs/ARCHITECTURE.md) · [**Бенчмарки `1.6` vs `1.7` vs `RimTurbo`**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
+[**Steam Workshop**](https://steamcommunity.com/sharedfiles/filedetails/?id=3852321284) · [**Releases (`v1.4.0`)**](https://github.com/Arthur32132/RimTurbo/releases) · [**English README**](README.en.md) · [**Архитектура**](docs/ARCHITECTURE.md) · [**Бенчмарки `1.6` vs `1.7` vs `RimTurbo`**](docs/BENCHMARKS.md) · [**Changelog**](CHANGELOG.md)
 
 </div>
 
@@ -128,12 +128,12 @@ RimTurbo/
 │   ├── Core/                        # Пул P-ядер, ParallelPreTickEngine, кэши и алгоритмические патчи
 │   ├── UI/                          # Группировка портретов ColonistBarGrouping и письмо «Что нового» ChangelogNotifier
 │   ├── Work/                        # Математическое авто-назначение работ WorkAutoAssigner
-│   ├── Benchmarks/                  # Встроенный BenchmarkRunner, DeepTickProfiler и 64 автотеста
+│   ├── Benchmarks/                  # Встроенный BenchmarkRunner, DeepTickProfiler и 71 автотест
 │   ├── RimTurboMod.cs               # Точка входа мода и инициализация Harmony
 │   ├── RimTurboSettings.cs          # Окно настроек мода и сериализация Scribe
 │   └── RimTurbo.csproj              # Проект сборки (.NET / Release / Optimize)
 ├── Benchmarks/
-│   └── Run-Benchmark.ps1            # CLI-скрипт прогона бенчмарков и 64 edge-case тестов (в т.ч. на заданном языке игры)
+│   └── Run-Benchmark.ps1            # CLI-скрипт прогона бенчмарков и 71 edge-case теста (в т.ч. на заданном языке игры)
 ├── Workshop/
 │   ├── STEAM_DESCRIPTION_RU.bbcode  # Описание для русской версии страницы Steam Workshop (BBCode)
 │   ├── STEAM_DESCRIPTION_EN.bbcode  # Описание для английской версии (она же — глобальный fallback для всех остальных языков)
@@ -167,9 +167,9 @@ dotnet build Source\RimTurbo\RimTurbo.csproj -c Release `
   -p:HarmonyDir="C:\Program Files (x86)\Steam\steamapps\workshop\content\294100\2009463077\1.7\Assemblies"
 ```
 
-### Запуск 64 автоматических in-engine тестов и бенчмарков
+### Запуск 71 автоматического in-engine теста и бенчмарков
 ```powershell
-# Полный прогон 64 интеграционных и граничных тестов внутри движка RimWorld 1.7:
+# Полный прогон 71 интеграционного и граничного теста внутри движка RimWorld 1.7:
 powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Tag verify
 
 # То же самое, но с игрой на другом языке (проверка Keyed + DefInjected; имя — как у папки в Data\Core\Languages):

@@ -27,6 +27,8 @@ public static class TurboSpinPool
         public Exception CapturedException;
         public int TotalItems;
         public int BatchSize;
+        public int HeavyBoundary;
+        public int LightBatchSize;
         public int ActiveWorkerLimit;
         public int Generation;
         public PaddedCounter NextIndex;
@@ -226,6 +228,7 @@ public static class TurboSpinPool
     private static void TryPromoteProcessHighQoS()
     {
         if (!OperatingSystem.IsWindows()) return;
+        if (!RimTurboMod.OptimizationsActive || (RimTurboMod.Settings != null && !RimTurboMod.Settings.enableOptimizations)) return;
         try
         {
             IntPtr hProc = GetCurrentProcess();
@@ -282,6 +285,7 @@ public static class TurboSpinPool
         }
 
         if (!OperatingSystem.IsWindows()) return;
+        if (!RimTurboMod.OptimizationsActive || (RimTurboMod.Settings != null && !RimTurboMod.Settings.enableOptimizations)) return;
         try
         {
             IntPtr hThread = GetCurrentThread();
@@ -584,6 +588,8 @@ public static class TurboSpinPool
             wb.CapturedException = null;
             wb.TotalItems = count;
             wb.BatchSize = chunk;
+            wb.HeavyBoundary = count;
+            wb.LightBatchSize = chunk;
             wb.ActiveWorkerLimit = activeWorkers;
             wb.NextIndex.Value = 0;
             Volatile.Write(ref wb.RemainingItems.Value, count);
@@ -686,6 +692,8 @@ public static class TurboSpinPool
             wb.CapturedException = null;
             wb.TotalItems = count;
             wb.BatchSize = 1;
+            wb.HeavyBoundary = count;
+            wb.LightBatchSize = 1;
             wb.ActiveWorkerLimit = useWorkers;
             wb.NextIndex.Value = 0;
             Volatile.Write(ref wb.RemainingItems.Value, count);
@@ -745,6 +753,113 @@ public static class TurboSpinPool
         }
     }
 
+    public static void ParallelForTwoTier(int count, int heavyBoundary, int heavyBatchSize, int lightBatchSize, Action<int> body)
+    {
+        if (count <= 0) return;
+
+        int activeWorkers = GetDesiredWorkerCount();
+        if (activeWorkers <= 0 || count < 20 || _inParallelExecution)
+        {
+            for (int i = 0; i < count; i++) body(i);
+            return;
+        }
+
+        EnsureWorkersStarted(activeWorkers);
+        if (_workers == null || Interlocked.CompareExchange(ref _dispatchBusy, 1, 0) != 0)
+        {
+            for (int i = 0; i < count; i++) body(i);
+            return;
+        }
+
+        WorkBatch wb = null;
+        long t0 = 0L;
+        Exception captured = null;
+        try
+        {
+            _inParallelExecution = true;
+            long nowTs = Stopwatch.GetTimestamp();
+            Volatile.Write(ref _lastJobTimestamp, nowTs);
+            t0 = RecordProfileTimings ? nowTs : 0L;
+
+            int hChunk = heavyBatchSize > 0 ? Math.Clamp(heavyBatchSize, 1, 8) : 1;
+            int lChunk = lightBatchSize > 0 ? Math.Clamp(lightBatchSize, 1, 16) : 4;
+            int hBound = Math.Clamp(heavyBoundary, 0, count);
+
+            int nextGen = Volatile.Read(ref _jobGeneration) + 1;
+            if (nextGen == 0) nextGen = 1;
+            wb = BatchRing[nextGen & BatchRingMask];
+            Volatile.Write(ref wb.Generation, 0);
+            Thread.MemoryBarrier();
+            while (Volatile.Read(ref wb.ActiveReaders.Value) != 0)
+            {
+                Thread.SpinWait(8);
+            }
+            wb.Action = body;
+            wb.SlottedAction = null;
+            wb.CapturedException = null;
+            wb.TotalItems = count;
+            wb.BatchSize = hChunk;
+            wb.HeavyBoundary = hBound;
+            wb.LightBatchSize = lChunk;
+            wb.ActiveWorkerLimit = activeWorkers;
+            wb.NextIndex.Value = 0;
+            Volatile.Write(ref wb.RemainingItems.Value, count);
+            Volatile.Write(ref wb.Generation, nextGen);
+
+            Volatile.Write(ref _currentBatch, wb);
+            Volatile.Write(ref _jobGeneration, nextGen);
+            Thread.MemoryBarrier();
+
+            WakeNeededWorkers(activeWorkers);
+
+            DrainBatch(wb, 0);
+        }
+        finally
+        {
+            if (wb != null)
+            {
+                int spins = 0;
+                while (Volatile.Read(ref wb.RemainingItems.Value) > 0)
+                {
+                    if (++spins < 4096)
+                    {
+                        Thread.SpinWait(16);
+                    }
+                    else
+                    {
+                        Thread.Yield();
+                    }
+                }
+
+                Volatile.Write(ref _currentBatch, null);
+                Volatile.Write(ref wb.Generation, 0);
+                Thread.MemoryBarrier();
+                while (Volatile.Read(ref wb.ActiveReaders.Value) != 0)
+                {
+                    Thread.SpinWait(8);
+                }
+                captured = Interlocked.Exchange(ref wb.CapturedException, null);
+                wb.Action = null;
+                wb.SlottedAction = null;
+            }
+            _preWakeActive = false;
+            _inParallelExecution = false;
+            Volatile.Write(ref _dispatchBusy, 0);
+            long endTs = Stopwatch.GetTimestamp();
+            Volatile.Write(ref _lastJobTimestamp, endTs);
+            if (t0 != 0L)
+            {
+                Interlocked.Add(ref ProfileStopwatchTicks, endTs - t0);
+                Interlocked.Increment(ref ProfileCalls);
+            }
+        }
+
+        if (captured != null)
+        {
+            ExceptionDispatchInfo.Capture(captured).Throw();
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void DrainBatch(WorkBatch wb, int threadSlot)
     {
@@ -752,10 +867,18 @@ public static class TurboSpinPool
         Action<int, int> slottedBody = wb.SlottedAction;
         if (body == null && slottedBody == null) return;
         int total = wb.TotalItems;
-        int chunk = wb.BatchSize;
+        int heavyBoundary = wb.HeavyBoundary;
+        int heavyChunk = wb.BatchSize;
+        int lightChunk = wb.LightBatchSize;
+        int tailThresh = lightChunk * 4;
 
         while (true)
         {
+            int cur = Volatile.Read(ref wb.NextIndex.Value);
+            if (cur >= total) break;
+            int chunk = cur < heavyBoundary
+                ? heavyChunk
+                : (lightChunk > 2 && total - cur <= tailThresh ? 2 : lightChunk);
             int start = Interlocked.Add(ref wb.NextIndex.Value, chunk) - chunk;
             if (start >= total) break;
             int end = start + chunk;

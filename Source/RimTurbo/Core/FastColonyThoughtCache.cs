@@ -71,8 +71,94 @@ public static class FastColonyThoughtCache
     private static volatile bool _extVeneratedDensity;
     private static volatile bool _extMusicalInstrument;
     private static volatile bool _extRoomSize;
+    private static sbyte[] _defTerrorSourceState = new sbyte[16384];
+    private static readonly object TerrorCacheLock = new();
+    private static sbyte _anyStuffDefinesTerrorState; // 0 = unknown, 1 = yes, -1 = no
 
     internal static bool HasExternalRoomSizePatch => _extRoomSize;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool DefCanHaveTerrorSource(ThingDef def)
+    {
+        if (def == null) return false;
+        if (FastStatCache.HasExternalStatWorkerPatch) return true;
+        ushort idx = def.index;
+        sbyte[] arr = _defTerrorSourceState;
+        if ((uint)idx < (uint)arr.Length)
+        {
+            sbyte st = arr[idx];
+            if (st != 0) return st > 0;
+        }
+        return ComputeDefCanHaveTerrorSourceSlow(def, idx);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ComputeDefCanHaveTerrorSourceSlow(ThingDef def, ushort idx)
+    {
+        bool canTerror = false;
+        StatDef terrorStat = StatDefOf.TerrorSource;
+        if (terrorStat != null)
+        {
+            if (def.StatBaseDefined(terrorStat) || (terrorStat.parts != null && terrorStat.parts.Count > 0))
+            {
+                canTerror = true;
+            }
+            else if (def.MadeFromStuff && AnyStuffDefinesTerrorSource(terrorStat))
+            {
+                canTerror = true;
+            }
+            else if (def.comps != null)
+            {
+                for (int i = 0; i < def.comps.Count; i++)
+                {
+                    System.Type cc = def.comps[i]?.compClass;
+                    if (cc == null) continue;
+                    var mOff = cc.GetMethod(nameof(ThingComp.GetStatOffset), System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic, null, new[] { typeof(StatDef) }, null);
+                    if (mOff != null && mOff.DeclaringType != typeof(ThingComp))
+                    {
+                        canTerror = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (idx != ushort.MaxValue)
+        {
+            lock (TerrorCacheLock)
+            {
+                if (idx >= _defTerrorSourceState.Length)
+                {
+                    int newLen = System.Math.Min((int)ushort.MaxValue, System.Math.Max((int)idx + 1024, _defTerrorSourceState.Length * 2));
+                    var bigger = new sbyte[newLen];
+                    System.Array.Copy(_defTerrorSourceState, bigger, _defTerrorSourceState.Length);
+                    System.Threading.Volatile.Write(ref _defTerrorSourceState, bigger);
+                }
+                _defTerrorSourceState[idx] = (sbyte)(canTerror ? 1 : -1);
+            }
+        }
+        return canTerror;
+    }
+
+    private static bool AnyStuffDefinesTerrorSource(StatDef terrorStat)
+    {
+        sbyte st = _anyStuffDefinesTerrorState;
+        if (st != 0) return st > 0;
+        bool any = false;
+        List<ThingDef> allDefs = DefDatabase<ThingDef>.AllDefsListForReading;
+        for (int i = 0; i < allDefs.Count; i++)
+        {
+            ThingDef td = allDefs[i];
+            if (td != null && td.IsStuff &&
+                ((td.stuffProps?.statOffsets != null && td.stuffProps.statOffsets.StatListContains(terrorStat)) ||
+                 (td.stuffProps?.statFactors != null && td.stuffProps.statFactors.StatListContains(terrorStat))))
+            {
+                any = true;
+                break;
+            }
+        }
+        _anyStuffDefinesTerrorState = (sbyte)(any ? 1 : -1);
+        return any;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int ObserveSlotOf(int id) => (int)(((uint)id * 2654435761u) >> 16);
@@ -92,6 +178,11 @@ public static class FastColonyThoughtCache
         _extVeneratedDensity = ModCompatibility.HasExternalHarmonyPatch(_miVeneratedDensity);
         _extMusicalInstrument = ModCompatibility.HasExternalHarmonyPatch(_miMusicalInstrument);
         _extRoomSize = ModCompatibility.HasExternalHarmonyPatch(_miRoomSize);
+        lock (TerrorCacheLock)
+        {
+            System.Array.Clear(_defTerrorSourceState, 0, _defTerrorSourceState.Length);
+            _anyStuffDefinesTerrorState = 0;
+        }
     }
 
     public static void ResetAll()
@@ -101,6 +192,11 @@ public static class FastColonyThoughtCache
         System.Array.Clear(PreObserveCache, 0, PreObserveCache.Length);
         System.Array.Clear(_workerPreObserveSlots, 0, _workerPreObserveSlots.Length);
         VeneratedCache.Clear();
+        lock (TerrorCacheLock)
+        {
+            System.Array.Clear(_defTerrorSourceState, 0, _defTerrorSourceState.Length);
+            _anyStuffDefinesTerrorState = 0;
+        }
     }
 
     public static void RemoveMap(Map map)
@@ -290,7 +386,10 @@ public static class FastColonyThoughtCache
                 int ep = cSlot.Epoch;
                 int exp = cSlot.ExpireTick;
                 float cachedVal = cSlot.Value;
-                System.Threading.Thread.MemoryBarrier();
+                if (!System.Runtime.Intrinsics.X86.X86Base.IsSupported)
+                {
+                    System.Threading.Thread.MemoryBarrier();
+                }
                 uint seq2 = System.Threading.Volatile.Read(ref cSlot.Seq);
                 if (seq1 == seq2 && k == key && ep == spaceEpoch && FieldAccess.IsTickValid(ticksGame, exp, 180))
                 {
@@ -399,11 +498,10 @@ public static class FastColonyThoughtCache
     [System.ThreadStatic]
     private static HashSet<int> _tObserveReachableRegionIds;
 
-    private static HashSet<int> CollectLocalObserveRegionIds(Map map, IntVec3 root)
+    private static HashSet<int> CollectLocalObserveRegionIds(Region startReg, IntVec3 root)
     {
         HashSet<int> visited = _tObserveReachableRegionIds ??= new HashSet<int>(32);
         visited.Clear();
-        Region startReg = root.GetRegion(map, RegionType.Set_Passable);
         if (startReg == null) return visited;
 
         Region[] queue = _tObserveBfsQueue ??= new Region[128];
@@ -603,17 +701,33 @@ public static class FastColonyThoughtCache
                     {
                         return false;
                     }
-                    map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
-                    RegionGrid rGridPre = map.regionGrid;
-                    HashSet<int> localRegsPre = CollectLocalObserveRegionIds(map, root);
+                    bool preRegionsPrepared = false;
+                    RegionGrid rGridPre = null;
+                    Region startRegPre = null;
+                    HashSet<int> localRegsPre = null;
                     Thing[] cands = pre.Candidates;
                     for (int i = 0; i < cCount; i++)
                     {
                         Thing item = cands[i];
                         if (item == null || !item.Spawned || item.Map != map) continue;
-                        if (!IsItemInObservedRegions(item, map, rGridPre, localRegsPre))
+                        if (!preRegionsPrepared)
                         {
-                            continue;
+                            preRegionsPrepared = true;
+                            map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                            rGridPre = map.regionGrid;
+                            startRegPre = root.GetRegion(map, RegionType.Set_Passable);
+                            if (startRegPre == null)
+                            {
+                                return false;
+                            }
+                        }
+                        if (rGridPre.GetValidRegionAt_NoRebuild(item.Position) != startRegPre)
+                        {
+                            localRegsPre ??= CollectLocalObserveRegionIds(startRegPre, root);
+                            if (!IsItemInObservedRegions(item, map, rGridPre, localRegsPre))
+                            {
+                                continue;
+                            }
                         }
                         if (item is IObservedThoughtGiver giver)
                         {
@@ -635,8 +749,9 @@ public static class FastColonyThoughtCache
             }
         }
 
-        map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
-        RegionGrid regionGrid = map.regionGrid;
+        bool regionsPrepared = false;
+        RegionGrid regionGrid = null;
+        Region startReg = null;
         HashSet<int> localRegs = null;
         bool anomalyActive = ModsConfig.AnomalyActive;
 
@@ -675,7 +790,7 @@ public static class FastColonyThoughtCache
                 else if (item.def.IsBuildingArtificial)
                 {
                     giver = item as IObservedThoughtGiver;
-                    canGiveTerror = checkTerror && item.def.StatBaseDefined(StatDefOf.TerrorSource);
+                    canGiveTerror = checkTerror && DefCanHaveTerrorSource(item.def);
                     if (giver == null && !canGiveTerror) continue;
                 }
                 else
@@ -685,10 +800,24 @@ public static class FastColonyThoughtCache
 
                 // Exact visibility & 5-tile passable-region BFS check matching vanilla PawnObserver.ObserveSurroundingThings!
                 if (!GenSight.LineOfSight(c, root, map, skipFirstCell: true)) continue;
-                localRegs ??= CollectLocalObserveRegionIds(map, root);
-                if (!IsItemInObservedRegions(item, map, regionGrid, localRegs))
+                if (!regionsPrepared)
                 {
-                    continue;
+                    regionsPrepared = true;
+                    map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+                    regionGrid = map.regionGrid;
+                    startReg = root.GetRegion(map, RegionType.Set_Passable);
+                    if (startReg == null)
+                    {
+                        return false;
+                    }
+                }
+                if (regionGrid.GetValidRegionAt_NoRebuild(item.Position) != startReg)
+                {
+                    localRegs ??= CollectLocalObserveRegionIds(startReg, root);
+                    if (!IsItemInObservedRegions(item, map, regionGrid, localRegs))
+                    {
+                        continue;
+                    }
                 }
 
                 if (canGiveTerror && TerrorUtility.TryCreateTerrorThought(item, out var terrorThought))
@@ -859,7 +988,7 @@ public static class FastColonyThoughtCache
     public static bool JoyousPresencePrefix(ThoughtWorker_JoyousPresence __instance, Pawn p, ref ThoughtState __result)
     {
         Map map = p?.MapHeld;
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extJoyousPresence || p == null || map == null || map.Index < 0)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extJoyousPresence || __instance?.def?.stages == null || __instance.def.stages.Count == 0 || p == null || map == null || map.Index < 0)
         {
             return true;
         }
@@ -873,7 +1002,7 @@ public static class FastColonyThoughtCache
         ref MapColonyStats st = ref GetUpdatedMapStats(map, ticksGame);
         Pawn joy = st.FirstJoyousColonist;
         if (joy == p) joy = st.SecondJoyousColonist;
-        if (joy != null && (joy.Dead || !joy.Spawned || joy.Map != map || !joy.IsFreeNonSlaveColonist || joy.story?.traits == null || !joy.story.traits.HasTrait(TraitDefOf.Joyous)))
+        if (joy != null && (joy.Dead || !joy.Spawned || joy.Map != map || !joy.IsFreeColonist || (ModsConfig.AnomalyActive && joy.IsSubhuman) || joy.story?.traits == null || !joy.story.traits.HasTrait(TraitDefOf.Joyous)))
         {
             st.ValidUntilTick = -1;
             st = ref GetUpdatedMapStats(map, ticksGame);

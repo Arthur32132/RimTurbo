@@ -107,6 +107,26 @@ public static class FastModdedLookupsPatches
     private static MethodInfo _miNeedTryGetOut;
     private static MethodInfo _miNeedTryGetDef;
 
+    private static MethodInfo _miInvisIsPsychInvisible;
+    private static MethodInfo _miInvisIsHiddenFromPlayer;
+    private static MethodInfo _miInvisGetAlpha;
+    private static MethodInfo _miInvisGetComp;
+    private static MethodInfo _miHediffInvisPsychVis;
+    private static MethodInfo _miHediffInvisGetAlpha;
+    private static MethodInfo _miHediffTryGetCompInvis;
+
+    private static MethodInfo _miGetVacuum;
+    private static MethodInfo _miCanBeResearchedAt;
+    private static MethodInfo _miCompFacilityCanBeActive;
+    private static MethodInfo _miIsValidStorageFor;
+    private static MethodInfo _miNoStorageBlockersIn;
+    private static MethodInfo _miStorageSettingsAllowed;
+    private static MethodInfo _miThingFilterAllows;
+    private static MethodInfo _miZoneStockpileAccepts;
+    private static MethodInfo _miBuildingStorageAccepts;
+    private static MethodInfo _miThingCanStackWith;
+    private static MethodInfo _miThingWithCompsCanStackWith;
+
     private static volatile bool _extHediffHas;
     private static volatile bool _extHediffHasPart;
     private static volatile bool _extHediffGetFirst;
@@ -125,6 +145,15 @@ public static class FastModdedLookupsPatches
 
     private static volatile bool _extNeedTryGetOut;
     private static volatile bool _extNeedTryGetDef;
+    private static volatile bool _extInvisibilityPatch;
+    private static volatile bool _extGetVacuumPatch;
+    private static volatile bool _extCanBeResearchedAtPatch;
+    private static volatile bool _extIsValidStorageForPatch;
+
+    internal static bool HasExternalInvisibilityPatch => _extInvisibilityPatch;
+    internal static bool HasExternalGetVacuumPatch => _extGetVacuumPatch;
+    internal static bool HasExternalCanBeResearchedAtPatch => _extCanBeResearchedAtPatch;
+    internal static bool HasExternalIsValidStorageForPatch => _extIsValidStorageForPatch;
 
     // --- Diagnostic counters for tests ---
     internal static long DiagHediffIndexRebuilds;
@@ -279,6 +308,20 @@ public static class FastModdedLookupsPatches
     private static readonly SkillIndex[] SkillL1 = new SkillIndex[L1Size];
     private static readonly ConditionalWeakTable<Pawn_SkillTracker, SkillIndex> SkillL2 = new();
 
+    private const int InvisSlotSize = 4096;
+    private const int InvisSlotMask = InvisSlotSize - 1;
+
+    private struct InvisCacheSlot
+    {
+        public uint Seq;
+        public int PawnId;
+        public int HediffListVer;
+        public int HediffCount;
+        public byte State; // 1 = no HediffComp_Invisibility, 2 = has HediffComp_Invisibility
+    }
+
+    private static readonly InvisCacheSlot[] InvisCache = new InvisCacheSlot[InvisSlotSize];
+
     private static AccessTools.FieldRef<List<T>, int> TryBuildListVersionAccessor<T>()
     {
         try
@@ -326,6 +369,7 @@ public static class FastModdedLookupsPatches
         Array.Clear(GeneL1, 0, GeneL1.Length);
         Array.Clear(NeedL1, 0, NeedL1.Length);
         Array.Clear(SkillL1, 0, SkillL1.Length);
+        Array.Clear(InvisCache, 0, InvisCache.Length);
     }
 
     public static void ResetAll()
@@ -357,6 +401,29 @@ public static class FastModdedLookupsPatches
 
         _extNeedTryGetOut = ModCompatibility.HasExternalHarmonyPatch(_miNeedTryGetOut);
         _extNeedTryGetDef = ModCompatibility.HasExternalHarmonyPatch(_miNeedTryGetDef);
+
+        _extInvisibilityPatch =
+            ModCompatibility.HasExternalHarmonyPatch(_miInvisIsPsychInvisible) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miInvisIsHiddenFromPlayer) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miInvisGetAlpha) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miInvisGetComp) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miHediffInvisPsychVis) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miHediffInvisGetAlpha) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miHediffTryGetCompInvis);
+
+        _extGetVacuumPatch = ModCompatibility.HasExternalHarmonyPatch(_miGetVacuum);
+        _extCanBeResearchedAtPatch =
+            ModCompatibility.HasExternalHarmonyPatch(_miCanBeResearchedAt) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miCompFacilityCanBeActive);
+        _extIsValidStorageForPatch =
+            ModCompatibility.HasExternalHarmonyPatch(_miIsValidStorageFor) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miNoStorageBlockersIn) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miStorageSettingsAllowed) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miThingFilterAllows) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miZoneStockpileAccepts) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miBuildingStorageAccepts) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miThingCanStackWith) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsCanStackWith);
     }
 
     public static void Install(Harmony harmony)
@@ -441,25 +508,81 @@ public static class FastModdedLookupsPatches
         {
             harmony.Patch(miSkillAptitude, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(SkillAptitudeWorkerGuardPrefix)) { priority = Priority.First });
         }
-        MethodInfo miSkillTotallyDisabled = AccessTools.PropertyGetter(typeof(SkillRecord), nameof(SkillRecord.TotallyDisabled));
-        if (miSkillTotallyDisabled != null)
+        // Patch cold-init helpers (CalculateTotallyDisabled / CalculatePermanentlyDisabled / MakeDriver / InitVerbsFromZero)
+        // instead of hot read-only getters (TotallyDisabled / PermanentlyDisabled / GetCachedDriver / AllVerbs / PrimaryVerb)
+        // so JIT inlines the hot getters natively while cold cache misses on workers still defer before any mutation!
+        MethodInfo miSkillCalcTotallyDisabled = AccessTools.Method(typeof(SkillRecord), "CalculateTotallyDisabled");
+        if (miSkillCalcTotallyDisabled != null)
         {
-            harmony.Patch(miSkillTotallyDisabled, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(SkillTotallyDisabledWorkerGuardPrefix)) { priority = Priority.First });
+            harmony.Patch(miSkillCalcTotallyDisabled, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(ColdInitDeferWorkerGuardPrefix)) { priority = Priority.First });
         }
-        MethodInfo miSkillPermDisabled = AccessTools.PropertyGetter(typeof(SkillRecord), nameof(SkillRecord.PermanentlyDisabled));
-        if (miSkillPermDisabled != null)
+        MethodInfo miSkillCalcPermDisabled = AccessTools.Method(typeof(SkillRecord), "CalculatePermanentlyDisabled");
+        if (miSkillCalcPermDisabled != null)
         {
-            harmony.Patch(miSkillPermDisabled, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(SkillPermanentlyDisabledWorkerGuardPrefix)) { priority = Priority.First });
+            harmony.Patch(miSkillCalcPermDisabled, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(ColdInitDeferWorkerGuardPrefix)) { priority = Priority.First });
         }
         MethodInfo miGetDisabledWork = AccessTools.Method(typeof(Pawn), nameof(Pawn.GetDisabledWorkTypes), new[] { typeof(bool) });
         if (miGetDisabledWork != null)
         {
             harmony.Patch(miGetDisabledWork, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(GetDisabledWorkTypesWorkerGuardPrefix)) { priority = Priority.First });
         }
-        MethodInfo miJobGetCachedDriver = AccessTools.Method(typeof(Verse.AI.Job), nameof(Verse.AI.Job.GetCachedDriver), new[] { typeof(Pawn) });
-        if (miJobGetCachedDriver != null)
+        MethodInfo miJobMakeDriver = AccessTools.Method(typeof(Verse.AI.Job), nameof(Verse.AI.Job.MakeDriver), new[] { typeof(Pawn) });
+        if (miJobMakeDriver != null)
         {
-            harmony.Patch(miJobGetCachedDriver, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(JobGetCachedDriverWorkerGuardPrefix)) { priority = Priority.First });
+            harmony.Patch(miJobMakeDriver, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(ColdInitDeferWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miVerbInitFromZero = AccessTools.Method(typeof(VerbTracker), nameof(VerbTracker.InitVerbsFromZero));
+        if (miVerbInitFromZero != null)
+        {
+            harmony.Patch(miVerbInitFromZero, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(ColdInitDeferWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miEquipAbilityForReading = AccessTools.PropertyGetter(typeof(CompEquippableAbility), nameof(CompEquippableAbility.AbilityForReading));
+        if (miEquipAbilityForReading != null)
+        {
+            harmony.Patch(miEquipAbilityForReading, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(EquippableAbilityForReadingWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miGetDispositionForWeapon = AccessTools.Method(typeof(Precept_Weapon), nameof(Precept_Weapon.GetDispositionForWeapon), new[] { typeof(ThingDef) });
+        if (miGetDispositionForWeapon != null)
+        {
+            harmony.Patch(miGetDispositionForWeapon, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(PreceptGetDispositionForWeaponWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miPawnUsableForBills = AccessTools.Method(typeof(Pawn), nameof(Pawn.CurrentlyUsableForBills));
+        if (miPawnUsableForBills != null)
+        {
+            harmony.Patch(miPawnUsableForBills, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(PawnCurrentlyUsableForBillsWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miCorpseUsableForBills = AccessTools.Method(typeof(Corpse), nameof(Corpse.CurrentlyUsableForBills));
+        if (miCorpseUsableForBills != null)
+        {
+            harmony.Patch(miCorpseUsableForBills, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(PawnCurrentlyUsableForBillsWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        MethodInfo miResearchKnowledge = AccessTools.PropertyGetter(typeof(ResearchManager), nameof(ResearchManager.CurrentAnomalyKnowledgeProjects));
+        if (miResearchKnowledge != null)
+        {
+            harmony.Patch(miResearchKnowledge, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(ResearchCurrentAnomalyKnowledgeProjectsPrefix)) { priority = Priority.First });
+        }
+        _miGetVacuum = AccessTools.Method(typeof(VacuumUtility), nameof(VacuumUtility.GetVacuum), new[] { typeof(IntVec3), typeof(Map) });
+        if (_miGetVacuum != null)
+        {
+            harmony.Patch(_miGetVacuum, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(VacuumGetVacuumWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        _miCanBeResearchedAt = AccessTools.Method(typeof(ResearchProjectDef), nameof(ResearchProjectDef.CanBeResearchedAt), new[] { typeof(Building_ResearchBench), typeof(bool) });
+        _miCompFacilityCanBeActive = AccessTools.PropertyGetter(typeof(CompFacility), nameof(CompFacility.CanBeActive));
+        if (_miCanBeResearchedAt != null)
+        {
+            harmony.Patch(_miCanBeResearchedAt, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(CanBeResearchedAtWorkerGuardPrefix)) { priority = Priority.First });
+        }
+        _miIsValidStorageFor = AccessTools.Method(typeof(StoreUtility), nameof(StoreUtility.IsValidStorageFor), new[] { typeof(IntVec3), typeof(Map), typeof(Thing) });
+        _miNoStorageBlockersIn = AccessTools.Method(typeof(StoreUtility), "NoStorageBlockersIn", new[] { typeof(IntVec3), typeof(Map), typeof(Thing) });
+        _miStorageSettingsAllowed = AccessTools.Method(typeof(StorageSettings), nameof(StorageSettings.AllowedToAccept), new[] { typeof(Thing) });
+        _miThingFilterAllows = AccessTools.Method(typeof(ThingFilter), nameof(ThingFilter.Allows), new[] { typeof(Thing) });
+        _miZoneStockpileAccepts = AccessTools.Method(typeof(Zone_Stockpile), nameof(Zone_Stockpile.Accepts), new[] { typeof(Thing) });
+        _miBuildingStorageAccepts = AccessTools.Method(typeof(Building_Storage), nameof(Building_Storage.Accepts), new[] { typeof(Thing) });
+        _miThingCanStackWith = AccessTools.Method(typeof(Thing), nameof(Thing.CanStackWith), new[] { typeof(Thing) });
+        _miThingWithCompsCanStackWith = AccessTools.Method(typeof(ThingWithComps), nameof(ThingWithComps.CanStackWith), new[] { typeof(Thing) });
+        if (_miIsValidStorageFor != null)
+        {
+            harmony.Patch(_miIsValidStorageFor, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(IsValidStorageForWorkerGuardPrefix)) { priority = Priority.First });
         }
 
         if (canReadGeneVer)
@@ -506,6 +629,31 @@ public static class FastModdedLookupsPatches
                 harmony.Patch(_miNeedTryGetDef, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(TryGetNeedDefPrefix)) { priority = Priority.Last });
         }
 
+        // 5. RimWorld.InvisibilityUtility O(1) lock-free versioned fast-path across Main Thread & ParallelPreDraw workers
+        if (canReadHediffVer)
+        {
+            _miInvisIsPsychInvisible = AccessTools.Method(typeof(InvisibilityUtility), nameof(InvisibilityUtility.IsPsychologicallyInvisible), new[] { typeof(Pawn) });
+            _miInvisIsHiddenFromPlayer = AccessTools.Method(typeof(InvisibilityUtility), nameof(InvisibilityUtility.IsHiddenFromPlayer), new[] { typeof(Pawn) });
+            _miInvisGetAlpha = AccessTools.Method(typeof(InvisibilityUtility), nameof(InvisibilityUtility.GetAlpha), new[] { typeof(Pawn) });
+            _miInvisGetComp = AccessTools.Method(typeof(InvisibilityUtility), nameof(InvisibilityUtility.GetInvisibilityComp), new[] { typeof(Pawn) });
+            _miHediffInvisPsychVis = AccessTools.PropertyGetter(typeof(HediffComp_Invisibility), nameof(HediffComp_Invisibility.PsychologicallyVisible));
+            _miHediffInvisGetAlpha = AccessTools.Method(typeof(HediffComp_Invisibility), nameof(HediffComp_Invisibility.GetAlpha));
+            MethodInfo openTryGetComp = AccessTools.Method(typeof(HediffUtility), nameof(HediffUtility.TryGetComp), new[] { typeof(Hediff) });
+            if (openTryGetComp != null && openTryGetComp.IsGenericMethodDefinition)
+            {
+                _miHediffTryGetCompInvis = openTryGetComp.MakeGenericMethod(typeof(HediffComp_Invisibility));
+            }
+
+            if (_miInvisIsPsychInvisible != null)
+                harmony.Patch(_miInvisIsPsychInvisible, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(IsPsychologicallyInvisiblePrefix)) { priority = Priority.Last });
+            if (_miInvisIsHiddenFromPlayer != null)
+                harmony.Patch(_miInvisIsHiddenFromPlayer, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(IsHiddenFromPlayerPrefix)) { priority = Priority.Last });
+            if (_miInvisGetAlpha != null)
+                harmony.Patch(_miInvisGetAlpha, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(GetInvisibilityAlphaPrefix)) { priority = Priority.Last });
+            if (_miInvisGetComp != null)
+                harmony.Patch(_miInvisGetComp, prefix: new HarmonyMethod(typeof(FastModdedLookupsPatches), nameof(GetInvisibilityCompPrefix)) { priority = Priority.Last });
+        }
+
         RefreshExternalPatchFlags();
     }
 
@@ -526,6 +674,31 @@ public static class FastModdedLookupsPatches
         if (HediffL2.TryGetValue(__instance, out HediffIndex l2) && l2 != null)
         {
             l2.Invalidated = true;
+        }
+        Pawn p = __instance.pawn;
+        if (p != null && p.thingIDNumber >= 0)
+        {
+            int invIdx = (int)(((uint)p.thingIDNumber * 2654435761u) >> 20) & InvisSlotMask;
+            ref InvisCacheSlot invSlot = ref InvisCache[invIdx];
+            var spinner = new SpinWait();
+            for (int attempt = 0; attempt < 64; attempt++)
+            {
+                uint cur = Volatile.Read(ref invSlot.Seq);
+                if ((cur & 1u) == 0u)
+                {
+                    if (invSlot.PawnId != p.thingIDNumber)
+                    {
+                        break;
+                    }
+                    if (Interlocked.CompareExchange(ref invSlot.Seq, cur + 1u, cur) == cur)
+                    {
+                        invSlot.State = 0;
+                        Volatile.Write(ref invSlot.Seq, cur + 2u);
+                        break;
+                    }
+                }
+                spinner.SpinOnce();
+            }
         }
     }
 
@@ -1066,32 +1239,9 @@ public static class FastModdedLookupsPatches
         }
     }
 
-    public static void SkillTotallyDisabledWorkerGuardPrefix(SkillRecord __instance)
+    public static void ColdInitDeferWorkerGuardPrefix()
     {
-        if (ParallelPreTickEngine.ShouldDeferToMainThread &&
-            __instance != null &&
-            (FieldAccess.SkillRecordCachedTotallyDisabled(__instance) == BoolUnknown.Unknown ||
-             FieldAccess.SkillRecordCachedPermanentlyDisabled(__instance) == BoolUnknown.Unknown))
-        {
-            throw ParallelPreTickEngine.DeferToMainThreadSignal;
-        }
-    }
-
-    public static void SkillPermanentlyDisabledWorkerGuardPrefix(SkillRecord __instance)
-    {
-        if (ParallelPreTickEngine.ShouldDeferToMainThread &&
-            __instance != null &&
-            FieldAccess.SkillRecordCachedPermanentlyDisabled(__instance) == BoolUnknown.Unknown)
-        {
-            throw ParallelPreTickEngine.DeferToMainThreadSignal;
-        }
-    }
-
-    public static void JobGetCachedDriverWorkerGuardPrefix(Verse.AI.Job __instance)
-    {
-        if (ParallelPreTickEngine.ShouldDeferToMainThread &&
-            __instance != null &&
-            __instance.GetCachedDriverDirect == null)
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }
@@ -1106,6 +1256,46 @@ public static class FastModdedLookupsPatches
                 : FieldAccess.PawnCachedDisabledWorkTypes(__instance) == null)
             {
                 throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ability")]
+    private static extern ref Ability EquippableAbilityField(CompEquippableAbility instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "nobleWeaponsCached")]
+    private static extern ref HashSet<ThingDef> PreceptNobleWeaponsCached(Precept_Weapon instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "despisedWeaponsCached")]
+    private static extern ref HashSet<ThingDef> PreceptDespisedWeaponsCached(Precept_Weapon instance);
+
+    public static void EquippableAbilityForReadingWorkerGuardPrefix(CompEquippableAbility __instance)
+    {
+        if (ParallelPreTickEngine.ShouldDeferToMainThread &&
+            __instance != null &&
+            EquippableAbilityField(__instance) == null &&
+            (__instance.props as CompProperties_EquippableAbility)?.abilityDef != null)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+    }
+
+    public static void PreceptGetDispositionForWeaponWorkerGuardPrefix(Precept_Weapon __instance, ThingDef td)
+    {
+        if (ParallelPreTickEngine.ShouldDeferToMainThread && __instance != null)
+        {
+            HashSet<ThingDef> noble = PreceptNobleWeaponsCached(__instance);
+            if (noble == null || noble.Count == 0)
+            {
+                throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
+            if (td == null || !noble.Contains(td))
+            {
+                HashSet<ThingDef> despised = PreceptDespisedWeaponsCached(__instance);
+                if (despised == null || despised.Count == 0)
+                {
+                    throw ParallelPreTickEngine.DeferToMainThreadSignal;
+                }
             }
         }
     }
@@ -1750,6 +1940,421 @@ public static class FastModdedLookupsPatches
         if (needs == null) return true;
 
         __result = LookupNeedFast(__instance, needs, def);
+        return false;
+    }
+
+    // =========================================================================
+    // 5. RimWorld.InvisibilityUtility O(1) SeqLock Fast-Path
+    // =========================================================================
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool PawnHasNoInvisibilityCompFast(Pawn pawn, List<Hediff> hediffs)
+    {
+        int count = hediffs.Count;
+        if (count == 0)
+        {
+            return true;
+        }
+
+        int pid = pawn.thingIDNumber;
+        int ver = GetHediffListVersion(hediffs);
+        if (pid >= 0)
+        {
+            int idx = (int)(((uint)pid * 2654435761u) >> 20) & InvisSlotMask;
+            ref InvisCacheSlot slot = ref InvisCache[idx];
+            uint seq1 = Volatile.Read(ref slot.Seq);
+            if ((seq1 & 1u) == 0u)
+            {
+                int sPid = slot.PawnId;
+                int sVer = slot.HediffListVer;
+                int sCnt = slot.HediffCount;
+                byte sState = slot.State;
+                if (!System.Runtime.Intrinsics.X86.X86Base.IsSupported)
+                {
+                    Thread.MemoryBarrier();
+                }
+                if (Volatile.Read(ref slot.Seq) == seq1 &&
+                    sState != 0 &&
+                    sPid == pid &&
+                    sVer == ver &&
+                    sCnt == count)
+                {
+                    return sState == 1;
+                }
+            }
+        }
+
+        return ScanAndPublishInvisibilityCompSlow(pid, hediffs, ver, count);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ScanAndPublishInvisibilityCompSlow(int pid, List<Hediff> hediffs, int ver, int count)
+    {
+        bool hasInvis = false;
+        ReadOnlySpan<Hediff> span = CollectionsMarshal.AsSpan(hediffs);
+        for (int i = 0; i < span.Length; i++)
+        {
+            if (span[i] is HediffWithComps hwc)
+            {
+                List<HediffComp> comps = hwc.comps;
+                if (comps != null)
+                {
+                    for (int c = 0; c < comps.Count; c++)
+                    {
+                        if (comps[c] is HediffComp_Invisibility)
+                        {
+                            hasInvis = true;
+                            break;
+                        }
+                    }
+                    if (hasInvis) break;
+                }
+            }
+        }
+
+        if (pid >= 0 && GetHediffListVersion(hediffs) == ver)
+        {
+            int idx = (int)(((uint)pid * 2654435761u) >> 20) & InvisSlotMask;
+            ref InvisCacheSlot slot = ref InvisCache[idx];
+            uint cur = Volatile.Read(ref slot.Seq);
+            if ((cur & 1u) == 0u && Interlocked.CompareExchange(ref slot.Seq, cur + 1u, cur) == cur)
+            {
+                slot.PawnId = pid;
+                slot.HediffListVer = ver;
+                slot.HediffCount = count;
+                slot.State = hasInvis ? (byte)2 : (byte)1;
+                Volatile.Write(ref slot.Seq, cur + 2u);
+            }
+        }
+
+        return !hasInvis;
+    }
+
+    public static bool GetInvisibilityCompPrefix(Pawn pawn, ref HediffComp_Invisibility __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || _extInvisibilityPatch || pawn == null) return true;
+        List<Hediff> hediffs = pawn.health?.hediffSet?.hediffs;
+        if (hediffs == null) return true;
+
+        if (PawnHasNoInvisibilityCompFast(pawn, hediffs))
+        {
+            __result = null;
+            return false;
+        }
+        return true;
+    }
+
+    public static bool IsPsychologicallyInvisiblePrefix(Pawn pawn, ref bool __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || _extInvisibilityPatch || pawn == null) return true;
+        List<Hediff> hediffs = pawn.health?.hediffSet?.hediffs;
+        if (hediffs == null) return true;
+
+        if (PawnHasNoInvisibilityCompFast(pawn, hediffs))
+        {
+            __result = false;
+            return false;
+        }
+        return true;
+    }
+
+    public static bool IsHiddenFromPlayerPrefix(Pawn pawn, ref bool __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || _extInvisibilityPatch || pawn == null) return true;
+        if (DebugSettings.showHiddenPawns || pawn.Faction == Faction.OfPlayer)
+        {
+            __result = false;
+            return false;
+        }
+        List<Hediff> hediffs = pawn.health?.hediffSet?.hediffs;
+        if (hediffs == null) return true;
+
+        if (PawnHasNoInvisibilityCompFast(pawn, hediffs))
+        {
+            __result = false;
+            return false;
+        }
+        return true;
+    }
+
+    public static bool GetInvisibilityAlphaPrefix(Pawn pawn, ref float __result)
+    {
+        if (!RimTurboMod.Settings.enableOptimizations || _extInvisibilityPatch || pawn == null) return true;
+        if (DebugSettings.showHiddenPawns)
+        {
+            __result = 1f;
+            return false;
+        }
+        List<Hediff> hediffs = pawn.health?.hediffSet?.hediffs;
+        if (hediffs == null) return true;
+
+        if (PawnHasNoInvisibilityCompFast(pawn, hediffs))
+        {
+            __result = 1f;
+            return false;
+        }
+        return true;
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "currentAnomalyKnowledgeProjects")]
+    private static extern ref List<ResearchManager.KnowledgeCategoryProject> ResearchKnowledgeProjectsField(ResearchManager instance);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void EnsureResearchKnowledgeProjectsPrewarmed(ResearchManager rm)
+    {
+        if (rm != null && ResearchKnowledgeProjectsField(rm) == null)
+        {
+            _ = rm.CurrentAnomalyKnowledgeProjects;
+        }
+    }
+
+    public static void PawnCurrentlyUsableForBillsWorkerGuardPrefix()
+    {
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "disallowedSpecialFilters")]
+    private static extern ref List<SpecialThingFilterDef> ThingFilterDisallowedSpecialFilters(ThingFilter instance);
+
+    private static readonly Assembly VanillaThingAsm = typeof(Thing).Assembly;
+
+    public static bool VacuumGetVacuumWorkerGuardPrefix(IntVec3 cell, Map map, ref float __result)
+    {
+        if (!ParallelPreTickEngine.ShouldDeferToMainThread)
+        {
+            return true;
+        }
+        if (_extGetVacuumPatch)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+        if (!ModsConfig.OdysseyActive || map == null || !cell.InBounds(map) || !map.Biome.inVacuum)
+        {
+            __result = 0f;
+            return false;
+        }
+        throw ParallelPreTickEngine.DeferToMainThreadSignal;
+    }
+
+    public static bool CanBeResearchedAtWorkerGuardPrefix(
+        ResearchProjectDef __instance,
+        Building_ResearchBench bench,
+        bool ignoreResearchBenchPowerStatus,
+        ref bool __result)
+    {
+        if (!ParallelPreTickEngine.ShouldDeferToMainThread)
+        {
+            return true;
+        }
+        if (_extCanBeResearchedAtPatch || __instance == null || bench == null)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+        if (__instance.requiredResearchBuilding != null && bench.def != __instance.requiredResearchBuilding)
+        {
+            __result = false;
+            return false;
+        }
+        if (!ignoreResearchBenchPowerStatus)
+        {
+            CompPowerTrader comp = bench.GetComp<CompPowerTrader>();
+            if (comp != null && !comp.PowerOn)
+            {
+                __result = false;
+                return false;
+            }
+        }
+        List<ThingDef> reqFacs = __instance.requiredResearchFacilities;
+        if (reqFacs != null && reqFacs.Count > 0)
+        {
+            CompAffectedByFacilities affected = bench.TryGetComp<CompAffectedByFacilities>();
+            if (affected == null)
+            {
+                __result = false;
+                return false;
+            }
+            List<Thing> linked = affected.LinkedFacilitiesListForReading;
+            if (linked == null)
+            {
+                __result = false;
+                return false;
+            }
+            for (int i = 0; i < reqFacs.Count; i++)
+            {
+                ThingDef reqDef = reqFacs[i];
+                bool foundActive = false;
+                for (int j = 0; j < linked.Count; j++)
+                {
+                    Thing fac = linked[j];
+                    if (fac == null || fac.def != reqDef) continue;
+                    CompFacility cf = fac.TryGetComp<CompFacility>();
+                    if (cf == null || cf.GetType() != typeof(CompFacility))
+                    {
+                        throw ParallelPreTickEngine.DeferToMainThreadSignal;
+                    }
+                    CompPowerTrader fp = fac.TryGetComp<CompPowerTrader>();
+                    if (fp == null || fp.PowerOn)
+                    {
+                        foundActive = true;
+                        break;
+                    }
+                }
+                if (!foundActive)
+                {
+                    __result = false;
+                    return false;
+                }
+            }
+        }
+        __result = true;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsThingFilterWorkerSafe(ThingFilter filter)
+    {
+        if (filter == null) return false;
+        List<SpecialThingFilterDef> disallowed = ThingFilterDisallowedSpecialFilters(filter);
+        if (disallowed != null && disallowed.Count > 0)
+        {
+            for (int i = 0; i < disallowed.Count; i++)
+            {
+                SpecialThingFilterDef sf = disallowed[i];
+                if (sf == null) continue;
+                SpecialThingFilterWorker w = sf.Worker;
+                if (w == null || !WorkerThreadSafetyAuditor.IsSpecialThingFilterWorkerSafe(w.GetType()))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsThingStackCheckWorkerSafe(Thing t)
+    {
+        if (t == null || t.GetType().Assembly != VanillaThingAsm) return false;
+        if (t is ThingWithComps twc)
+        {
+            List<ThingComp> comps = FieldAccess.ThingWithCompsList(twc);
+            if (comps != null)
+            {
+                for (int i = 0; i < comps.Count; i++)
+                {
+                    ThingComp c = comps[i];
+                    if (c != null && c.GetType().Assembly != VanillaThingAsm) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public static bool IsValidStorageForWorkerGuardPrefix(IntVec3 c, Map map, Thing storable, ref bool __result)
+    {
+        if (!ParallelPreTickEngine.ShouldDeferToMainThread)
+        {
+            return true;
+        }
+        if (_extIsValidStorageForPatch || map == null || storable == null || !c.InBounds(map))
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+
+        SlotGroup slotGroup = c.GetSlotGroup(map);
+        if (slotGroup == null)
+        {
+            __result = false;
+            return false;
+        }
+        IHaulDestination parent = slotGroup.parent;
+        if (parent == null)
+        {
+            __result = false;
+            return false;
+        }
+        Type pt = parent.GetType();
+        if (pt != typeof(Zone_Stockpile) && pt != typeof(Building_Storage))
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+
+        StorageSettings settings = parent.GetStoreSettings();
+        if (settings == null || !IsThingFilterWorkerSafe(settings.filter))
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+        StorageSettings parentSettings = settings.owner?.GetParentStoreSettings();
+        if (parentSettings != null && !IsThingFilterWorkerSafe(parentSettings.filter))
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+
+        // Exact vanilla NoStorageBlockersIn(c, map, storable)
+        List<Thing> list = map.thingGrid.ThingsListAt(c);
+        bool canStack = false;
+        int maxItems = -1;
+        for (int i = 0; i < list.Count; i++)
+        {
+            Thing thing2 = list[i];
+            if (!canStack && thing2.def.EverStorable(willMinifyIfPossible: false) && thing2.stackCount < thing2.def.stackLimit)
+            {
+                if (thing2.def == storable.def && thing2.Stuff == storable.Stuff)
+                {
+                    if (!IsThingStackCheckWorkerSafe(thing2) || !IsThingStackCheckWorkerSafe(storable))
+                    {
+                        throw ParallelPreTickEngine.DeferToMainThreadSignal;
+                    }
+                    if (thing2.CanStackWith(storable))
+                    {
+                        canStack = true;
+                    }
+                }
+            }
+            if (thing2.def.entityDefToBuild != null && thing2.def.entityDefToBuild.passability != Traversability.Standable)
+            {
+                __result = false;
+                return false;
+            }
+            if (thing2.def.surfaceType == SurfaceType.None && thing2.def.passability != Traversability.Standable)
+            {
+                if (maxItems < 0) maxItems = c.GetMaxItemsAllowedInCell(map);
+                if (maxItems <= 1 || thing2.def.category != ThingCategory.Item)
+                {
+                    __result = false;
+                    return false;
+                }
+            }
+        }
+        if (!canStack)
+        {
+            if (maxItems < 0) maxItems = c.GetMaxItemsAllowedInCell(map);
+            if (c.GetItemCount(map) >= maxItems)
+            {
+                __result = false;
+                return false;
+            }
+        }
+
+        __result = settings.AllowedToAccept(storable);
+        return false;
+    }
+
+    public static bool ResearchCurrentAnomalyKnowledgeProjectsPrefix(ResearchManager __instance, ref List<ResearchManager.KnowledgeCategoryProject> __result)
+    {
+        if (!ParallelPreTickEngine.ShouldDeferToMainThread || __instance == null)
+        {
+            return true;
+        }
+        List<ResearchManager.KnowledgeCategoryProject> cached = ResearchKnowledgeProjectsField(__instance);
+        if (cached == null)
+        {
+            throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        }
+        __result = cached;
         return false;
     }
 }
