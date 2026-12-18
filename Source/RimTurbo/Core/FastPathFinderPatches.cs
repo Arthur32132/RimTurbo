@@ -89,6 +89,7 @@ public static class FastPathFinderPatches
     {
         public readonly ColliderBufferSlot[] Slots = { new ColliderBufferSlot(), new ColliderBufferSlot() };
         public int ActiveSlotIndex;
+        public int ActiveFindPathNowCount;
         public int DoorsWarmedCount = -1;
         public int DoorsWarmedExpireTick = -1;
     }
@@ -97,6 +98,8 @@ public static class FastPathFinderPatches
     private static readonly ConcurrentDictionary<IntPtr, DoorBlockedTracker> DoorTrackers = new();
     private static readonly ConcurrentDictionary<PathFinder, Dictionary<PathFinder.MapGridRequest, CachedGridMeta>> GridMetas = new();
     private static readonly ConcurrentDictionary<Map, MapColliderBufferSet> MapColliders = new();
+    private static int _activeFindPathNowGlobal;
+    private static int _publishedTicksGame = -1;
     private static int _schedBatchCallId;
     [ThreadStatic]
     private static NativeArray<int> _lastSingleScheduledGrid;
@@ -135,6 +138,7 @@ public static class FastPathFinderPatches
     private static volatile bool _hasExternalPathFinderPatch;
 
     internal static bool IsScheduleGridJobTranspilerInstalled => _scheduleSingleGridPatched;
+    internal static bool HasExternalPathFinderPatch => _hasExternalPathFinderPatch;
 
     public static void RefreshExternalPatchFlags()
     {
@@ -475,6 +479,13 @@ public static class FastPathFinderPatches
         DoorTrackers.Clear();
         GridMetas.Clear();
         MapColliders.Clear();
+        Volatile.Write(ref _publishedTicksGame, -1);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void PublishCurrentMainTick(int ticksGame)
+    {
+        Volatile.Write(ref _publishedTicksGame, ticksGame);
     }
 
     private static unsafe void RemoveCalcGridTrackerFromBatchObj(object batchObj)
@@ -731,8 +742,54 @@ public static class FastPathFinderPatches
         }
     }
 
-    public static void FindPathNowPrefix(PathFinder __instance, TraverseParms traverseParms)
+    [ThreadStatic]
+    private static int _inFindPathNowDepth;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsSimplePairwiseHostilityPawn(Pawn p)
     {
+        if (p == null || p.Faction == null || p.IsShambler || p.IsMutant || p.InMentalState || p.IsSlave || p.HostFaction != null || p.kindDef == null || p.kindDef.hostileToAll)
+        {
+            return false;
+        }
+        // Hunting predators have a 12-tile range check in HostileTo(Thing, Thing) absent from HostileTo(Thing, Faction)
+        if (p.CurJobDef == JobDefOf.PredatorHunt) return false;
+        // Uncontrolled player-overseer mechs & non-aggressive roamers diverge between HostileTo(Thing, Thing) and HostileTo(Thing, Faction)
+        if (ModsConfig.BiotechActive && MechanitorUtility.IsPlayerOverseerSubject(p) && !p.IsColonyMechPlayerControlled) return false;
+        if (p.RaceProps?.Roamer == true) return false;
+        // Traits with disableHostilityFrom (checked bidirectionally in HostileTo(Thing, Thing))
+        List<Trait> traits = p.story?.traits?.allTraits;
+        if (traits != null)
+        {
+            for (int i = 0; i < traits.Count; i++)
+            {
+                Trait tr = traits[i];
+                if (tr != null && !tr.Suppressed && tr.def != null &&
+                    (tr.def.disableHostilityFromAnimalType.HasValue || tr.def.disableHostilityFromFaction != null))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public static void FindPathNowPrefix(PathFinder __instance, TraverseParms traverseParms, out object __state)
+    {
+        __state = null;
+        _inFindPathNowDepth++;
+        Interlocked.Increment(ref _activeFindPathNowGlobal);
+        Map pfMap = __instance != null ? FieldAccess.PathFinderMap(__instance) : null;
+        if (pfMap != null)
+        {
+            MapColliderBufferSet bufSet = MapColliders.GetOrAdd(pfMap, static _ => new MapColliderBufferSet());
+            Interlocked.Increment(ref bufSet.ActiveFindPathNowCount);
+            __state = bufSet;
+        }
+        if (FieldAccess.TryGetPlayingTicks(out int nowTicks))
+        {
+            Volatile.Write(ref _publishedTicksGame, nowTicks);
+        }
         _forceRecycleForFindPathNow = false;
         if (!IsFastPathFinderEnabled() || __instance == null || FieldAccess.PathFinderDisposed(__instance))
         {
@@ -740,7 +797,7 @@ public static class FastPathFinderPatches
         }
 
         Pawn pawn = traverseParms.pawn;
-        Faction wantFac = pawn?.Faction;
+        Faction wantFac = pawn?.HostFaction ?? pawn?.Faction;
         bool wantDrafted = pawn != null && pawn.Drafted;
         var wantLord = pawn?.GetLord();
         bool wantHasLordGrid = wantLord?.LordJob != null && wantLord.LordJob.GetWalkGrid(pawn).IsCreated;
@@ -794,8 +851,14 @@ public static class FastPathFinderPatches
         }
     }
 
-    public static Exception FindPathNowFinalizer(Exception __exception)
+    public static Exception FindPathNowFinalizer(Exception __exception, object __state)
     {
+        if (__state is MapColliderBufferSet bufSet)
+        {
+            Interlocked.Decrement(ref bufSet.ActiveFindPathNowCount);
+        }
+        Interlocked.Decrement(ref _activeFindPathNowGlobal);
+        if (_inFindPathNowDepth > 0) _inFindPathNowDepth--;
         _forceRecycleForFindPathNow = false;
         return __exception;
     }
@@ -811,8 +874,9 @@ public static class FastPathFinderPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool RectHasAnyBlueprintOrFrame(Map map, CellRect tb)
     {
-        if (map.listerThings.ThingsInGroup(ThingRequestGroup.Blueprint).Count == 0 &&
-            map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingFrame).Count == 0)
+        bool hasBlueprints = map.listerThings.ThingsInGroup(ThingRequestGroup.Blueprint).Count > 0;
+        bool hasFrames = map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingFrame).Count > 0;
+        if (!hasBlueprints && !hasFrames)
         {
             return false;
         }
@@ -824,6 +888,7 @@ public static class FastPathFinderPatches
         int maxZ = Math.Min(mapZ - 1, tb.maxZ);
         List<Blueprint>[] bpArr = map.blueprintGrid.InnerArray;
         Building[] edArr = map.edificeGrid.InnerArray;
+        ThingGrid thingGrid = map.thingGrid;
         for (int z = minZ; z <= maxZ; z++)
         {
             int row = z * mapX;
@@ -834,6 +899,17 @@ public static class FastPathFinderPatches
                 if ((bps != null && bps.Count > 0) || edArr[idx] is Frame)
                 {
                     return true;
+                }
+                if (hasFrames)
+                {
+                    List<Thing> cellThings = thingGrid.ThingsListAtFast(idx);
+                    for (int k = 0; k < cellThings.Count; k++)
+                    {
+                        if (cellThings[k] is Frame)
+                        {
+                            return true;
+                        }
+                    }
                 }
             }
         }
@@ -1142,6 +1218,7 @@ public static class FastPathFinderPatches
             return true;
         }
         int ticksGame = GenTicks.TicksGame;
+        Volatile.Write(ref _publishedTicksGame, ticksGame);
         MapColliderBufferSet bufSet = MapColliders.GetOrAdd(map, static _ => new MapColliderBufferSet());
 
         // Snapshot doors/providers/pawns once on Main Thread, warm DoorOpenSpeed in FastStatCache every 90 ticks per map,
@@ -1197,7 +1274,7 @@ public static class FastPathFinderPatches
             }
 
             Faction pFac = p.Faction;
-            bool simpleFac = pFac != null && !p.IsShambler && !p.IsMutant && !p.InMentalState && !p.IsSlave && p.HostFaction == null && !p.kindDef.hostileToAll;
+            bool simpleFac = IsSimplePairwiseHostilityPawn(p);
             if (simpleFac) flags |= ColFlagSimpleFactionMember;
             if (InvisibilityUtility.IsPsychologicallyInvisible(p)) flags |= ColFlagHasPsychInvisibility;
             if (playerFac != null && p.HostileTo(playerFac)) flags |= ColFlagHostileToPlayer;
@@ -1474,10 +1551,19 @@ public static class FastPathFinderPatches
 
         ColliderSnapshot[] preFiltered = null;
         int colCnt = -1;
-        if (__instance.pawns is List<Pawn> && MapColliders.TryGetValue(__instance.map, out MapColliderBufferSet bufSet))
+        // CRITICAL: Synchronous PathFinder.FindPathNow never updates MapColliders (ScheduleBatchedPathJobsPrefix does),
+        // AND schedules PathGridDoorsBlockedJob onto Unity Job Worker threads (where [ThreadStatic] _inFindPathNowDepth is 0).
+        // Use atomic cross-thread ActiveFindPathNowCount + published current tick so workers never consume a stale snapshot!
+        if (_inFindPathNowDepth == 0 &&
+            Volatile.Read(ref _activeFindPathNowGlobal) == 0 &&
+            __instance.pawns is List<Pawn> &&
+            MapColliders.TryGetValue(__instance.map, out MapColliderBufferSet bufSet) &&
+            Volatile.Read(ref bufSet.ActiveFindPathNowCount) == 0)
         {
             ColliderBufferSlot slot = bufSet.Slots[Volatile.Read(ref bufSet.ActiveSlotIndex)];
-            if (Volatile.Read(ref slot.Tick) >= 0)
+            int snapTick = Volatile.Read(ref slot.Tick);
+            int curTick = UnityData.IsInMainThread ? GenTicks.TicksGame : Volatile.Read(ref _publishedTicksGame);
+            if (snapTick >= 0 && snapTick == curTick)
             {
                 preFiltered = slot.Buffer;
                 colCnt = slot.Count;
@@ -1550,6 +1636,7 @@ public static class FastPathFinderPatches
 
             CellIndices cellIndices = job.map.cellIndices;
             int mapX = job.map.Size.x;
+            int mapZ = job.map.Size.z;
             Pawn thisPawn = job.pawn;
 
             if (job.doors is List<Thing> doorList)
@@ -1572,13 +1659,16 @@ public static class FastPathFinderPatches
                     else
                     {
                         CellRect rect = bd.OccupiedRect();
-                        for (int z = rect.minZ; z <= rect.maxZ; z++)
+                        int rMinZ = Math.Max(0, rect.minZ);
+                        int rMaxZ = Math.Min(mapZ - 1, rect.maxZ);
+                        int rMinX = Math.Max(0, rect.minX);
+                        int rMaxX = Math.Min(mapX - 1, rect.maxX);
+                        for (int z = rMinZ; z <= rMaxZ; z++)
                         {
                             int row = z * mapX;
-                            for (int x = rect.minX; x <= rect.maxX; x++)
+                            for (int x = rMinX; x <= rMaxX; x++)
                             {
-                                int idx = row + x;
-                                if ((uint)idx < (uint)numCells) RecordCostWrite(idx, dCost);
+                                RecordCostWrite(row + x, dCost);
                             }
                         }
                     }
@@ -1592,12 +1682,16 @@ public static class FastPathFinderPatches
                     ushort dCost = PathUtility.GetDoorCost(bd, job.traverseParams, thisPawn, job.tuning);
                     if (dCost == 0) continue;
                     CellRect rect = bd.OccupiedRect();
-                    for (int z = rect.minZ; z <= rect.maxZ; z++)
+                    int rMinZ = Math.Max(0, rect.minZ);
+                    int rMaxZ = Math.Min(mapZ - 1, rect.maxZ);
+                    int rMinX = Math.Max(0, rect.minX);
+                    int rMaxX = Math.Min(mapX - 1, rect.maxX);
+                    for (int z = rMinZ; z <= rMaxZ; z++)
                     {
-                        for (int x = rect.minX; x <= rect.maxX; x++)
+                        int row = z * mapX;
+                        for (int x = rMinX; x <= rMaxX; x++)
                         {
-                            int idx = cellIndices.CellToIndex(x, z);
-                            if ((uint)idx < (uint)numCells) RecordCostWrite(idx, dCost);
+                            RecordCostWrite(row + x, dCost);
                         }
                     }
                 }
@@ -1611,16 +1705,20 @@ public static class FastPathFinderPatches
                     for (int i = 0; i < prCount; i++)
                     {
                         IPathFindCostProvider prov = provList[i];
+                        if (prov == null) continue;
                         ushort add = prov.PathFindCostFor(thisPawn);
                         if (add == 0) continue;
                         CellRect rect = prov.GetOccupiedRect();
-                        for (int z = rect.minZ; z <= rect.maxZ; z++)
+                        int rMinZ = Math.Max(0, rect.minZ);
+                        int rMaxZ = Math.Min(mapZ - 1, rect.maxZ);
+                        int rMinX = Math.Max(0, rect.minX);
+                        int rMaxX = Math.Min(mapX - 1, rect.maxX);
+                        for (int z = rMinZ; z <= rMaxZ; z++)
                         {
                             int row = z * mapX;
-                            for (int x = rect.minX; x <= rect.maxX; x++)
+                            for (int x = rMinX; x <= rMaxX; x++)
                             {
-                                int idx = row + x;
-                                if ((uint)idx < (uint)numCells) RecordCostAdd(idx, add);
+                                RecordCostAdd(row + x, add);
                             }
                         }
                     }
@@ -1630,15 +1728,20 @@ public static class FastPathFinderPatches
                     for (int i = 0; i < job.providers.Count; i++)
                     {
                         IPathFindCostProvider prov = job.providers[i];
+                        if (prov == null) continue;
                         ushort add = prov.PathFindCostFor(thisPawn);
                         if (add == 0) continue;
                         CellRect rect = prov.GetOccupiedRect();
-                        for (int z = rect.minZ; z <= rect.maxZ; z++)
+                        int rMinZ = Math.Max(0, rect.minZ);
+                        int rMaxZ = Math.Min(mapZ - 1, rect.maxZ);
+                        int rMinX = Math.Max(0, rect.minX);
+                        int rMaxX = Math.Min(mapX - 1, rect.maxX);
+                        for (int z = rMinZ; z <= rMaxZ; z++)
                         {
-                            for (int x = rect.minX; x <= rect.maxX; x++)
+                            int row = z * mapX;
+                            for (int x = rMinX; x <= rMaxX; x++)
                             {
-                                int idx = cellIndices.CellToIndex(x, z);
-                                if ((uint)idx < (uint)numCells) RecordCostAdd(idx, add);
+                                RecordCostAdd(row + x, add);
                             }
                         }
                     }
@@ -1661,14 +1764,7 @@ public static class FastPathFinderPatches
             IntVec3 start = job.start;
             IntVec3 dest = job.dest;
             Faction myFac = thisPawn.Faction;
-            bool canSkipSameFac = !collideWithNonHostile &&
-                                  !thisPawn.IsShambler &&
-                                  !thisPawn.IsMutant &&
-                                  myFac != null &&
-                                  !thisPawn.InMentalState &&
-                                  !thisPawn.IsSlave &&
-                                  thisPawn.HostFaction == null &&
-                                  !thisPawn.kindDef.hostileToAll;
+            bool canSkipSameFac = !collideWithNonHostile && IsSimplePairwiseHostilityPawn(thisPawn);
 
             int[] dirtyBlocked = tracker.DirtyBlockedIndices;
             int blkCount = 0;
@@ -1766,12 +1862,7 @@ public static class FastPathFinderPatches
 
                     if (canSkipSameFac &&
                         other.Faction == myFac &&
-                        !other.IsShambler &&
-                        !other.IsMutant &&
-                        !other.InMentalState &&
-                        !other.IsSlave &&
-                        other.HostFaction == null &&
-                        !other.kindDef.hostileToAll)
+                        IsSimplePairwiseHostilityPawn(other))
                     {
                         continue;
                     }

@@ -35,6 +35,8 @@ public static class ChangelogNotifier
     // Newest first. Add a line here (plus RimTurbo_Changelog_X_Y_Z in both Keyed files) on every release.
     public static readonly Entry[] Entries =
     {
+        new Entry("1.4.1", "2026-12-18"),
+        new Entry("1.4.0", "2026-12-15"),
         new Entry("1.3.1", "2026-12-13"),
         new Entry("1.3.0", "2026-12-10"),
         new Entry("1.2.0", "2026-12-09"),
@@ -62,6 +64,13 @@ public static class ChangelogNotifier
             AccessTools.Method(typeof(LetterStack), nameof(LetterStack.ExposeData)),
             prefix: new HarmonyMethod(typeof(ChangelogNotifier), nameof(LetterStackExposeDataPrefix)) { priority = Priority.First },
             finalizer: new HarmonyMethod(typeof(ChangelogNotifier), nameof(LetterStackExposeDataFinalizer)));
+        var mapFillComps = AccessTools.Method(typeof(Map), "FillComponents");
+        if (mapFillComps != null)
+        {
+            harmony.Patch(
+                mapFillComps,
+                postfix: new HarmonyMethod(typeof(ChangelogNotifier), nameof(MapFillComponentsPostfix)));
+        }
     }
 
     public static string CurrentVersion
@@ -194,7 +203,10 @@ public static class ChangelogNotifier
                 MarkSeen();
                 return;
             }
-            PostLetterNow(pending, welcome);
+            if (PostLetterNow(pending, welcome) != null)
+            {
+                MarkSeen();
+            }
         }
         catch (Exception ex)
         {
@@ -242,6 +254,7 @@ public static class ChangelogNotifier
     public static void LetterStackExposeDataPrefix(LetterStack __instance)
     {
         if (Scribe.mode != LoadSaveMode.Saving || __instance == null) return;
+        _detachedForSave.Clear();
         List<Letter> letters = __instance.LettersListForReading;
         if (letters == null) return;
         for (int i = letters.Count - 1; i >= 0; i--)
@@ -274,6 +287,23 @@ public static class ChangelogNotifier
             _detachedForSave.Clear();
         }
         return __exception;
+    }
+
+    /// <summary>
+    /// Automatically purges any legacy v1.3.x ProbeMapComponent42 deserialized from older saves so the next
+    /// save/autosave writes a 100% pure vanilla .rws with zero RimTurbo classes.
+    /// </summary>
+    public static void MapFillComponentsPostfix(Map __instance)
+    {
+        List<MapComponent> comps = __instance?.components;
+        if (comps == null) return;
+        for (int i = comps.Count - 1; i >= 0; i--)
+        {
+            if (comps[i] is Benchmarks.BenchmarkRunner.ProbeMapComponent42)
+            {
+                comps.RemoveAt(i);
+            }
+        }
     }
 }
 

@@ -28,6 +28,8 @@ public static class OverlayAndSpeedPatches
     private static int _lastOverlayFrames;
     private static float _displayTps;
     private static float _displayFps;
+    [ThreadStatic]
+    private static int _clampVisualTickRateDepth;
     internal static bool ForceOverlayInTest;
     internal static string LastRenderedOverlayText;
 
@@ -50,6 +52,21 @@ public static class OverlayAndSpeedPatches
     private static MethodInfo _miAlertsOnGui;
     private static MethodInfo _miCfgDrawPawnList;
     private static MethodInfo _miDrawDynamicThings;
+    private static MethodInfo _miTickRateMultiplier;
+    private static MethodInfo _miPortraitsCacheGet;
+    private static MethodInfo _miPreDrawPosCalc;
+    private static MethodInfo _miDrawTrackerPostTickVis;
+    private static MethodInfo _miPawnPostTickVis;
+    private static MethodInfo _miGlowGridUpdateFirst;
+    private static MethodInfo _miIdeoGetRole;
+    private static MethodInfo _miFireIsBurning;
+    private static MethodInfo _miMoodThresholdFor;
+    private static MethodInfo _miShouldSpawnMotes;
+    private static MethodInfo _miMakeMote;
+    private static MethodInfo _miSubEffProgressBar;
+    private static MethodInfo _miSubEffInteractSymbol;
+    private static MethodInfo _miMoteProgressBarDrawAt;
+    private static MethodInfo _miMoteProgressBarOnlyClosest;
     private static Action<ColonistBarColonistDrawer, Rect, Pawn> _invokeDrawIcons;
 
     private const int ExternalPatchRecheckIntervalFrames = 120;
@@ -66,13 +83,30 @@ public static class OverlayAndSpeedPatches
     private static bool _hasExternalAlertsGuiLayoutPatch;
     private static bool _hasExternalCfgDrawPawnListPatch;
     private static bool _hasExternalDrawDynamicThingsPatch;
+    private static bool _hasExternalTickRateMultiplierPatch;
+    private static bool _hasExternalPortraitsCacheGetPatch;
+    private static bool _hasExternalPreDrawPosPatch;
+    private static bool _hasExternalPostTickVisualsPatch;
+    private static bool _hasExternalGlowGridPatch;
+    private static bool _hasExternalIdeoGetRolePatch;
+    private static bool _hasExternalIsBurningPatch;
+    private static bool _hasExternalMoodThreshPatch;
+    private static bool _hasExternalShouldSpawnMotesPatch;
+    private static bool _hasExternalMakeMotePatch;
+    private static bool _hasExternalProgressBarPatch;
+    private static bool _hasExternalInteractSymbolPatch;
+    private static bool _hasExternalMoteProgressBarPatch;
 
     internal static bool HasExternalDrawColonistPatch => _hasExternalDrawColonistPatch;
+    internal static bool HasExternalMoteProgressBarPatch => _hasExternalMoteProgressBarPatch;
+    internal static bool HasExternalProgressBarPatch => _hasExternalProgressBarPatch;
+    internal static bool HasExternalInteractSymbolPatch => _hasExternalInteractSymbolPatch;
     internal static bool HasExternalDrawIconsPatch => _hasExternalDrawIconsPatch;
     internal static bool HasExternalDrawPawnLabelPatch => _hasExternalDrawPawnLabelPatch;
     internal static bool HasExternalColonistBarOnGuiPatch => _hasExternalColonistBarOnGuiPatch;
     internal static bool HasExternalWeaponThingIconPatch => _hasExternalWeaponThingIconPatch;
     internal static bool HasExternalMapBeforeLayoutPatch => _hasExternalMapBeforeLayoutPatch;
+    internal static bool HasExternalPortraitsPatch => _hasExternalPortraitsCacheGetPatch;
 
     private struct RoleCacheSlot
     {
@@ -130,6 +164,7 @@ public static class OverlayAndSpeedPatches
         public int TruncateBits;
         public int UiScaleBits;
         public int ExpireFrame;
+        public short ExtraKey;
         public byte FontAndFlags;
         public Name NameObj;
         public string RawNick;
@@ -153,6 +188,8 @@ public static class OverlayAndSpeedPatches
         public int Version;
         public int MoodBits;
         public int ExpireTick;
+        public ushort Epoch;
+        public bool Blocked;
         public MoodThreshold Result;
     }
 
@@ -170,6 +207,7 @@ public static class OverlayAndSpeedPatches
         public int ThingId;
         public int Version;
         public int ExpireFrame;
+        public bool StackOfOne;
         public Texture Icon;
         public Material Mat;
         public Color Color;
@@ -179,7 +217,7 @@ public static class OverlayAndSpeedPatches
         public float Angle;
     }
 
-    private static readonly PawnLabelCacheSlot[] LabelCache = new PawnLabelCacheSlot[4096];
+    private static readonly PawnLabelCacheSlot[] LabelCache = new PawnLabelCacheSlot[8192];
     private static readonly PortraitFastSlot[] PortraitFastCache = new PortraitFastSlot[4096];
     private static readonly MoodThreshFastSlot[] MoodThreshCache = new MoodThreshFastSlot[4096];
     private static readonly ExtraFacIconSlot[] ExtraFacCache = new ExtraFacIconSlot[4096];
@@ -226,14 +264,20 @@ public static class OverlayAndSpeedPatches
         return null;
     }
 
-    public static void BumpRoleEpoch()
+    private static void BumpRoleEpochOnly()
     {
         System.Threading.Interlocked.Increment(ref _roleEpoch);
         if (System.Threading.Volatile.Read(ref _roleEpoch) <= 0)
         {
             System.Threading.Interlocked.Exchange(ref _roleEpoch, 1);
         }
+    }
+
+    public static void BumpRoleEpoch()
+    {
+        BumpRoleEpochOnly();
         FastPawnTickPatches.InvalidateAllWorkTags();
+        FastStatCache.BumpGlobalEpoch();
     }
 
     internal static void OnMapDeinited()
@@ -277,7 +321,7 @@ public static class OverlayAndSpeedPatches
     {
         harmony.Patch(
             AccessTools.PropertyGetter(typeof(TickManager), nameof(TickManager.TickRateMultiplier)),
-            postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(TickRateMultiplierPostfix)));
+            postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(TickRateMultiplierPostfix)) { priority = Priority.Last });
 
         harmony.Patch(
             AccessTools.Method(typeof(GlobalControlsUtility), nameof(GlobalControlsUtility.DoTimespeedControls)),
@@ -291,11 +335,23 @@ public static class OverlayAndSpeedPatches
                 postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(IdeoGetRolePostfix)));
         }
 
-        // Immediate event-driven RoleCache invalidation on role assign/unassign/recache & ideo change
+        // Immediate event-driven RoleCache invalidation on role assign/unassign, actual RecacheActivity state changes & ideo precept rebuilds
         TryPatchPostfix(harmony, typeof(Precept_Role), nameof(Precept_Role.Notify_PawnAssigned), nameof(OnPawnRoleChanged));
         TryPatchPostfix(harmony, typeof(Precept_Role), nameof(Precept_Role.Notify_PawnUnassigned), nameof(OnPawnRoleChanged));
-        TryPatchPostfix(harmony, typeof(Precept_RoleSingle), nameof(Precept_RoleSingle.RecacheActivity), nameof(OnRoleRecached));
-        TryPatchPostfix(harmony, typeof(Precept_RoleMulti), nameof(Precept_RoleMulti.RecacheActivity), nameof(OnRoleRecached));
+        var miRoleSingleRecache = AccessTools.Method(typeof(Precept_RoleSingle), nameof(Precept_RoleSingle.RecacheActivity));
+        if (miRoleSingleRecache != null)
+        {
+            harmony.Patch(miRoleSingleRecache,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(OnRoleSingleRecachePrefix)),
+                postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(OnRoleSingleRecachePostfix)));
+        }
+        var miRoleMultiRecache = AccessTools.Method(typeof(Precept_RoleMulti), nameof(Precept_RoleMulti.RecacheActivity));
+        if (miRoleMultiRecache != null)
+        {
+            harmony.Patch(miRoleMultiRecache,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(OnRoleMultiRecachePrefix)),
+                postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(OnRoleMultiRecachePostfix)));
+        }
         TryPatchPostfix(harmony, typeof(Ideo), nameof(Ideo.RecachePrecepts), nameof(OnRoleRecached));
         TryPatchPostfix(harmony, typeof(Pawn_IdeoTracker), nameof(Pawn_IdeoTracker.SetIdeo), nameof(OnPawnIdeoChanged));
 
@@ -404,7 +460,9 @@ public static class OverlayAndSpeedPatches
         var progSubTick = AccessTools.Method(typeof(SubEffecter_ProgressBar), nameof(SubEffecter_ProgressBar.SubEffectTick));
         if (progSubTick != null)
         {
-            harmony.Patch(progSubTick, prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(SubEffecterProgressBarTickPrefix)) { priority = Priority.Last });
+            harmony.Patch(progSubTick,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(SubEffecterProgressBarTickPrefix)) { priority = Priority.Last },
+                postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(SubEffecterProgressBarTickPostfix)));
         }
         var interactSubTick = AccessTools.Method(typeof(SubEffecter_InteractSymbol), nameof(SubEffecter_InteractSymbol.SubEffectTick));
         if (interactSubTick != null)
@@ -432,6 +490,69 @@ public static class OverlayAndSpeedPatches
         if (_miCfgDrawPawnList != null)
         {
             harmony.Patch(_miCfgDrawPawnList, prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(ConfigureStartingPawnsDrawPawnListPrefix)) { priority = Priority.Last });
+        }
+
+        // Prevent Uncapped Speed 4 (20000x TickRateMultiplier) from overflowing float32 weather UV offsets & shader GameSeconds!
+        var weatherTick = AccessTools.Method(typeof(WeatherWorker), nameof(WeatherWorker.WeatherTick), new[] { typeof(Map), typeof(float) });
+        if (weatherTick != null)
+        {
+            harmony.Patch(weatherTick,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(BeginVisualTickRateClampPrefix)) { priority = Priority.First },
+                finalizer: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(EndVisualTickRateClampFinalizer)));
+        }
+        var dualPannerTick = AccessTools.Method(typeof(WeatherOverlayDualPanner), nameof(WeatherOverlayDualPanner.TickOverlay), new[] { typeof(Map), typeof(float) });
+        if (dualPannerTick != null)
+        {
+            harmony.Patch(dualPannerTick,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(BeginVisualTickRateClampPrefix)) { priority = Priority.First },
+                postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(WeatherDualPannerWrapPostfix)),
+                finalizer: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(EndVisualTickRateClampFinalizer)));
+        }
+        var texPannerType = typeof(WeatherOverlayDualPanner).Assembly.GetType("Verse.TexturePanner");
+        var texPannerTick = texPannerType != null ? AccessTools.Method(texPannerType, "Tick") : null;
+        if (texPannerTick != null)
+        {
+            _fiTexPannerPan = AccessTools.Field(texPannerType, "pan");
+            _fiTexPannerMat = AccessTools.Field(texPannerType, "material");
+            _fiTexPannerPropId = AccessTools.Field(texPannerType, "propertyID");
+            harmony.Patch(texPannerTick,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(BeginVisualTickRateClampPrefix)) { priority = Priority.First },
+                postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(TexturePannerWrapPostfix)),
+                finalizer: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(EndVisualTickRateClampFinalizer)));
+        }
+        var texPannerCurveType = typeof(WeatherOverlayDualPanner).Assembly.GetType("Verse.TexturePannerSpeedCurve");
+        var texPannerCurveTick = texPannerCurveType != null ? AccessTools.Method(texPannerCurveType, "Tick") : null;
+        if (texPannerCurveTick != null && texPannerCurveTick.DeclaringType == texPannerCurveType)
+        {
+            harmony.Patch(texPannerCurveTick,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(BeginVisualTickRateClampPrefix)) { priority = Priority.First },
+                postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(TexturePannerWrapPostfix)),
+                finalizer: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(EndVisualTickRateClampFinalizer)));
+        }
+        var realTimeUpdate = AccessTools.Method(typeof(RealTime), nameof(RealTime.Update));
+        if (realTimeUpdate != null)
+        {
+            harmony.Patch(realTimeUpdate,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(BeginVisualTickRateClampPrefix)) { priority = Priority.First },
+                finalizer: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(EndVisualTickRateClampFinalizer)));
+        }
+
+        // Prevent Uncapped Speed 4 multi-hundred-tick frame bursts from burning through TimeSlower's 240-tick forced slowdown
+        // inside a single 45ms frame or batching independent letters separated by hundreds of ticks onto the exact same frame!
+        var slowerNormal = AccessTools.Method(typeof(TimeSlower), nameof(TimeSlower.SignalForceNormalSpeed));
+        if (slowerNormal != null)
+        {
+            harmony.Patch(slowerNormal, postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(OnSpeed4ForceSlowdownPostfix)));
+        }
+        var slowerShort = AccessTools.Method(typeof(TimeSlower), nameof(TimeSlower.SignalForceNormalSpeedShort));
+        if (slowerShort != null)
+        {
+            harmony.Patch(slowerShort, postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(OnSpeed4ForceSlowdownPostfix)));
+        }
+        var receiveLetter = AccessTools.Method(typeof(LetterStack), nameof(LetterStack.ReceiveLetter), new[] { typeof(Letter), typeof(string), typeof(int), typeof(bool) });
+        if (receiveLetter != null)
+        {
+            harmony.Patch(receiveLetter, postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(OnSpeed4ReceiveLetterPostfix)));
         }
     }
 
@@ -515,7 +636,10 @@ public static class OverlayAndSpeedPatches
 
             if (preDrawCount > 0)
             {
-                bool runParallelPreDraw = preDrawCount >= 4 && TurboSpinPool.WorkerCount > 0;
+                bool runParallelPreDraw = preDrawCount >= 20 &&
+                                          RimTurboMod.Settings.enableParallelTicking &&
+                                          !SpatialChunkIndex.HasExternalPawnDynamicDrawPhasePatch &&
+                                          TurboSpinPool.WorkerCount > 0;
                 if (runParallelPreDraw)
                 {
                     TurboSpinPool.PreWakeWorkers();
@@ -591,87 +715,114 @@ public static class OverlayAndSpeedPatches
         return false;
     }
 
-    private static MoteProgressBar _offscreenProgressBarStub;
-    private static Dictionary<Type, MoteProgressBar> _offscreenProgressBarSubclassStubs;
+    private const int ProgressBarStubMagicId = -200294100;
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SubEffecter_ProgressBar, MoteProgressBar> OffscreenProgressBarStubs = new();
 
-    private static bool IsOffscreenProgressBarStub(MoteProgressBar mote)
+    internal static bool IsOffscreenProgressBarStub(MoteProgressBar mote)
     {
-        if (mote == null) return false;
-        if (ReferenceEquals(mote, _offscreenProgressBarStub)) return true;
-        return _offscreenProgressBarSubclassStubs != null && _offscreenProgressBarSubclassStubs.ContainsValue(mote);
+        return mote != null && mote.thingIDNumber == ProgressBarStubMagicId && FieldAccess.ThingMapIndexOrState(mote) == -2;
     }
 
-    private static MoteProgressBar GetOrCreateOffscreenProgressBarStub(ThingDef moteDef)
+    private static MoteProgressBar GetOrCreateOffscreenProgressBarStub(SubEffecter_ProgressBar owner, ThingDef moteDef)
     {
-        Type moteClass = moteDef?.thingClass;
-        if (moteClass == null || moteClass == typeof(MoteProgressBar) || !typeof(MoteProgressBar).IsAssignableFrom(moteClass))
+        if (!OffscreenProgressBarStubs.TryGetValue(owner, out MoteProgressBar stub) || stub == null)
         {
-            MoteProgressBar stub = _offscreenProgressBarStub;
-            if (stub == null)
-            {
-                Rand.PushState(0x52545042);
-                try
-                {
-                    stub = new MoteProgressBar();
-                }
-                finally
-                {
-                    Rand.PopState();
-                }
-                FieldAccess.ThingMapIndexOrState(stub) = -2; // Destroyed == true, Spawned == false
-                stub.linearScale = new Vector3(0.68f, 1f, 0.12f);
-                _offscreenProgressBarStub = stub;
-            }
-            if (moteDef != null && stub.def == null) stub.def = moteDef;
-            FieldAccess.ThingMapIndexOrState(stub) = -2;
-            return stub;
-        }
-
-        _offscreenProgressBarSubclassStubs ??= new Dictionary<Type, MoteProgressBar>(2);
-        if (!_offscreenProgressBarSubclassStubs.TryGetValue(moteClass, out MoteProgressBar subStub) || subStub == null)
-        {
-            Rand.PushState(0x52545042 ^ moteClass.GetHashCode());
+            Type moteClass = moteDef?.thingClass;
+            Rand.PushState(0x52545042);
             try
             {
-                subStub = (MoteProgressBar)Activator.CreateInstance(moteClass);
+                stub = (moteClass == null || moteClass == typeof(MoteProgressBar) || !typeof(MoteProgressBar).IsAssignableFrom(moteClass))
+                    ? new MoteProgressBar()
+                    : (MoteProgressBar)Activator.CreateInstance(moteClass);
             }
             finally
             {
                 Rand.PopState();
             }
-            FieldAccess.ThingMapIndexOrState(subStub) = -2;
-            subStub.linearScale = new Vector3(0.68f, 1f, 0.12f);
-            if (moteDef != null) subStub.def = moteDef;
-            _offscreenProgressBarSubclassStubs[moteClass] = subStub;
+            stub.thingIDNumber = ProgressBarStubMagicId;
+            FieldAccess.ThingMapIndexOrState(stub) = -2; // Destroyed == true, Spawned == false
+            stub.linearScale = new Vector3(0.68f, 1f, 0.12f);
+            if (moteDef != null) stub.def = moteDef;
+            OffscreenProgressBarStubs.Add(owner, stub);
         }
-        FieldAccess.ThingMapIndexOrState(subStub) = -2;
-        return subStub;
+        else
+        {
+            stub.thingIDNumber = ProgressBarStubMagicId;
+            FieldAccess.ThingMapIndexOrState(stub) = -2;
+            if (moteDef != null && stub.def == null) stub.def = moteDef;
+        }
+        return stub;
     }
 
-    public static bool SubEffecterProgressBarTickPrefix(SubEffecter_ProgressBar __instance, TargetInfo A, TargetInfo B)
+    public static bool SubEffecterProgressBarTickPrefix(SubEffecter_ProgressBar __instance, TargetInfo A, TargetInfo B, out MoteProgressBar __state)
     {
+        __state = null;
         if (__instance == null) return true;
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || IsEffecterTargetVisible(A, B))
+        MoteProgressBar existing = __instance.mote;
+        bool existingIsStub = IsOffscreenProgressBarStub(existing);
+
+        bool cullProgressBar = false;
+        if (RimTurboMod.Settings.enableOptimizations && !ModCompatibility.MultiFloorSingleMapActive && !_hasExternalProgressBarPatch)
         {
-            if (IsOffscreenProgressBarStub(__instance.mote))
+            if (!IsEffecterTargetVisible(A, B))
             {
+                // Truly off-screen / off-map: always cull to per-instance stub (even when alwaysShow == true, preventing off-screen spawn/destroy thrashing!)
+                cullProgressBar = true;
+            }
+            else if (existingIsStub && existing.alwaysShow)
+            {
+                // On-screen zoomed-out progress bar with alwaysShow == true (e.g. JobDriver_Hack): promote to a real spawned MoteProgressBar!
+                __state = existing;
+                __instance.mote = null;
+                return true;
+            }
+            else if (RimTurboMod.Settings.enableFrameOptimizations &&
+                     !_hasExternalMoteProgressBarPatch &&
+                     Find.ScreenshotModeHandler?.Active != true &&
+                     Find.CameraDriver != null &&
+                     Find.CameraDriver.CurrentZoom != CameraZoomRange.Closest &&
+                     __instance.def?.moteDef?.thingClass == typeof(MoteProgressBar) &&
+                     (existing == null || !existing.alwaysShow))
+            {
+                cullProgressBar = true;
+            }
+        }
+
+        if (!cullProgressBar)
+        {
+            if (existingIsStub)
+            {
+                __state = existing;
                 __instance.mote = null;
             }
             return true;
         }
 
-        MoteProgressBar existing = __instance.mote;
-        if (existing != null && !IsOffscreenProgressBarStub(existing))
+        MoteProgressBar stub = GetOrCreateOffscreenProgressBarStub(__instance, __instance.def?.moteDef);
+        if (existing != null && !existingIsStub)
         {
+            stub.progress = existing.progress;
+            stub.offsetZ = existing.offsetZ;
+            stub.alwaysShow = existing.alwaysShow;
             if (!existing.Destroyed) existing.Destroy();
         }
-        __instance.mote = GetOrCreateOffscreenProgressBarStub(__instance.def?.moteDef);
+        __instance.mote = stub;
         return false;
+    }
+
+    public static void SubEffecterProgressBarTickPostfix(SubEffecter_ProgressBar __instance, MoteProgressBar __state)
+    {
+        if (__state != null && __instance?.mote != null && !ReferenceEquals(__instance.mote, __state))
+        {
+            __instance.mote.progress = __state.progress;
+            __instance.mote.offsetZ = __state.offsetZ;
+            __instance.mote.alwaysShow = __state.alwaysShow;
+        }
     }
 
     public static bool SubEffecterInteractSymbolTickPrefix(SubEffecter_InteractSymbol __instance, TargetInfo A, TargetInfo B)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalInteractSymbolPatch || __instance == null) return true;
         if (IsEffecterTargetVisible(A, B)) return true;
 
         ref Mote existing = ref FieldAccess.SubEffecterInteractMote(__instance);
@@ -715,6 +866,7 @@ public static class OverlayAndSpeedPatches
         __state = __instance != null && (FieldAccess.GlowGridAnyDirtyCell(__instance) || FieldAccess.GlowGridAnyDirtyLight(__instance));
         if (!RimTurboMod.Settings.enableOptimizations ||
             ModCompatibility.MultiFloorSingleMapActive ||
+            _hasExternalGlowGridPatch ||
             __instance == null ||
             !FastPathFinderPatches.BitPtrVerified ||
             GetGlowPoolList == null ||
@@ -886,6 +1038,7 @@ public static class OverlayAndSpeedPatches
         if (!ReferenceEquals(slot.Thing, thing) ||
             slot.ThingId != thing.thingIDNumber ||
             slot.Version != ver ||
+            slot.StackOfOne != stackOfOne ||
             curFrame > slot.ExpireFrame ||
             curFrame < slot.ExpireFrame - 60)
         {
@@ -912,6 +1065,7 @@ public static class OverlayAndSpeedPatches
             slot.ThingId = thing.thingIDNumber;
             slot.Version = ver;
             slot.ExpireFrame = curFrame + 60;
+            slot.StackOfOne = stackOfOne;
             slot.Icon = resolved;
             slot.Mat = mat;
             slot.Color = col;
@@ -933,7 +1087,7 @@ public static class OverlayAndSpeedPatches
 
     public static bool MakeMotePrefix(SubEffecter_Sprayer __instance, TargetInfo A, TargetInfo B)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null || __instance.def == null)
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalMakeMotePatch || __instance == null || __instance.def == null)
         {
             return true;
         }
@@ -988,14 +1142,14 @@ public static class OverlayAndSpeedPatches
 
     public static bool PreDrawPosCalculationPrefix(PawnTweener __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalPreDrawPosPatch || __instance == null) return true;
         int curFrame = RealTime.frameCount;
         if (FieldAccess.TweenerLastDrawFrame(__instance) == curFrame)
         {
             return false;
         }
         Pawn pawn = FieldAccess.TweenerPawn(__instance);
-        if (pawn == null || !pawn.Spawned || WorldComponent_GravshipController.GravshipRenderInProgess)
+        if (pawn == null || !pawn.Spawned || pawn.GetType() != typeof(Pawn) || WorldComponent_GravshipController.GravshipRenderInProgess)
         {
             return true;
         }
@@ -1022,9 +1176,9 @@ public static class OverlayAndSpeedPatches
 
     public static bool ProcessPostTickVisualsPrefix(Pawn_DrawTracker __instance, int ticksPassed)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalPostTickVisualsPatch || __instance == null) return true;
         Pawn pawn = FieldAccess.DrawTrackerPawn(__instance);
-        if (pawn == null || !pawn.Spawned || WorldComponent_GravshipController.GravshipRenderInProgess)
+        if (pawn == null || !pawn.Spawned || pawn.GetType() != typeof(Pawn) || WorldComponent_GravshipController.GravshipRenderInProgess)
         {
             return true;
         }
@@ -1077,6 +1231,7 @@ public static class OverlayAndSpeedPatches
     {
         __state = false;
         if (!RimTurboMod.Settings.enableOptimizations ||
+            _hasExternalPortraitsCacheGetPatch ||
             pawn == null ||
             rotation != Rot4.South ||
             !supersample ||
@@ -1132,8 +1287,14 @@ public static class OverlayAndSpeedPatches
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private static void EnsureExternalBarPatchFlags()
     {
-        int curFrame = Time.frameCount;
-        if (!_externalBarPatchesResolved || (uint)(curFrame - _lastExternalPatchCheckFrame) >= ExternalPatchRecheckIntervalFrames)
+        int curFrame = RealTime.frameCount;
+        if (_externalBarPatchesResolved && curFrame == _lastExternalPatchCheckFrame)
+        {
+            return;
+        }
+        _lastExternalPatchCheckFrame = curFrame;
+        ModCompatibility.FlushExternalPatchFlagsIfDirty();
+        if (!_externalBarPatchesResolved)
         {
             EnsureExternalBarPatchFlagsSlow(curFrame);
         }
@@ -1153,7 +1314,7 @@ public static class OverlayAndSpeedPatches
     public static void RefreshExternalBarPatchFlags()
     {
         ComputeExternalBarPatchFlags();
-        _lastExternalPatchCheckFrame = Time.frameCount;
+        _lastExternalPatchCheckFrame = RealTime.frameCount;
         _externalBarPatchesResolved = true;
     }
 
@@ -1183,10 +1344,30 @@ public static class OverlayAndSpeedPatches
         _miAlertsOnGui ??= AccessTools.Method(typeof(AlertsReadout), nameof(AlertsReadout.AlertsReadoutOnGUI));
         _miCfgDrawPawnList ??= AccessTools.Method(typeof(Page_ConfigureStartingPawns), "DrawPawnList", new[] { typeof(Rect) });
         _miDrawDynamicThings ??= AccessTools.Method(typeof(DynamicDrawManager), nameof(DynamicDrawManager.DrawDynamicThings));
+        _miTickRateMultiplier ??= AccessTools.PropertyGetter(typeof(TickManager), nameof(TickManager.TickRateMultiplier));
+        _miPortraitsCacheGet ??= AccessTools.Method(typeof(PortraitsCache), nameof(PortraitsCache.Get));
+        _miPreDrawPosCalc ??= AccessTools.Method(typeof(PawnTweener), nameof(PawnTweener.PreDrawPosCalculation));
+        _miDrawTrackerPostTickVis ??= AccessTools.Method(typeof(Pawn_DrawTracker), nameof(Pawn_DrawTracker.ProcessPostTickVisuals));
+        _miPawnPostTickVis ??= AccessTools.Method(typeof(Pawn), nameof(Pawn.ProcessPostTickVisuals));
+        _miGlowGridUpdateFirst ??= AccessTools.Method(typeof(GlowGrid), nameof(GlowGrid.GlowGridUpdate_First));
+        _miIdeoGetRole ??= AccessTools.Method(typeof(Ideo), nameof(Ideo.GetRole), new[] { typeof(Pawn) });
+        _miFireIsBurning ??= AccessTools.Method(typeof(FireUtility), nameof(FireUtility.IsBurning), new[] { typeof(Thing) });
+        _miMoodThresholdFor ??= AccessTools.Method(typeof(MoodThresholdExtensions), nameof(MoodThresholdExtensions.CurrentMoodThresholdFor), new[] { typeof(Pawn) });
+        _miShouldSpawnMotes ??= AccessTools.Method(typeof(GenView), nameof(GenView.ShouldSpawnMotesAt), new[] { typeof(IntVec3), typeof(Map), typeof(bool) });
+        _miMakeMote ??= AccessTools.Method(typeof(SubEffecter_Sprayer), "MakeMote");
+        _miSubEffProgressBar ??= AccessTools.Method(typeof(SubEffecter_ProgressBar), nameof(SubEffecter_ProgressBar.SubEffectTick));
+        _miSubEffInteractSymbol ??= AccessTools.Method(typeof(SubEffecter_InteractSymbol), nameof(SubEffecter_InteractSymbol.SubEffectTick));
+        _miMoteProgressBarDrawAt ??= AccessTools.Method(typeof(MoteProgressBar), "DrawAt", new[] { typeof(Vector3), typeof(bool) });
+        _miMoteProgressBarOnlyClosest ??= AccessTools.PropertyGetter(typeof(MoteProgressBar), "OnlyShowForClosestZoom");
 
         _hasExternalDrawColonistPatch = HasExternalHarmonyPatch(_miDrawColonist);
         _hasExternalDrawIconsPatch = HasExternalHarmonyPatch(_miDrawIcons);
-        _hasExternalDrawPawnLabelPatch = HasExternalHarmonyPatch(_miDrawPawnLabelVec) || HasExternalHarmonyPatch(_miDrawPawnLabelRect);
+        _hasExternalDrawPawnLabelPatch =
+            HasExternalHarmonyPatch(_miDrawPawnLabelVec) ||
+            HasExternalHarmonyPatch(_miDrawPawnLabelRect) ||
+            HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Pawn), nameof(Pawn.LabelShort))) ||
+            HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Pawn), nameof(Pawn.LabelNoCount))) ||
+            HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Entity), nameof(Entity.LabelShortCap)));
         _hasExternalColonistBarOnGuiPatch = HasExternalHarmonyPatch(_miColonistBarOnGui);
         _hasExternalWeaponThingIconPatch = HasExternalHarmonyPatch(_miWidgetsThingIcon);
         _hasExternalMapBeforeLayoutPatch = _hasExternalColonistBarOnGuiPatch ||
@@ -1201,7 +1382,21 @@ public static class OverlayAndSpeedPatches
         _hasExternalMainButtonsLayoutPatch = HasExternalHarmonyPatch(_miMainButtonsOnGui);
         _hasExternalAlertsGuiLayoutPatch = HasExternalHarmonyPatch(_miAlertsOnGui);
         _hasExternalCfgDrawPawnListPatch = HasExternalHarmonyPatch(_miCfgDrawPawnList);
-        _hasExternalDrawDynamicThingsPatch = HasExternalHarmonyPatch(_miDrawDynamicThings);
+        // Postfixes on DrawDynamicThings (e.g. Camera+ DotDrawer.DrawDots) still execute when our Prefix returns false!
+        _hasExternalDrawDynamicThingsPatch = ModCompatibility.HasExternalPrefixOrTranspiler(_miDrawDynamicThings);
+        _hasExternalTickRateMultiplierPatch = HasExternalHarmonyPatch(_miTickRateMultiplier);
+        _hasExternalPortraitsCacheGetPatch = HasExternalHarmonyPatch(_miPortraitsCacheGet);
+        _hasExternalPreDrawPosPatch = HasExternalHarmonyPatch(_miPreDrawPosCalc);
+        _hasExternalPostTickVisualsPatch = HasExternalHarmonyPatch(_miDrawTrackerPostTickVis) || HasExternalHarmonyPatch(_miPawnPostTickVis);
+        _hasExternalGlowGridPatch = ModCompatibility.HasExternalPrefixOrTranspiler(_miGlowGridUpdateFirst);
+        _hasExternalIdeoGetRolePatch = HasExternalHarmonyPatch(_miIdeoGetRole);
+        _hasExternalIsBurningPatch = HasExternalHarmonyPatch(_miFireIsBurning);
+        _hasExternalMoodThreshPatch = HasExternalHarmonyPatch(_miMoodThresholdFor);
+        _hasExternalShouldSpawnMotesPatch = HasExternalHarmonyPatch(_miShouldSpawnMotes);
+        _hasExternalMakeMotePatch = HasExternalHarmonyPatch(_miMakeMote);
+        _hasExternalProgressBarPatch = HasExternalHarmonyPatch(_miSubEffProgressBar);
+        _hasExternalInteractSymbolPatch = HasExternalHarmonyPatch(_miSubEffInteractSymbol);
+        _hasExternalMoteProgressBarPatch = HasExternalHarmonyPatch(_miMoteProgressBarDrawAt) || HasExternalHarmonyPatch(_miMoteProgressBarOnlyClosest);
         SpatialChunkIndex.RefreshExternalPatchFlags();
     }
 
@@ -1256,11 +1451,16 @@ public static class OverlayAndSpeedPatches
         bool disableTiny = Prefs.DisableTinyText;
         float uiScale = Prefs.UIScale;
         int uiScaleBits = BitConverter.SingleToInt32Bits(uiScale);
-        byte flags = (byte)(((int)font & 0x7) | (disableTiny ? 0x8 : 0) | (Text.TinyFontSupported ? 0x10 : 0));
+        bool mutantTurned = pawn.IsMutant && pawn.mutant.HasTurned;
+        byte flags = (byte)(((int)font & 0x7) | (disableTiny ? 0x8 : 0) | (Text.TinyFontSupported ? 0x10 : 0) | (mutantTurned ? 0x20 : 0));
         int truncBits = BitConverter.SingleToInt32Bits(truncateToWidth);
-        int curFrame = Time.frameCount;
-        string rawNick = pawn.Name is NameTriple nt ? nt.Nick : (pawn.Name is NameSingle ns ? ns.Name : null);
-        int idx = ((int)(((uint)pawn.thingIDNumber * 2654435761u) >> 20)) & 4095;
+        int curFrame = RealTime.frameCount;
+        Name nameObj = pawn.Name;
+        string rawNick = nameObj is NameTriple nt ? nt.Nick : (nameObj is NameSingle ns ? ns.Name : nameObj?.ToStringShort);
+        short extraKey = nameObj == null
+            ? (short)((pawn.kindDef?.shortHash ?? 0) ^ ((pawn.ageTracker?.CurLifeStageIndex ?? 0) << 11) ^ ((int)pawn.gender << 14))
+            : (pawn.IsMutant && pawn.mutant?.Def != null ? (short)pawn.mutant.Def.shortHash : (short)0);
+        int idx = ((int)((((uint)pawn.thingIDNumber * 2654435761u) ^ ((uint)truncBits * 2246822519u)) >> 19)) & 8191;
         ref PawnLabelCacheSlot slot = ref LabelCache[idx];
 
         string label;
@@ -1269,8 +1469,9 @@ public static class OverlayAndSpeedPatches
             slot.PawnId == pawn.thingIDNumber &&
             slot.TruncateBits == truncBits &&
             slot.UiScaleBits == uiScaleBits &&
+            slot.ExtraKey == extraKey &&
             slot.FontAndFlags == flags &&
-            ReferenceEquals(slot.NameObj, pawn.Name) &&
+            ReferenceEquals(slot.NameObj, nameObj) &&
             slot.RawNick == rawNick &&
             curFrame <= slot.ExpireFrame &&
             curFrame >= slot.ExpireFrame - 120 &&
@@ -1283,8 +1484,30 @@ public static class OverlayAndSpeedPatches
         {
             GameFont prevFont = Text.Font;
             Text.Font = font;
-            label = pawn.LabelShortCap.Truncate(truncateToWidth, truncatedLabelsCache);
-            labelWidth = font == GameFont.Tiny ? label.GetWidthCached() : Text.CalcSize(label).x;
+            string rawLabel = pawn.LabelShortCap;
+            if (font == GameFont.Tiny && truncateToWidth >= 9990f)
+            {
+                float fullW = Text.CalcSize(rawLabel).x;
+                if (fullW <= truncateToWidth)
+                {
+                    if (truncatedLabelsCache != null && !truncatedLabelsCache.ContainsKey(rawLabel))
+                    {
+                        truncatedLabelsCache.Add(rawLabel, rawLabel);
+                    }
+                    label = rawLabel;
+                    labelWidth = fullW;
+                }
+                else
+                {
+                    label = rawLabel.Truncate(truncateToWidth, truncatedLabelsCache);
+                    labelWidth = Text.CalcSize(label).x;
+                }
+            }
+            else
+            {
+                label = rawLabel.Truncate(truncateToWidth, truncatedLabelsCache);
+                labelWidth = Text.CalcSize(label).x;
+            }
             if (Math.Abs(Math.Round(uiScale) - (double)uiScale) > 1.401298464324817E-45)
             {
                 labelWidth += 0.5f;
@@ -1299,8 +1522,9 @@ public static class OverlayAndSpeedPatches
             slot.PawnId = pawn.thingIDNumber;
             slot.TruncateBits = truncBits;
             slot.UiScaleBits = uiScaleBits;
+            slot.ExtraKey = extraKey;
             slot.FontAndFlags = flags;
-            slot.NameObj = pawn.Name;
+            slot.NameObj = nameObj;
             slot.RawNick = rawNick;
             slot.Truncated = label;
             slot.Width = labelWidth;
@@ -1388,7 +1612,7 @@ public static class OverlayAndSpeedPatches
 
     public static bool ShouldSpawnMotesAtPrefix(IntVec3 loc, Map map, bool drawOffscreen, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalShouldSpawnMotesPatch) return true;
         if (map == null || map != Find.CurrentMap || !loc.InBounds(map))
         {
             __result = false;
@@ -1428,7 +1652,7 @@ public static class OverlayAndSpeedPatches
 
     public static bool CurrentMoodThresholdForPrefix(Pawn pawn, ref MoodThreshold __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || pawn == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _hasExternalMoodThreshPatch || pawn == null) return true;
         Pawn_MindState ms = pawn.mindState;
         if (ms == null || pawn.MentalStateDef != null || !ms.mentalBreaker.CanDoRandomMentalBreaks)
         {
@@ -1439,11 +1663,15 @@ public static class OverlayAndSpeedPatches
         float curMood = mood != null ? mood.CurLevel : 0.5f;
         int moodBits = BitConverter.SingleToInt32Bits(curMood);
         int ver = FastStatCache.GetThingVersion(pawn);
+        ushort epoch = FastStatCache.GlobalEpoch;
+        bool blocked = ms.mentalStateHandler.MentalBreaksBlocked();
         bool hasTick = FieldAccess.TryGetPlayingTicks(out int ticksGame);
         ref MoodThreshFastSlot mSlot = ref MoodThreshCache[pawn.thingIDNumber & 4095];
         if (hasTick &&
             mSlot.PawnId == pawn.thingIDNumber &&
             mSlot.Version == ver &&
+            mSlot.Epoch == epoch &&
+            mSlot.Blocked == blocked &&
             mSlot.MoodBits == moodBits &&
             FieldAccess.IsTickValid(ticksGame, mSlot.ExpireTick, 120))
         {
@@ -1453,7 +1681,7 @@ public static class OverlayAndSpeedPatches
 
         float minor = pawn.GetStatValue(StatDefOf.MentalBreakThreshold);
         MoodThreshold computed;
-        if (curMood >= minor || ms.mentalStateHandler.MentalBreaksBlocked())
+        if (curMood >= minor || blocked)
         {
             computed = MoodThreshold.None;
         }
@@ -1474,6 +1702,8 @@ public static class OverlayAndSpeedPatches
         {
             mSlot.PawnId = pawn.thingIDNumber;
             mSlot.Version = ver;
+            mSlot.Epoch = epoch;
+            mSlot.Blocked = blocked;
             mSlot.MoodBits = moodBits;
             mSlot.ExpireTick = ticksGame + 120;
             mSlot.Result = computed;
@@ -1501,16 +1731,50 @@ public static class OverlayAndSpeedPatches
         }
     }
 
+    public static void OnRoleSingleRecachePrefix(Precept_RoleSingle __instance, out (bool active, Pawn pawn) __state)
+    {
+        __state = __instance != null ? (__instance.Active, __instance.ChosenPawnValue) : default;
+    }
+
+    public static void OnRoleSingleRecachePostfix(Precept_RoleSingle __instance, (bool active, Pawn pawn) __state)
+    {
+        if (__instance != null && (__instance.Active != __state.active || !ReferenceEquals(__instance.ChosenPawnValue, __state.pawn)))
+        {
+            BumpRoleEpoch();
+            if (__state.pawn != null) FastStatCache.BumpThingVersion(__state.pawn);
+            Pawn cur = __instance.ChosenPawnValue;
+            if (cur != null && !ReferenceEquals(cur, __state.pawn)) FastStatCache.BumpThingVersion(cur);
+        }
+    }
+
+    public static void OnRoleMultiRecachePrefix(Precept_RoleMulti __instance, out (bool active, int count) __state)
+    {
+        __state = __instance != null ? (__instance.Active, __instance.chosenPawns?.Count ?? 0) : default;
+    }
+
+    public static void OnRoleMultiRecachePostfix(Precept_RoleMulti __instance, (bool active, int count) __state)
+    {
+        if (__instance != null && (__instance.Active != __state.active || (__instance.chosenPawns?.Count ?? 0) != __state.count))
+        {
+            BumpRoleEpoch();
+        }
+    }
+
     public static void OnRoleRecached() => BumpRoleEpoch();
 
     public static void OnPawnIdeoChanged(Pawn_IdeoTracker __instance)
     {
-        BumpRoleEpoch();
+        BumpRoleEpochOnly();
         Pawn pawn = __instance != null ? AccessPawnFromIdeoTracker(__instance) : null;
         if (pawn != null)
         {
             FastStatCache.BumpThingVersion(pawn);
             FastPawnTickPatches.InvalidatePawnWorkTags(pawn);
+        }
+        else
+        {
+            FastPawnTickPatches.InvalidateAllWorkTags();
+            FastStatCache.BumpGlobalEpoch();
         }
     }
 
@@ -1567,7 +1831,14 @@ public static class OverlayAndSpeedPatches
         float alpha = bar.GetEntryRectAlpha(rect);
         bool showMood = Prefs.VisibleMood && colonist.needs?.mood != null && colonist.mindState.mentalBreaker.CanDoRandomMentalBreaks && !colonist.Dead && !colonist.Downed;
         MoodThreshold moodThreshold = MoodThreshold.None;
-        CurrentMoodThresholdForPrefix(colonist, ref moodThreshold);
+        if (_hasExternalMoodThreshPatch)
+        {
+            moodThreshold = MoodThresholdExtensions.CurrentMoodThresholdFor(colonist);
+        }
+        else
+        {
+            CurrentMoodThresholdForPrefix(colonist, ref moodThreshold);
+        }
         Color moodColor = moodThreshold != MoodThreshold.None ? moodThreshold.GetColor() : Color.clear;
         moodColor.a *= alpha;
 
@@ -1745,10 +2016,11 @@ public static class OverlayAndSpeedPatches
             int mIdx = cMap.Index;
             if ((uint)mIdx < (uint)MapCaravanLordCheckTick.Length)
             {
-                if (MapCaravanLordCheckTick[mIdx] != curTicks)
+                var lords = cMap.lordManager?.lords;
+                int lordStamp = (curTicks * 397) ^ (Time.frameCount << 12) ^ ((lords?.Count ?? 0) + 1);
+                if (MapCaravanLordCheckTick[mIdx] != lordStamp)
                 {
                     bool anyForming = false;
-                    var lords = cMap.lordManager?.lords;
                     if (lords != null)
                     {
                         for (int l = 0; l < lords.Count; l++)
@@ -1761,7 +2033,7 @@ public static class OverlayAndSpeedPatches
                         }
                     }
                     MapHasCaravanLord[mIdx] = anyForming;
-                    MapCaravanLordCheckTick[mIdx] = curTicks;
+                    MapCaravanLordCheckTick[mIdx] = lordStamp;
                 }
                 checkFormCaravan = MapHasCaravanLord[mIdx];
             }
@@ -1919,7 +2191,7 @@ public static class OverlayAndSpeedPatches
 
     public static bool IsBurningThingPrefix(Thing t, ref bool __result)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || t == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _hasExternalIsBurningPatch || t == null) return true;
         if (t.Destroyed || !t.Spawned)
         {
             __result = false;
@@ -1929,7 +2201,7 @@ public static class OverlayAndSpeedPatches
         if (map != null && FieldAccess.TryGetPlayingTicks(out int ticksGame))
         {
             MapSpatialCache.MapData data = MapSpatialCache.GetOrCreate(map);
-            if (data != null && data.PreparedTick == ticksGame && data.FireCount == 0)
+            if (data != null && data.PreparedTick == ticksGame && !data.FireCountDirty && data.FireCount == 0)
             {
                 __result = false;
                 return false;
@@ -1941,7 +2213,7 @@ public static class OverlayAndSpeedPatches
     public static bool IdeoGetRolePrefix(Ideo __instance, Pawn p, ref Precept_Role __result, out bool __state)
     {
         __state = false;
-        if (!RimTurboMod.Settings.enableOptimizations || __instance == null || p == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _hasExternalIdeoGetRolePatch || __instance == null || p == null) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         int curEpoch = System.Threading.Volatile.Read(ref _roleEpoch);
@@ -1991,15 +2263,133 @@ public static class OverlayAndSpeedPatches
         }
     }
 
+    private static FieldInfo _fiTexPannerPan;
+    private static FieldInfo _fiTexPannerMat;
+    private static FieldInfo _fiTexPannerPropId;
+    private static readonly int ShaderIdMainTex = Shader.PropertyToID("_MainTex");
+    private static readonly int ShaderIdMainTex2 = Shader.PropertyToID("_MainTex2");
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "worldPan1")]
+    private static extern ref Vector2 WeatherDualPan1(WeatherOverlayDualPanner instance);
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "worldPan2")]
+    private static extern ref Vector2 WeatherDualPan2(WeatherOverlayDualPanner instance);
+
+    public static void BeginVisualTickRateClampPrefix()
+    {
+        _clampVisualTickRateDepth++;
+    }
+
+    public static Exception EndVisualTickRateClampFinalizer(Exception __exception)
+    {
+        if (_clampVisualTickRateDepth > 0)
+        {
+            _clampVisualTickRateDepth--;
+        }
+        return __exception;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static bool WrapUvVector(ref Vector2 v)
+    {
+        bool changed = false;
+        if (!float.IsFinite(v.x) || Mathf.Abs(v.x) >= 16f)
+        {
+            v.x = float.IsFinite(v.x) ? (v.x % 1f) : 0f;
+            changed = true;
+        }
+        if (!float.IsFinite(v.y) || Mathf.Abs(v.y) >= 16f)
+        {
+            v.y = float.IsFinite(v.y) ? (v.y % 1f) : 0f;
+            changed = true;
+        }
+        return changed;
+    }
+
+    public static void WeatherDualPannerWrapPostfix(WeatherOverlayDualPanner __instance)
+    {
+        if (__instance == null) return;
+        Material mat = __instance.worldOverlayMat;
+        ref Vector2 p1 = ref WeatherDualPan1(__instance);
+        if (WrapUvVector(ref p1) && mat != null)
+        {
+            mat.SetTextureOffset(ShaderIdMainTex, p1);
+        }
+        ref Vector2 p2 = ref WeatherDualPan2(__instance);
+        if (WrapUvVector(ref p2) && mat != null && mat.HasProperty(ShaderIdMainTex2))
+        {
+            mat.SetTextureOffset(ShaderIdMainTex2, p2);
+        }
+    }
+
+    public static void TexturePannerWrapPostfix(object __instance)
+    {
+        if (__instance == null || _fiTexPannerPan == null) return;
+        Vector2 pan = (Vector2)_fiTexPannerPan.GetValue(__instance);
+        if (WrapUvVector(ref pan))
+        {
+            _fiTexPannerPan.SetValue(__instance, pan);
+            if (_fiTexPannerMat?.GetValue(__instance) is Material mat && _fiTexPannerPropId != null)
+            {
+                int propId = (int)_fiTexPannerPropId.GetValue(__instance);
+                mat.SetTextureOffset(propId, pan);
+            }
+        }
+    }
+
     public static void TickRateMultiplierPostfix(TickManager __instance, ref float __result)
     {
+        if (_clampVisualTickRateDepth > 0)
+        {
+            if (__result > 15f)
+            {
+                __result = 15f;
+            }
+            return;
+        }
+
         // Do not interfere when benchmark runner controls UltraSpeedBoost directly
         if (RimTurboMod.BenchMode != null) return;
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableUncappedSpeed4) return;
 
-        if (__instance.CurTimeSpeed == TimeSpeed.Ultrafast && !__instance.slower.ForcedNormalSpeed && __result >= 15f && __result < 1000f)
+        if (__instance.CurTimeSpeed == TimeSpeed.Ultrafast && !__instance.slower.ForcedNormalSpeed)
         {
-            __result = 20000f;
+            // When another speed mod (e.g. Smart Speed) patches TickRateMultiplier, respect custom user Speed 4 settings
+            // and only uncap when still at vanilla/default 15x!
+            if (_hasExternalTickRateMultiplierPatch)
+            {
+                if (Mathf.Approximately(__result, 15f))
+                {
+                    __result = 20000f;
+                }
+            }
+            else if (__result >= 15f && __result < 1000f)
+            {
+                __result = 20000f;
+            }
+        }
+    }
+
+    public static void OnSpeed4ForceSlowdownPostfix()
+    {
+        if (RimTurboMod.BenchMode != null) return;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableUncappedSpeed4) return;
+        TickManager tm = Find.TickManager;
+        if (tm != null && tm.CurTimeSpeed == TimeSpeed.Ultrafast)
+        {
+            FieldAccess.TickManagerRealTimeToTickThrough(tm) = 0f;
+        }
+    }
+
+    public static void OnSpeed4ReceiveLetterPostfix(Letter let, int delayTicks)
+    {
+        if (RimTurboMod.BenchMode != null) return;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableUncappedSpeed4) return;
+        if (delayTicks > 0 || let == null || !let.CanShowInLetterStack) return;
+        TickManager tm = Find.TickManager;
+        if (tm != null && tm.CurTimeSpeed == TimeSpeed.Ultrafast)
+        {
+            FieldAccess.TickManagerRealTimeToTickThrough(tm) = 0f;
         }
     }
 

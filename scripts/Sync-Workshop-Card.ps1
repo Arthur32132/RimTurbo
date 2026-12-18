@@ -4,7 +4,8 @@ param(
     [switch]$SkipBuild,
     [string]$ChangeNote = "",
     [string]$ChangeNoteFile = "",
-    [string]$ModRoot = ""
+    [string]$ModRoot = "",
+    [string]$RimWorldRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,7 +18,11 @@ if ([string]::IsNullOrWhiteSpace($ModRoot)) {
     $ModRoot = Split-Path -Path $PSScriptRoot -Parent
 }
 $ModRoot = [System.IO.Path]::GetFullPath($ModRoot.TrimEnd('\', '/'))
-$rwRoot = [System.IO.Path]::GetFullPath((Join-Path $ModRoot "..\.."))
+$rwRoot = if (-not [string]::IsNullOrWhiteSpace($RimWorldRoot)) {
+    [System.IO.Path]::GetFullPath($RimWorldRoot.TrimEnd('\', '/'))
+} else {
+    [System.IO.Path]::GetFullPath((Join-Path $ModRoot "..\.."))
+}
 
 if (-not [string]::IsNullOrWhiteSpace($ChangeNoteFile)) {
     $resolvedNotePath = if ([System.IO.Path]::IsPathRooted($ChangeNoteFile)) {

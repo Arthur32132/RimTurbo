@@ -21,6 +21,7 @@ public static class DeepTickProfiler
     private static readonly long[] TotalStopwatchTicks = new long[MaxProbes];
     private static readonly long[] TotalCalls = new long[MaxProbes];
     private static int _probeCount;
+    private static bool _installed;
     private static volatile bool _recording;
 
     private static readonly ConcurrentDictionary<string, (long ticks, long calls)> StatTimings = new();
@@ -81,6 +82,8 @@ public static class DeepTickProfiler
 
     public static void Install(Harmony harmony)
     {
+        if (_installed) return;
+        _installed = true;
         Log.Message("[RimTurbo Profiler] Installing deep tick & frame subsystem probes...");
 
         // Top-level Tick & Frame
@@ -246,7 +249,6 @@ public static class DeepTickProfiler
         MethodInfo statGetValThing = AccessTools.Method(typeof(StatWorker), "GetValue", new[] { typeof(Thing), typeof(bool), typeof(int) });
         if (statGetValThing != null)
         {
-            RegisterProbeName("StatWorker.GetValue(Thing)");
             AddProbeMethod(harmony, statGetValThing, "StatWorker.GetValue(Thing)");
         }
 
@@ -258,11 +260,9 @@ public static class DeepTickProfiler
 
     private static int RegisterProbeName(string name)
     {
+        if (_probeCount >= MaxProbes) return -1;
         int id = _probeCount++;
-        if (id < MaxProbes)
-        {
-            ProbeNames[id] = name;
-        }
+        ProbeNames[id] = name;
         return id;
     }
 
@@ -284,8 +284,9 @@ public static class DeepTickProfiler
 
     private static void AddProbeMethod(Harmony harmony, MethodInfo method, string label)
     {
-        if (_probeCount >= MaxProbes - 1 || MethodToProbeId.ContainsKey(method)) return;
+        if (_probeCount >= MaxProbes || MethodToProbeId.ContainsKey(method)) return;
         int id = RegisterProbeName(label);
+        if (id < 0) return;
         MethodToProbeId[method] = id;
 
         _prefixTemplate ??= AccessTools.Method(typeof(DeepTickProfiler), nameof(GenericPrefix));
@@ -565,7 +566,11 @@ public static class DeepTickProfiler
         AppendTimingTable(sb, "WorldComponentTick Breakdown", WorldCompTimings, ticksToMs, measuredGameTicks, tickDenomMs);
         AppendTimingTable(sb, "QuestPartActivable.QuestPartTick Breakdown", QuestPartTimings, ticksToMs, measuredGameTicks, tickDenomMs);
 
-        Directory.CreateDirectory(Path.GetDirectoryName(outputPath));
+        string outDir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrEmpty(outDir))
+        {
+            Directory.CreateDirectory(outDir);
+        }
         File.WriteAllText(outputPath, sb.ToString(), Encoding.UTF8);
         Log.Message($"[RimTurbo Profiler] Wrote profile report to {outputPath}");
     }

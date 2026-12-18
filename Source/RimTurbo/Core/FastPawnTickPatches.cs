@@ -282,7 +282,10 @@ public static class FastPawnTickPatches
     private static volatile bool _extNeedRestInterval;
     private static volatile bool _extNeedOutdoorsInterval;
     private static volatile bool _extNeedMoodInterval;
+    private static volatile bool _extNeedInterval;
     private static volatile bool _extNeedIsFrozen;
+    private static volatile bool _extCanInitiateRandomInteraction;
+    private static volatile bool _extCanReceiveRandomInteraction;
     private static volatile bool _extRecentMemoryInterval;
     private static volatile bool _extBuildingBlocksPawn;
     private static volatile bool _certaintyCurveHasNegative;
@@ -295,8 +298,23 @@ public static class FastPawnTickPatches
     private static volatile bool _extAttackStaticIntervalFastPath;
     private static volatile bool _extPawnTickIntervalAnyPatch;
     private static volatile bool _anyExtIntervalWorkerBlockingPatch;
+    private static volatile bool _extPatherCellTransition;
+    private static volatile bool _extPatherAtDestOrNeedNewPath;
+    private static volatile bool _extTryCreateThought;
+    private static volatile bool _extCanGetThought;
+    private static volatile bool _extThoughtWorkerCurrentState;
+    private static volatile bool _extBleedRateTotal;
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CurrentStateInternal")]
+    private static extern ThoughtState CallThoughtCurrentStateInternal(ThoughtWorker worker, Pawn p);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "cachedBleedRate")]
+    private static extern ref float HediffSetCachedBleedRate(HediffSet set);
 
     internal static bool HasExternalCheckCurrentToilEndOrFail => _extCheckCurrentToilEndOrFail;
+    internal static bool HasExternalPatherCellTransitionPatch => _extPatherCellTransition;
+    internal static bool HasExternalPatherAtDestOrNeedNewPathPatch => _extPatherAtDestOrNeedNewPath;
+    internal static bool HasExternalSituationalThoughtCreationPatch => _extTryCreateThought || _extCanGetThought;
 
     internal static bool HasExternalParallelBlockingTickPatch =>
         _extPawnTickAnyPatch || FastThingCompPatches.HasExternalThingWithCompsTick || _extPatherTick || _extStanceTrackerTick || _extStunHandlerTick || _extStaggerHandlerTick || _extJobTrackerTick || _extCheckCurrentToilEndOrFail;
@@ -310,13 +328,20 @@ public static class FastPawnTickPatches
         _extUpdateMoodTranspiler = ModCompatibility.HasExternalTranspiler(_miUpdateAllMoodThoughts);
         _extTotalMoodTranspiler = ModCompatibility.HasExternalTranspiler(_miTotalMoodOffset);
         _extCheckCurrentToilEndOrFail = ModCompatibility.HasExternalHarmonyPatch(_miCheckCurrentToilEndOrFail);
-        _extThingOwnerDoTick = ModCompatibility.HasExternalHarmonyPatch(_miThingOwnerDoTick);
+        _extThingOwnerDoTick =
+            ModCompatibility.HasExternalHarmonyPatch(_miThingOwnerDoTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Thing), nameof(Thing.DoTick)));
         _extPawnGetChildHolders = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn), nameof(Pawn.GetChildHolders)));
         _extCombinedDisabledWorkTags = ModCompatibility.HasExternalHarmonyPatch(_miCombinedDisabledWorkTags);
         _extJobTrackerFinalizeTick = ModCompatibility.HasExternalHarmonyPatch(_miJobTrackerFinalizeTick);
         _extTryInteractRandomly = ModCompatibility.HasExternalHarmonyPatch(_miTryInteractRandomly);
         _extDetermineConstThinkTree = ModCompatibility.HasExternalHarmonyPatch(_miDetermineConstThinkTree);
-        _extCostToMoveIntoCell = ModCompatibility.HasExternalHarmonyPatch(_miCostToMoveIntoCell);
+        _extCostToMoveIntoCell =
+            ModCompatibility.HasExternalHarmonyPatch(_miCostToMoveIntoCell) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn), "TicksPerMove", new[] { typeof(bool) })) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Verse.AI.PathGrid), nameof(Verse.AI.PathGrid.CalculatedCostAt))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building), nameof(Building.PathWalkCostFor))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "GetPawnCellBaseCostOverride"));
         _extComfyTempRange = ModCompatibility.HasExternalHarmonyPatch(_miComfyTempRange);
 
         _extPatherTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), nameof(Pawn_PathFollower.PatherTick)));
@@ -336,11 +361,23 @@ public static class FastPawnTickPatches
         _extStunHandlerTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(StunHandler), nameof(StunHandler.StunHandlerTick)));
         _extStaggerHandlerTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(StaggerHandler), nameof(StaggerHandler.StaggerHandlerTick)));
         _extJobTrackerTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.JobTrackerTick)));
-        _extHealthTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_HealthTracker), nameof(Pawn_HealthTracker.HealthTick)));
+        _extHealthTick =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_HealthTracker), nameof(Pawn_HealthTracker.HealthTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Hediff), nameof(Hediff.Tick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Hediff), nameof(Hediff.PostTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(HediffWithComps), nameof(HediffWithComps.PostTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(HediffComp), nameof(HediffComp.CompPostTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(HediffComp_TendDuration), nameof(HediffComp_TendDuration.CompPostTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(HediffComp_Disappears), nameof(HediffComp_Disappears.CompPostTick)));
         _extEquipmentTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_EquipmentTracker), nameof(Pawn_EquipmentTracker.EquipmentTrackerTick)));
-        _extAbilitiesTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_AbilityTracker), nameof(Pawn_AbilityTracker.AbilitiesTick)));
+        _extAbilitiesTick =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_AbilityTracker), nameof(Pawn_AbilityTracker.AbilitiesTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Ability), nameof(Ability.AbilityTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(AbilityComp), nameof(AbilityComp.CompTick)));
         _extInventoryTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_InventoryTracker), nameof(Pawn_InventoryTracker.InventoryTrackerTick)));
-        _extGeneTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.GeneTrackerTick)));
+        _extGeneTick =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.GeneTrackerTick))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Gene), nameof(Gene.Tick)));
         _extMutantTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_MutantTracker), nameof(Pawn_MutantTracker.MutantTrackerTick)));
         _extEffectersTick = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(PawnRenderer), nameof(PawnRenderer.EffectersTick)));
 
@@ -350,7 +387,13 @@ public static class FastPawnTickPatches
             _extGeneTick || _extMutantTick || _extEffectersTick;
 
         _extJobInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.JobTrackerTickInterval)));
-        _extHealthInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_HealthTracker), nameof(Pawn_HealthTracker.HealthTickInterval)));
+        _extHealthInterval =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_HealthTracker), nameof(Pawn_HealthTracker.HealthTickInterval))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Hediff), nameof(Hediff.TickInterval))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Hediff), nameof(Hediff.PostTickInterval))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(HediffWithComps), nameof(HediffWithComps.PostTickInterval))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(HediffComp), nameof(HediffComp.CompPostTickInterval))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(HediffComp_Infecter), nameof(HediffComp_Infecter.CompPostTickInterval)));
         _extMindStateInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_MindState), nameof(Pawn_MindState.MindStateTickInterval)));
         _extCarryHandsInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_CarryTracker), nameof(Pawn_CarryTracker.CarryHandsTickInterval)));
         _extInfectionInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_InfectionVectorTracker), nameof(Pawn_InfectionVectorTracker.InfectionTickInterval)));
@@ -370,7 +413,9 @@ public static class FastPawnTickPatches
         _extPsychicInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PsychicEntropyTracker), nameof(Pawn_PsychicEntropyTracker.PsychicEntropyTrackerTickInterval)));
         _extGuestInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_GuestTracker), nameof(Pawn_GuestTracker.GuestTrackerTickInterval)));
         _extIdeoInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_IdeoTracker), nameof(Pawn_IdeoTracker.IdeoTrackerTickInterval)));
-        _extGeneInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.GeneTrackerTickInterval)));
+        _extGeneInterval =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_GeneTracker), nameof(Pawn_GeneTracker.GeneTrackerTickInterval))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Gene), nameof(Gene.TickInterval)));
         _extRoyaltyInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_RoyaltyTracker), nameof(Pawn_RoyaltyTracker.RoyaltyTrackerTickInterval)));
         _extStyleInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_StyleTracker), nameof(Pawn_StyleTracker.StyleTrackerTickInterval)));
         _extStyleObserverInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_StyleObserverTracker), nameof(Pawn_StyleObserverTracker.StyleObserverTickInterval)));
@@ -392,13 +437,48 @@ public static class FastPawnTickPatches
         _extNeedMoodInterval =
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Need_Mood), nameof(Need_Mood.NeedInterval))) ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Need_Seeker), nameof(Need_Seeker.NeedInterval)));
+        _extNeedInterval =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Need_Seeker), nameof(Need_Seeker.NeedInterval))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Need), nameof(Need.NeedInterval)));
         _extNeedIsFrozen =
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Need), "IsFrozen")) ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Need_Food), "IsFrozen"));
+        bool extIsInteractionBlocked = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(PawnUtility), nameof(PawnUtility.IsInteractionBlocked)));
+        _extCanInitiateRandomInteraction =
+            extIsInteractionBlocked ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(JobDriver), nameof(JobDriver.DesiredSocialMode))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(SocialInteractionUtility), nameof(SocialInteractionUtility.CanInitiateRandomInteraction))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(SocialInteractionUtility), nameof(SocialInteractionUtility.CanInitiateInteraction)));
+        _extCanReceiveRandomInteraction =
+            extIsInteractionBlocked ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(SocialInteractionUtility), nameof(SocialInteractionUtility.CanReceiveRandomInteraction))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(SocialInteractionUtility), nameof(SocialInteractionUtility.CanReceiveInteraction)));
         _extRecentMemoryInterval = ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(PawnRecentMemory), nameof(PawnRecentMemory.RecentMemoryInterval)));
         _extBuildingBlocksPawn =
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building), nameof(Building.BlocksPawn))) ||
-            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building_Door), nameof(Building_Door.BlocksPawn)));
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building_Door), nameof(Building_Door.BlocksPawn))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Building_Door), nameof(Building_Door.PawnCanOpen), new[] { typeof(Pawn) }));
+        _extPatherAtDestOrNeedNewPath =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "AtDestinationPosition")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "NeedNewPath"));
+        _extPatherCellTransition =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "TryEnterNextPathCell")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn_PathFollower), "SetupMoveIntoNextCell")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Pawn), "TicksPerMove", new[] { typeof(bool) })) ||
+            _extPatherAtDestOrNeedNewPath ||
+            _extBuildingBlocksPawn;
+        _extTryCreateThought =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(SituationalThoughtHandler), "TryCreateThought", new[] { typeof(ThoughtDef) }));
+        _extCanGetThought =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThoughtUtility), nameof(ThoughtUtility.CanGetThought), new[] { typeof(Pawn), typeof(ThoughtDef), typeof(bool) })) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThoughtUtility), nameof(ThoughtUtility.CanGetThought), new[] { typeof(Pawn), typeof(ThoughtDef) }));
+        _extThoughtWorkerCurrentState =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThoughtWorker), nameof(ThoughtWorker.CurrentState), new[] { typeof(Pawn) })) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThoughtWorker), "PostProcessedState", new[] { typeof(ThoughtState) }));
+        _extBleedRateTotal =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(HediffSet), nameof(HediffSet.BleedRateTotal))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Hediff), nameof(Hediff.BleedRate))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Hediff_Injury), nameof(Hediff.BleedRate)));
         BuildingOverridesBlocksPawnCache.Clear();
         RefreshCertaintyCurveSign();
 
@@ -413,7 +493,11 @@ public static class FastPawnTickPatches
             extTryStartAttack ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(JobDriver_Wait), "MakeNewToils")) ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(JobDriver_Wait), nameof(JobDriver_Wait.DecorateWaitToil))) ||
-            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(JobDriver_Wait), "CheckForAutoAttack"));
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(JobDriver_Wait), "CheckForAutoAttack")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(CompEquippable), nameof(CompEquippable.PrimaryVerb))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(VerbTracker), nameof(VerbTracker.PrimaryVerb))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(Verb), nameof(Verb.Available))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Verb), nameof(Verb.EffectiveRange)));
         _extAttackStaticIntervalFastPath =
             extTryStartAttack ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(JobDriver_AttackStatic), "MakeNewToils"));
@@ -421,6 +505,11 @@ public static class FastPawnTickPatches
         _anyExtIntervalWorkerBlockingPatch =
             _extPawnTickIntervalAnyPatch || _extPawnTickIntervalTranspiler ||
             FastThingCompPatches.HasExternalThingWithCompsTickInterval ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.Suspended))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Pawn), nameof(Pawn.Suspended))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(WorldPawns), nameof(WorldPawns.Contains), new[] { typeof(Pawn) })) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(WorldPawns), nameof(WorldPawns.GetSituation), new[] { typeof(Pawn) })) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(InfectionPathway), nameof(InfectionPathway.TickInterval), new[] { typeof(int) })) ||
             _extJobInterval || _extHealthInterval || _extMindStateInterval || _extCarryHandsInterval ||
             _extInfectionInterval || _extNeedsInterval || _extApparelInterval || _extInteractionsInterval ||
             _extCallInterval || _extSkillsInterval || _extDraftInterval || _extRelationsInterval ||
@@ -585,6 +674,16 @@ public static class FastPawnTickPatches
             harmony.Patch(disabledWorkChanged,
                 postfix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(OnDisabledWorkTypesChanged)));
         }
+        var changeKind = AccessTools.Method(typeof(Pawn), nameof(Pawn.ChangeKind));
+        if (changeKind != null)
+        {
+            harmony.Patch(changeKind, postfix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(OnDisabledWorkTypesChanged)));
+        }
+        var recalcLifeStage = AccessTools.Method(typeof(Pawn_AgeTracker), "RecalculateLifeStageIndex");
+        if (recalcLifeStage != null)
+        {
+            harmony.Patch(recalcLifeStage, postfix: new HarmonyMethod(typeof(FastPawnTickPatches), nameof(OnAgeLifeStageRecalculated)));
+        }
 
         // 9. Fast 6-cell spatial pre-filter for Pawn_InteractionsTracker.TryInteractRandomly
         _miTryInteractRandomly = AccessTools.Method(typeof(Pawn_InteractionsTracker), "TryInteractRandomly");
@@ -627,7 +726,8 @@ public static class FastPawnTickPatches
         if (!RimTurboMod.Settings.enableOptimizations ||
             !RimTurboMod.Settings.enableStatCaching ||
             _extComfyTempRange ||
-            FastStatCache.HasExternalStatWorkerPatch ||
+            FastStatCache.HasExternalOuterStatPatch ||
+            FastStatCache.HasExternalUncacheableStatPatch ||
             p == null)
         {
             if (shouldDefer) throw ParallelPreTickEngine.DeferToMainThreadSignal;
@@ -693,6 +793,7 @@ public static class FastPawnTickPatches
 
         Map map = pawn.Map;
         if (map == null || !FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
+        if (map.pathing?.For(pawn)?.pathGrid?.GetType() != typeof(Verse.AI.PathGrid)) return true;
 
         int cIdx = map.cellIndices.CellToIndex(c);
         if ((uint)cIdx >= (uint)map.Area) return true;
@@ -795,7 +896,7 @@ public static class FastPawnTickPatches
         {
             num += (int)edifice.PathWalkCostFor(pawn);
         }
-        if (terrain.tags != null && pawn.kindDef.moveSpeedFactorByTerrainTag != null && pawn.kindDef.moveSpeedFactorByTerrainTag.Count > 0)
+        if (terrain.tags != null && pawn.kindDef?.moveSpeedFactorByTerrainTag != null && pawn.kindDef.moveSpeedFactorByTerrainTag.Count > 0)
         {
             List<string> tags = terrain.tags;
             var factorMap = pawn.kindDef.moveSpeedFactorByTerrainTag;
@@ -893,7 +994,7 @@ public static class FastPawnTickPatches
                 }
                 if (pawn.Faction == Faction.OfPlayer &&
                     !data.HasAlwaysFlee &&
-                    !pawn.IsSlave)
+                    (!pawn.IsSlave || !ModsConfig.IdeologyActive || !SlaveRebellionUtility.IsRebelling(pawn)))
                 {
                     if (data.PlayerHasZeroHostiles)
                     {
@@ -941,17 +1042,27 @@ public static class FastPawnTickPatches
             {
                 return true;
             }
-            if (pawn.Faction == Faction.OfPlayer && pawn.playerSettings?.Master == null)
+            if (pawn.Faction == Faction.OfPlayer)
             {
-                if (pawn.Map.IsPlayerHome || data.PlayerHasZeroHostiles)
+                Pawn master = pawn.playerSettings?.RespectedMaster;
+                bool canSkipForMaster = master == null ||
+                                        (master.Spawned &&
+                                         (!pawn.playerSettings.followDrafted || !master.Drafted) &&
+                                         (!pawn.playerSettings.followFieldwork || master.mindState?.lastJobTag != JobTag.Fieldwork) &&
+                                         pawn.CurJobDef != JobDefOf.Follow &&
+                                         pawn.CurJobDef != JobDefOf.FollowClose);
+                if (canSkipForMaster)
                 {
-                    return true;
-                }
-                IntVec3 aPos = pawn.Position;
-                if (aPos.x < data.HostileMinX - 19 || aPos.x > data.HostileMaxX + 19 ||
-                    aPos.z < data.HostileMinZ - 19 || aPos.z > data.HostileMaxZ + 19)
-                {
-                    return true;
+                    if (pawn.Map.IsPlayerHome || data.PlayerHasZeroHostiles)
+                    {
+                        return true;
+                    }
+                    IntVec3 aPos = pawn.Position;
+                    if (aPos.x < data.HostileMinX - 19 || aPos.x > data.HostileMaxX + 19 ||
+                        aPos.z < data.HostileMinZ - 19 || aPos.z > data.HostileMaxZ + 19)
+                    {
+                        return true;
+                    }
                 }
             }
         }
@@ -982,6 +1093,22 @@ public static class FastPawnTickPatches
         }
     }
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "pawn")]
+    private static extern ref Pawn AgeTrackerPawnField(Pawn_AgeTracker tracker);
+
+    public static void OnAgeLifeStageRecalculated(Pawn_AgeTracker __instance)
+    {
+        if (__instance != null)
+        {
+            Pawn p = AgeTrackerPawnField(__instance);
+            if (p != null)
+            {
+                InvalidatePawnWorkTags(p);
+                FastStatCache.BumpThingVersion(p);
+            }
+        }
+    }
+
     public static bool TryInteractRandomlyPrefix(Pawn_InteractionsTracker __instance, ref bool __result)
     {
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || ModCompatibility.MultiFloorSingleMapActive || _extTryInteractRandomly || __instance == null)
@@ -1003,8 +1130,63 @@ public static class FastPawnTickPatches
             return true;
         }
 
+        Map map = pawn.Map;
         IntVec3 root = pawn.Position;
-        IReadOnlyList<Pawn> allPawns = pawn.Map.mapPawns.AllPawnsSpawned;
+        MapSpatialCache.MapData mapData = MapSpatialCache.GetOrCreate(map);
+        if (mapData != null && FieldAccess.TryGetPlayingTicks(out int ticksGame) && mapData.PreparedTick == ticksGame && root.InBounds(map))
+        {
+            byte[] counts = mapData.PawnCountPerCell;
+            int sx = map.Size.x;
+            int sz = map.Size.z;
+            int rx = root.x;
+            int rz = root.z;
+            int rootIdx = rz * sx + rx;
+            int zMin = rz - 6; if (zMin < 0) zMin = 0;
+            int zMax = rz + 6; if (zMax >= sz) zMax = sz - 1;
+            int xMin = rx - 6; if (xMin < 0) xMin = 0;
+            int xMax = rx + 6; if (xMax >= sx) xMax = sx - 1;
+
+            ThingGrid thingGrid = map.thingGrid;
+            bool checkRecipient = !_extCanReceiveRandomInteraction;
+            bool foundCandidate = false;
+
+            // Cross-faction-safe 6-cell circle scan: NEVER filters by other.Faction == pawn.Faction!
+            for (int z = zMin; z <= zMax && !foundCandidate; z++)
+            {
+                int dz = z - rz;
+                int remSq = 36 - dz * dz;
+                int row = z * sx;
+                for (int x = xMin; x <= xMax; x++)
+                {
+                    int dx = x - rx;
+                    if (dx * dx > remSq) continue;
+                    int cellIdx = row + x;
+                    byte cnt = counts[cellIdx];
+                    if (cellIdx == rootIdx ? cnt <= 1 : cnt == 0) continue;
+
+                    List<Thing> things = thingGrid.ThingsListAtFast(cellIdx);
+                    for (int k = 0; k < things.Count; k++)
+                    {
+                        if (things[k] is Pawn other && other != pawn &&
+                            (!checkRecipient || (other.RaceProps.Humanlike && !other.Downed && !other.InAggroMentalState && other.Awake())))
+                        {
+                            foundCandidate = true;
+                            break;
+                        }
+                    }
+                    if (foundCandidate) break;
+                }
+            }
+
+            if (!foundCandidate)
+            {
+                __result = false;
+                return false;
+            }
+            return true;
+        }
+
+        IReadOnlyList<Pawn> allPawns = map.mapPawns.AllPawnsSpawned;
         bool anyWithin6 = false;
         for (int i = 0; i < allPawns.Count; i++)
         {
@@ -1027,7 +1209,7 @@ public static class FastPawnTickPatches
     // --- Fused Single-Pass Pawn.Tick() & Pawn.TickInterval(int) ---
     public static bool PawnTickPrefix(Pawn __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPawnTickTranspiler || FastThingCompPatches.HasExternalThingWithCompsTick || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPawnTickTranspiler || FastThingCompPatches.HasExternalThingWithCompsTick || __instance == null || __instance.GetType() != typeof(Pawn)) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         ExecuteFusedPawnTick(__instance, ticksGame);
@@ -1036,7 +1218,7 @@ public static class FastPawnTickPatches
 
     public static bool PawnTickIntervalPrefix(Pawn __instance, int delta)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPawnTickIntervalTranspiler || FastThingCompPatches.HasExternalThingWithCompsTickInterval || __instance == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || ModCompatibility.MultiFloorSingleMapActive || _extPawnTickIntervalTranspiler || FastThingCompPatches.HasExternalThingWithCompsTickInterval || __instance == null || __instance.GetType() != typeof(Pawn)) return true;
         if (!FieldAccess.TryGetPlayingTicks(out int ticksGame)) return true;
 
         ExecuteFusedPawnTickInterval(__instance, delta, ticksGame);
@@ -1261,7 +1443,7 @@ public static class FastPawnTickPatches
                     return 0;
                 }
                 Verb effVerb = pawn.equipment?.PrimaryEq?.PrimaryVerb;
-                if (effVerb == null || !effVerb.Available() || effVerb.verbProps.onlyManualCast)
+                if (effVerb == null || effVerb.GetType().Assembly != typeof(Verb).Assembly || !effVerb.Available() || effVerb.verbProps.onlyManualCast)
                 {
                     return 0;
                 }
@@ -1363,9 +1545,14 @@ public static class FastPawnTickPatches
                 }
                 else if (entry.Kind == 3) // Bleeding
                 {
-                    if (hCount > 0 && (hSet.BleedRateTotal >= 0.1f || hSet.HasHediff(entry.Giver.hediff)))
+                    if (hCount > 0)
                     {
-                        return false;
+                        // Never invoke uncached or externally-patched HediffSet.BleedRateTotal on worker threads (e.g. Isekai static Dictionary compCache race!)
+                        float cachedBleed = HediffSetCachedBleedRate(hSet);
+                        if (_extBleedRateTotal || cachedBleed < 0f || cachedBleed >= 0.1f || hSet.HasHediff(entry.Giver.hediff))
+                        {
+                            return false;
+                        }
                     }
                 }
             }
@@ -1499,13 +1686,32 @@ public static class FastPawnTickPatches
         Toil curToil,
         int delta,
         int ticksGame,
-        MapSpatialCache.MapData mapData)
+        MapSpatialCache.MapData mapData,
+        bool hasReverifiableConds = false) =>
+        TryExecutePureLocalIntervalOnWorker(pawn, driver, curToil, delta, ticksGame, mapData, hasReverifiableConds, out _, out _);
+
+    internal static bool TryExecutePureLocalIntervalOnWorker(
+        Pawn pawn,
+        JobDriver driver,
+        Toil curToil,
+        int delta,
+        int ticksGame,
+        MapSpatialCache.MapData mapData,
+        bool hasReverifiableConds,
+        out int prevLastTickFinalized,
+        out bool clearedInteractionsWant)
     {
+        prevLastTickFinalized = -1;
+        clearedInteractionsWant = false;
         if (_anyExtIntervalWorkerBlockingPatch || ModCompatibility.MultiFloorSingleMapActive) return false;
-        if (pawn == null || !pawn.Spawned || pawn.Dead || pawn.Suspended || pawn.IsWorldPawn()) return false;
+        // Canonical Spawned Pawn (pawn.Spawned && pawn.Map != null && pawn.GetType() == typeof(Pawn)):
+        // Thing.Suspended is always false when Spawned, and Pawn.SpawnSetup removes the pawn from Find.WorldPawns
+        // (and WorldPawns.PassToWorld rejects Spawned pawns), so IsWorldPawn() and Pawn.Suspended are guaranteed false
+        // without calling non-thread-safe Find.WorldPawns.GetSituation / Contains on worker threads!
+        if (pawn == null || !pawn.Spawned || pawn.Dead || pawn.GetType() != typeof(Pawn)) return false;
         if (DebugSettings.noAnimals && pawn.IsAnimal) return false;
         if (mapData == null || mapData.PreparedTick != ticksGame) return false;
-        if (!FastThingCompPatches.PawnHasNoIntervalComps(pawn)) return false;
+        if (!FastThingCompPatches.PawnHasNoIntervalComps(pawn, delta)) return false;
 
         Map map = mapData.Map;
         if (map == null || pawn.Map != map) return false;
@@ -1550,9 +1756,10 @@ public static class FastPawnTickPatches
         if (ms.inspirationHandler != null)
         {
             if (ms.inspirationHandler.Inspired) return false;
-            if (is100 && pawn.needs?.mood != null && pawn.needs.mood.CurLevel >= 0.5f && pawn.health.capacities.CanBeAwake)
+            if (is100 && pawn.needs?.mood != null && pawn.needs.mood.CurLevel >= 0.5f)
             {
-                return false;
+                if (!FastStatCache.CanReadPawnCapacityOnWorker(pawn, PawnCapacityDefOf.Consciousness)) return false;
+                if (pawn.health.capacities.CanBeAwake) return false;
             }
         }
         bool clearCloseHostiles = false;
@@ -1584,12 +1791,24 @@ public static class FastPawnTickPatches
         if (ms.enemyTarget is Pawn ep && ep.mindState != null && ep.mindState.lastCombatantTick != ticksGame) return false;
 
         if (pawn.carryTracker != null && pawn.carryTracker.CarriedThing is Pawn) return false;
-        if (!pawn.InCryptosleep && pawn.RaceProps.Humanlike && pawn.infectionVectors != null && pawn.infectionVectors.PathwaysCount > 0) return false;
+        bool doInfectionAge = false;
+        if (pawn.RaceProps.Humanlike && pawn.infectionVectors != null && pawn.infectionVectors.PathwaysCount > 0)
+        {
+            if (pawn.IsHashIntervalTick(600, delta)) return false;
+            doInfectionAge = true;
+        }
         if (pawn.showNamePromptOnTick == ticksGame) return false;
         Pawn_ApparelTracker app = pawn.apparel;
         if (app != null && (app.AnyApparelLocked || (pawn.IsColonist && pawn.IsHashIntervalTick(60000, delta)))) return false;
 
         bool isDrafted = pawn.Drafted;
+        if (hasReverifiableConds &&
+            (isDrafted ||
+             curJob.def == JobDefOf.FleeAndCower ||
+             (pawn.equipment?.Primary == null && pawn.IsFighting())))
+        {
+            return false;
+        }
         bool clearInteractionsWant = false;
         if (pawn.interactions != null)
         {
@@ -1614,9 +1833,60 @@ public static class FastPawnTickPatches
                 bool wantsRand = FieldAccess.InteractionsWantsRandom(pawn.interactions);
                 if (wantsRand)
                 {
-                    return false;
+                    if (_extCanInitiateRandomInteraction ||
+                        pawn.IsHashIntervalTick(91, delta) ||
+                        driver.GetType().Assembly != typeof(JobDriver).Assembly)
+                    {
+                        return false;
+                    }
+                    RandomSocialMode mode = driver.DesiredSocialMode();
+                    if (ms.duty != null && ms.duty.SocialModeMax < mode) mode = ms.duty.SocialModeMax;
+                    if (mode <= RandomSocialMode.Quiet)
+                    {
+                        if (hasReverifiableConds) return false;
+                        if (mode == RandomSocialMode.Quiet && is60 && ticksGame > FieldAccess.InteractionsLastTime(pawn.interactions) + 320)
+                        {
+                            return false;
+                        }
+                        clearInteractionsWant = true;
+                    }
+                    else
+                    {
+                        List<Hediff> intHds = pawn.health?.hediffSet?.hediffs;
+                        int intHdCount = intHds?.Count ?? 0;
+                        if ((mapData.FireCount > 0 && pawn.IsBurning()) ||
+                            (pawn.IsMutant && pawn.mutant.Def.incapableOfSocialInteractions) ||
+                            !pawn.ageTracker.CurLifeStage.canInitiateSocialInteraction ||
+                            (ModsConfig.AnomalyActive && intHdCount > 0 && pawn.Inhumanized()))
+                        {
+                            clearInteractionsWant = true;
+                        }
+                        else if (!FastStatCache.CanReadPawnCapacityOnWorker(pawn, PawnCapacityDefOf.Talking))
+                        {
+                            return false;
+                        }
+                        else if (!pawn.health.capacities.CapableOf(PawnCapacityDefOf.Talking))
+                        {
+                            clearInteractionsWant = true;
+                        }
+                        else if (pawn.GetLord() != null)
+                        {
+                            return false;
+                        }
+                        else if (intHdCount > 0)
+                        {
+                            for (int hi = 0; hi < intHdCount; hi++)
+                            {
+                                if (intHds[hi].def.blocksSocialInteraction)
+                                {
+                                    clearInteractionsWant = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
-                if (is60 && ticksGame > FieldAccess.InteractionsLastTime(pawn.interactions) + 320)
+                else if (is60 && ticksGame > FieldAccess.InteractionsLastTime(pawn.interactions) + 320)
                 {
                     return false;
                 }
@@ -1842,7 +2112,8 @@ public static class FastPawnTickPatches
 
         bool doRecords = pawn.records != null && pawn.IsHashIntervalTick(80, delta);
         if (doRecords &&
-            (pawn.records.GetType() != typeof(Pawn_RecordsTracker) ||
+            (hasReverifiableConds ||
+             pawn.records.GetType() != typeof(Pawn_RecordsTracker) ||
              pawn.carryTracker == null ||
              mapData.HasAnyExtraFactionQuestParts ||
              pawn.GetPosture().InBed() ||
@@ -1864,6 +2135,7 @@ public static class FastPawnTickPatches
             recentJobs.Clear();
             FieldAccess.JobsGivenRecentTicksTextual(jobs).Clear();
         }
+        prevLastTickFinalized = FieldAccess.JobTrackerLastTickFinalized(jobs);
         FieldAccess.JobTrackerLastTickFinalized(jobs) = ticksGame;
 
         if (doHealthAge)
@@ -1878,6 +2150,14 @@ public static class FastPawnTickPatches
                 {
                     hediffs[i].ageTicks += delta;
                 }
+            }
+        }
+        if (doInfectionAge)
+        {
+            Dictionary<InfectionPathwayDef, InfectionPathway> pathways = FieldAccess.InfectionTrackerPathways(pawn.infectionVectors);
+            foreach (KeyValuePair<InfectionPathwayDef, InfectionPathway> kv in pathways)
+            {
+                kv.Value?.TickInterval(delta);
             }
         }
 
@@ -1907,6 +2187,7 @@ public static class FastPawnTickPatches
         if (clearInteractionsWant)
         {
             FieldAccess.InteractionsWantsRandom(pawn.interactions) = false;
+            clearedInteractionsWant = true;
         }
         if (caller != null)
         {
@@ -1945,6 +2226,24 @@ public static class FastPawnTickPatches
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TickInterval")]
     private static extern void CallVanillaPawnTickInterval(Pawn instance, int delta);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsFastRandomInteractionInitiatorOff(Pawn pawn, MapSpatialCache.MapData mapData, bool mapPrepared)
+    {
+        if ((!mapPrepared || mapData.FireCount > 0) && pawn.IsBurning()) return true;
+        if (pawn.IsMutant && pawn.mutant.Def.incapableOfSocialInteractions) return true;
+        if (!pawn.ageTracker.CurLifeStage.canInitiateSocialInteraction) return true;
+        List<Hediff> hds = pawn.health.hediffSet.hediffs;
+        int hdCount = hds.Count;
+        if (ModsConfig.AnomalyActive && hdCount > 0 && pawn.Inhumanized()) return true;
+        if (!pawn.health.capacities.CapableOf(PawnCapacityDefOf.Talking)) return true;
+        bool hasNonEmptyBlockSources =
+            pawn.MentalStateDef != null ||
+            hdCount > 0 ||
+            (pawn.genes != null && (FieldAccess.GeneTrackerXenogenes(pawn.genes).Count > 0 || FieldAccess.GeneTrackerEndogenes(pawn.genes).Count > 0)) ||
+            pawn.GetLord() != null;
+        return hasNonEmptyBlockSources && pawn.IsInteractionBlocked(null, isInitiator: true, isRandom: true);
+    }
+
     internal static void ExecuteFusedPawnTickInterval(Pawn pawn, int delta, int ticksGame)
     {
         if (ModCompatibility.MultiFloorSingleMapActive)
@@ -1961,13 +2260,13 @@ public static class FastPawnTickPatches
 
         FastThingCompPatches.TickCompsIntervalInline(pawn, delta);
 
-        bool suspended = pawn.Suspended;
+        Map curMap = spawned ? pawn.Map : null;
+        MapSpatialCache.MapData curMapData = curMap != null ? MapSpatialCache.GetOrCreate(curMap) : null;
+
+        bool suspended = (!spawned || ParallelPreTickEngine.HasExternalPawnSuspendedPatch) && pawn.Suspended;
         if (!suspended)
         {
-            Map initMap = spawned ? pawn.Map : null;
-            MapSpatialCache.MapData initMapData = initMap != null ? MapSpatialCache.GetOrCreate(initMap) : null;
-
-            if (!pawn.IsWorldPawn())
+            if (spawned || !pawn.IsWorldPawn())
             {
                 if (_extJobInterval)
                 {
@@ -1975,7 +2274,7 @@ public static class FastPawnTickPatches
                 }
                 else
                 {
-                    JobTrackerTickIntervalInline(pawn.jobs, pawn, delta, ticksGame, initMapData);
+                    JobTrackerTickIntervalInline(pawn.jobs, pawn, delta, ticksGame, curMapData);
                 }
                 if (pawn.Destroyed) return;
                 spawned = pawn.Spawned;
@@ -2006,8 +2305,12 @@ public static class FastPawnTickPatches
                 else
                 {
                     Map m = spawned ? pawn.Map : null;
-                    MapSpatialCache.MapData mData = m != null ? MapSpatialCache.GetOrCreate(m) : null;
-                    MindStateTickIntervalInline(pawn.mindState, pawn, delta, ticksGame, mData);
+                    if (m != curMap)
+                    {
+                        curMap = m;
+                        curMapData = curMap != null ? MapSpatialCache.GetOrCreate(curMap) : null;
+                    }
+                    MindStateTickIntervalInline(pawn.mindState, pawn, delta, ticksGame, curMapData);
                 }
                 if (pawn.carryTracker != null && (_extCarryHandsInterval || pawn.carryTracker.CarriedThing is Pawn))
                 {
@@ -2045,7 +2348,7 @@ public static class FastPawnTickPatches
             }
             if (pawn.Destroyed) return;
             spawned = pawn.Spawned;
-            suspended = pawn.Suspended;
+            suspended = (!spawned || ParallelPreTickEngine.HasExternalPawnSuspendedPatch) && pawn.Suspended;
         }
 
         if (!suspended && !pawn.Dead)
@@ -2054,6 +2357,14 @@ public static class FastPawnTickPatches
             if (app != null && (_extApparelInterval || app.AnyApparelLocked || (spawned && !pawn.Dead && pawn.IsColonist && pawn.IsHashIntervalTick(60000, delta))))
             {
                 app.ApparelTrackerTickInterval(delta);
+            }
+
+            spawned = pawn.Spawned;
+            Map postAppMap = spawned ? pawn.Map : null;
+            if (postAppMap != curMap)
+            {
+                curMap = postAppMap;
+                curMapData = curMap != null ? MapSpatialCache.GetOrCreate(curMap) : null;
             }
 
             if (pawn.interactions != null && spawned)
@@ -2085,7 +2396,35 @@ public static class FastPawnTickPatches
                     bool wantsRand = FieldAccess.InteractionsWantsRandom(pawn.interactions);
                     if (wantsRand)
                     {
-                        pawn.interactions.InteractionsTrackerTickInterval(delta);
+                        if (_extCanInitiateRandomInteraction || pawn.IsHashIntervalTick(91, delta))
+                        {
+                            pawn.interactions.InteractionsTrackerTickInterval(delta);
+                        }
+                        else
+                        {
+                            RandomSocialMode mode = pawn.jobs?.curDriver != null ? pawn.jobs.curDriver.DesiredSocialMode() : RandomSocialMode.Normal;
+                            PawnDuty duty = pawn.mindState?.duty;
+                            if (duty != null && duty.SocialModeMax < mode) mode = duty.SocialModeMax;
+                            if (pawn.InMentalState)
+                            {
+                                RandomSocialMode msMax = pawn.MentalState.SocialModeMax();
+                                if (msMax < mode) mode = msMax;
+                            }
+                            if (mode <= RandomSocialMode.Quiet)
+                            {
+                                FieldAccess.InteractionsWantsRandom(pawn.interactions) = false;
+                                if (mode == RandomSocialMode.Quiet &&
+                                    ticksGame > FieldAccess.InteractionsLastTime(pawn.interactions) + 320 &&
+                                    pawn.IsHashIntervalTick(60, delta))
+                                {
+                                    pawn.interactions.InteractionsTrackerTickInterval(delta);
+                                }
+                            }
+                            else if (IsFastRandomInteractionInitiatorOff(pawn, curMapData, curMapData != null && curMapData.PreparedTick == ticksGame))
+                            {
+                                FieldAccess.InteractionsWantsRandom(pawn.interactions) = false;
+                            }
+                        }
                     }
                     else if (ticksGame > FieldAccess.InteractionsLastTime(pawn.interactions) + 320 && pawn.IsHashIntervalTick(60, delta))
                     {
@@ -2123,7 +2462,7 @@ public static class FastPawnTickPatches
                 }
                 else
                 {
-                    SkillsTickIntervalInline(pawn.skills, pawn, ticksGame, spawned ? MapSpatialCache.GetOrCreate(pawn.Map) : null);
+                    SkillsTickIntervalInline(pawn.skills, pawn, ticksGame, spawned ? curMapData : null);
                 }
             }
 
@@ -2135,10 +2474,9 @@ public static class FastPawnTickPatches
                 }
                 else
                 {
-                    MapSpatialCache.MapData dmData = MapSpatialCache.GetOrCreate(pawn.Map);
-                    if (dmData != null && dmData.PreparedTick == ticksGame)
+                    if (curMapData != null && curMapData.PreparedTick == ticksGame)
                     {
-                        AutoUndraftTickIntervalInline(pawn.drafter, pawn, delta, ticksGame, dmData);
+                        AutoUndraftTickIntervalInline(pawn.drafter, pawn, delta, ticksGame, curMapData);
                     }
                     else
                     {
@@ -2209,8 +2547,14 @@ public static class FastPawnTickPatches
                 pawn.style.StyleTrackerTickInterval(delta);
             }
 
-            Map curMap = pawn.Spawned ? pawn.Map : null;
-            MapSpatialCache.MapData mapData = curMap != null ? MapSpatialCache.GetOrCreate(curMap) : null;
+            spawned = pawn.Spawned;
+            Map tailMap = spawned ? pawn.Map : null;
+            if (tailMap != curMap)
+            {
+                curMap = tailMap;
+                curMapData = curMap != null ? MapSpatialCache.GetOrCreate(curMap) : null;
+            }
+            MapSpatialCache.MapData mapData = curMapData;
             bool mapPrepared = mapData != null && mapData.PreparedTick == ticksGame;
 
             if (pawn.styleObserver != null && ModsConfig.IdeologyActive)
@@ -2405,6 +2749,12 @@ public static class FastPawnTickPatches
             else if (canFastFrozen && nt == typeof(Need_Mood) && !_extNeedMoodInterval && !_extRecentMemoryInterval && hasCachedRoom)
             {
                 NeedMoodIntervalInline((Need_Mood)need, pawn, map, cachedRoom, ticksGame);
+            }
+            else if (canFastFrozen && !_extNeedInterval &&
+                     (nt == typeof(Need_Comfort) || nt == typeof(Need_Beauty) || nt == typeof(Need_RoomSize)) &&
+                     FieldAccess.CallNeedIsFrozen(need))
+            {
+                continue;
             }
             else
             {
@@ -2990,7 +3340,7 @@ public static class FastPawnTickPatches
                     }
                 }
 
-                if (pawn.story != null && !pawn.IsWorldPawn())
+                if (pawn.story != null && (pawn.Spawned || !pawn.IsWorldPawn()))
                 {
                     List<Trait> allTraits = pawn.story.traits.allTraits;
                     for (int tIdx = 0; tIdx < allTraits.Count; tIdx++)
@@ -3140,6 +3490,7 @@ public static class FastPawnTickPatches
             mapData != null &&
             !mapData.HasAnyExtraFactionQuestParts &&
             pawn.Spawned &&
+            pawn.Map == mapData.Map &&
             pawn.carryTracker != null &&
             !pawn.GetPosture().InBed())
         {
@@ -3315,8 +3666,9 @@ public static class FastPawnTickPatches
             if (pawn.Destroyed) return;
         }
 
-        bool suspended = pawn.Suspended;
-        bool isWorldPawn = pawn.IsWorldPawn();
+        bool extSusp = ParallelPreTickEngine.HasExternalPawnSuspendedPatch;
+        bool suspended = (!spawned || extSusp) && pawn.Suspended;
+        bool isWorldPawn = !spawned && pawn.IsWorldPawn();
         Map map = spawned ? pawn.Map : null;
         MapSpatialCache.MapData mapData = map != null ? MapSpatialCache.GetOrCreate(map) : null;
 
@@ -3334,8 +3686,8 @@ public static class FastPawnTickPatches
                 }
                 if (pawn.Destroyed) return;
                 spawned = pawn.Spawned;
-                suspended = pawn.Suspended;
-                isWorldPawn = pawn.IsWorldPawn();
+                suspended = (!spawned || extSusp) && pawn.Suspended;
+                isWorldPawn = !spawned && pawn.IsWorldPawn();
             }
 
             if (spawned && pawn.verbTracker != null)
@@ -3381,8 +3733,8 @@ public static class FastPawnTickPatches
                 }
                 if (pawn.Destroyed) return;
                 spawned = pawn.Spawned;
-                suspended = pawn.Suspended;
-                isWorldPawn = pawn.IsWorldPawn();
+                suspended = (!spawned || extSusp) && pawn.Suspended;
+                isWorldPawn = !spawned && pawn.IsWorldPawn();
             }
 
             if (!suspended && !isWorldPawn && pawn.jobs != null)
@@ -3482,7 +3834,7 @@ public static class FastPawnTickPatches
             }
         }
 
-        PawnRenderer renderer = pawn.Drawer?.renderer;
+        PawnRenderer renderer = FieldAccess.PawnDrawerField(pawn)?.renderer;
         if (renderer != null)
         {
             if (_extEffectersTick)
@@ -3574,7 +3926,7 @@ public static class FastPawnTickPatches
         if (lCount == 0) return true;
 
         Faction myFac = forPawn.Faction;
-        bool mySimple = myFac != null && !forPawn.InMentalState && !forPawn.IsSlave && forPawn.HostFaction == null && !forPawn.kindDef.hostileToAll;
+        bool mySimple = FastPathFinderPatches.IsSimplePairwiseHostilityPawn(forPawn);
         int myId = forPawn.thingIDNumber;
         float myBodySize = forPawn.BodySize;
         bool myDrafted = forPawn.Drafted;
@@ -3582,8 +3934,8 @@ public static class FastPawnTickPatches
         for (int i = 0; i < lCount; i++)
         {
             if (list[i] is not Pawn other || other == forPawn || other.Downed || other.Dead) continue;
-            if (!other.kindDef.collidesWithPawns) continue;
-            if (!other.IsShambler && !other.mindState.anyCloseHostilesRecently) continue;
+            if (other.kindDef == null || !other.kindDef.collidesWithPawns) continue;
+            if (!other.IsShambler && (other.mindState == null || !other.mindState.anyCloseHostilesRecently)) continue;
             if (other.IsSelfShutdown()) continue;
 
             if (standingOnlyAndUseId)
@@ -3607,7 +3959,7 @@ public static class FastPawnTickPatches
             if (CanShareCellByBodySizeFast(other.BodySize, myBodySize)) continue;
             if (InvisibilityUtility.IsPsychologicallyInvisible(other)) continue;
 
-            bool sameSimpleFac = mySimple && other.Faction == myFac && !other.InMentalState && !other.IsSlave && other.HostFaction == null && !other.kindDef.hostileToAll;
+            bool sameSimpleFac = mySimple && other.Faction == myFac && FastPathFinderPatches.IsSimplePairwiseHostilityPawn(other);
             if (!sameSimpleFac && other.HostileTo(forPawn))
             {
                 return false;
@@ -3644,6 +3996,7 @@ public static class FastPawnTickPatches
         int ticksGame,
         bool noCollide)
     {
+        if (_extPatherAtDestOrNeedNewPath || FastWorkAndSearchPatches.HasExternalCanReachImmediatePatch) return true;
         PawnPath curPath = pather.curPath;
         if (!dest.IsValid || curPath == null || !curPath.Found) return true;
         int nodesLeft = curPath.NodesLeftCount;
@@ -3754,6 +4107,8 @@ public static class FastPawnTickPatches
                 }
             }
             else if (safeOnCell &&
+                     !_extPatherAtDestOrNeedNewPath &&
+                     !FastWorkAndSearchPatches.HasExternalCanReachImmediatePatch &&
                      pawn.stances != null &&
                      !pawn.stances.FullBodyBusy &&
                      pather.curPath != null &&
@@ -3798,7 +4153,9 @@ public static class FastPawnTickPatches
                                     }
 
                                     // Fast inline cell transition (TryEnterNextPathCell + SetupMoveIntoNextCell) — eliminates 3x redundant blocker/door/collision checks!
-                                    if (pather.GetType() == typeof(Pawn_PathFollower) &&
+                                    // Yield cleanly when mods patch SetupMoveIntoNextCell / TryEnterNextPathCell / AtDestinationPosition / PawnCanOpen (e.g. Dubs Bad Hygiene, LightsOut, VEF, Locks).
+                                    if (!_extPatherCellTransition &&
+                                        pather.GetType() == typeof(Pawn_PathFollower) &&
                                         pather.nextCellCostLeft > 0f &&
                                         pather.nextCellCostLeft <= cost &&
                                         map.edificeGrid[cellIdx] == null &&
@@ -4252,7 +4609,7 @@ public static class FastPawnTickPatches
                     catch (Exception ex)
                     {
                         Log.Error($"Exception ticking hediff {h.ToStringSafe()}: {ex}");
-                        health.RemoveHediff(h);
+                        try { health.RemoveHediff(h); } catch (Exception remEx) { Log.Error($"Exception removing faulted hediff {h.ToStringSafe()}: {remEx}"); }
                     }
                     if (health.Dead) return;
                 }
@@ -4300,7 +4657,7 @@ public static class FastPawnTickPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool PawnNeedsEffectersTick(Pawn pawn)
     {
-        PawnRenderer renderer = pawn.Drawer?.renderer;
+        PawnRenderer renderer = FieldAccess.PawnDrawerField(pawn)?.renderer;
         if (renderer == null) return false;
         if (_extEffectersTick || pawn.InMentalState) return true;
 
@@ -4457,7 +4814,8 @@ public static class FastPawnTickPatches
     private static bool HasExtraCompHoldersOrSubclass(Pawn pawn)
     {
         if (_extPawnGetChildHolders || _extThingOwnerDoTick || pawn.GetType() != typeof(Pawn)) return true;
-        List<ThingComp> comps = pawn.AllComps;
+        List<ThingComp> comps = FieldAccess.ThingWithCompsList(pawn);
+        if (comps == null) return false;
         for (int i = 0; i < comps.Count; i++)
         {
             if (comps[i] is IThingHolder) return true;
@@ -4465,8 +4823,142 @@ public static class FastPawnTickPatches
         return false;
     }
 
+    /// <summary>
+    /// Verifies instruction-by-instruction that vanilla Pawn.Tick() is a 100% pure no-op on this tick
+    /// for an unspawned world pawn (!pawn.Spawned &amp;&amp; !pawn.Dead &amp;&amp; pawn.IsWorldPawn()), avoiding
+    /// Pawn.get_Suspended -&gt; WorldPawns.GetSituation scans across all Quests/Factions/Caravans on non-interval ticks!
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanFastSkipUnspawnedWorldPawnTick(Pawn pawn, int ticksGame)
+    {
+        if (_extPawnTickAnyPatch || FastThingCompPatches.HasExternalThingWithCompsTick || _anyExtPerTickSpecialPatch)
+        {
+            return false;
+        }
+        if (pawn.IsHashIntervalTick(250))
+        {
+            return false;
+        }
+        if (!FastThingCompPatches.PawnHasNoPerTickComps(pawn, out bool hasGatherComp) || hasGatherComp)
+        {
+            return false;
+        }
+
+        Pawn_HealthTracker health = pawn.health;
+        if (health == null) return false;
+        List<Hediff> hediffs = health.hediffSet?.hediffs;
+        if (hediffs == null) return false;
+        int hCount = hediffs.Count;
+        if (hCount > 0)
+        {
+            int slotIdx = SlotOf(pawn.thingIDNumber);
+            int ver = FastStatCache.GetThingVersion(pawn);
+            if (!TryReadCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, hCount, ticksGame, out bool needsPerTick, out bool hasPureCounter, out _, out _))
+            {
+                bool needs = false;
+                bool pureCounter = false;
+                bool anyNon60Interval = false;
+                bool anyIntervalCounter = false;
+                for (int i = 0; i < hCount; i++)
+                {
+                    Hediff h = hediffs[i];
+                    if (h.ShouldRemove) { needs = true; break; }
+                    byte kind = ClassifyHediffPerTick(h);
+                    if (kind == 2) { needs = true; break; }
+                    if (kind == 1) pureCounter = true;
+                    if (!anyNon60Interval)
+                    {
+                        byte intCls = ClassifyHediffInterval(h);
+                        if (intCls == 2) anyNon60Interval = true;
+                        else if (intCls == 1) anyIntervalCounter = true;
+                    }
+                }
+                needsPerTick = needs;
+                hasPureCounter = !needs && pureCounter;
+                WriteCleanHealthSlot(slotIdx, pawn.thingIDNumber, ver, hCount, ticksGame + 15, needsPerTick, hasPureCounter, needsInterval: needs || anyNon60Interval, hasIntervalCounter: !needs && !anyNon60Interval && anyIntervalCounter);
+            }
+            // Pure-counter hediffs (tendTicksLeft / ticksToDisappear) only decrement when !pawn.Suspended;
+            // fall back to CallPawnTick so Pawn.Suspended is evaluated normally whenever any counter exists!
+            if (needsPerTick || hasPureCounter)
+            {
+                return false;
+            }
+        }
+
+        if (pawn.equipment != null)
+        {
+            List<ThingWithComps> eqs = pawn.equipment.AllEquipmentListForReading;
+            int eqCount = eqs.Count;
+            if (eqCount == 1)
+            {
+                ThingWithComps eq0 = eqs[0];
+                if (eq0.def.tickerType != TickerType.Normal)
+                {
+                    CompEquippable ce0 = GetCachedEquippable(pawn, eq0);
+                    if (ce0 != null && HasActiveVerb(ce0.verbTracker)) return false;
+                }
+            }
+            else if (eqCount > 1)
+            {
+                for (int i = 0; i < eqCount; i++)
+                {
+                    ThingWithComps eq = eqs[i];
+                    if (eq.def.tickerType != TickerType.Normal)
+                    {
+                        CompEquippable ce = eq.TryGetComp<CompEquippable>();
+                        if (ce != null && HasActiveVerb(ce.verbTracker)) return false;
+                    }
+                }
+            }
+        }
+
+        if (pawn.abilities != null)
+        {
+            List<Ability> abList = pawn.abilities.AllAbilitiesForReading;
+            for (int i = 0; i < abList.Count; i++)
+            {
+                if (DoesAbilityNeedPerTick(abList[i])) return false;
+            }
+        }
+
+        if (pawn.inventory != null && FieldAccess.InventoryUnloadEverything(pawn.inventory))
+        {
+            return false;
+        }
+
+        if (ModLister.BiotechInstalled && pawn.genes != null)
+        {
+            List<Gene> xeno = FieldAccess.GeneTrackerXenogenes(pawn.genes);
+            List<Gene> endo = FieldAccess.GeneTrackerEndogenes(pawn.genes);
+            if (xeno.Count > 0 || endo.Count > 0)
+            {
+                GetUpdatedGeneFlags(pawn, ticksGame, xeno, endo, out bool hasTickingGene, out _);
+                if (hasTickingGene) return false;
+            }
+        }
+
+        PawnRenderer renderer = FieldAccess.PawnDrawerField(pawn)?.renderer;
+        if (renderer != null)
+        {
+            // Vanilla Pawn.Tick() passes (suspended || this.IsWorldPawn()) == true to PawnStatusEffecters.EffectersTick,
+            // which skips HediffComp_Effecter/CurState scanning and only ticks existing LiveEffecter pairs!
+            if (GetRendererEffecterPairs != null)
+            {
+                System.Collections.IList pairs = GetRendererEffecterPairs(renderer);
+                if (pairs != null && pairs.Count > 0) return false;
+            }
+            else if (PawnNeedsEffectersTick(pawn))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     internal static bool PawnHasTickableHeldThingThisTick(Pawn pawn, int ticksGame)
     {
+        if (ThingOwnerUtility.ContentsSuspended(pawn)) return false;
         if (HasExtraCompHoldersOrSubclass(pawn)) return true;
         GetUpdatedHeldCache(pawn, ticksGame, out byte normalMask, out byte rm);
         if (normalMask != 0) return true;
@@ -4496,11 +4988,10 @@ public static class FastPawnTickPatches
 
     internal static void TickPawnHoldersFast(Pawn pawn, int ticksGame)
     {
-        if (pawn.Destroyed || pawn.Suspended) return;
+        if (pawn.Destroyed || ThingOwnerUtility.ContentsSuspended(pawn)) return;
         if (HasExtraCompHoldersOrSubclass(pawn))
         {
             if (pawn is IThingHolderTickable tickable && !tickable.ShouldTickContents) return;
-            if (ThingOwnerUtility.ContentsSuspended(pawn)) return;
             // Exact vanilla Thing.DoTick() holder pass: tick each direct/child holder ONCE (owner.DoTick() already recurses into nested IThingHolder things!).
             List<IThingHolder> holders = new List<IThingHolder>(8);
             holders.Add(pawn);
@@ -4541,6 +5032,7 @@ public static class FastPawnTickPatches
         bool removeIfDestroyed = owner.removeContentsIfDestroyed;
         for (int i = count - 1; i >= 0; i--)
         {
+            if (i >= owner.Count) continue;
             Thing at = owner[i];
             if (at == null) continue;
             if (at.Destroyed)
@@ -4566,13 +5058,29 @@ public static class FastPawnTickPatches
         }
     }
 
-    internal static bool PawnHasNoPerTickSpecials(Pawn pawn, bool isMoving, int ticksGame, out byte workerSpecialsMask)
+    internal static bool HasExternalPerTickSpecialPatch => _anyExtPerTickSpecialPatch;
+
+    internal static bool PawnHasNoPerTickSpecials(
+        Pawn pawn,
+        bool isMoving,
+        int ticksGame,
+        out byte workerSpecialsMask,
+        bool alreadyCheckedPerTickComps = false,
+        bool precomputedHasGatherComp = false)
     {
         workerSpecialsMask = 0;
         if (_anyExtPerTickSpecialPatch) return false;
 
         // 0. Per-tick ThingComps on the Pawn itself + Stun adaptation + active status effecters
-        if (!FastThingCompPatches.PawnHasNoPerTickComps(pawn, out bool hasGatherComp)) return false;
+        bool hasGatherComp;
+        if (alreadyCheckedPerTickComps)
+        {
+            hasGatherComp = precomputedHasGatherComp;
+        }
+        else if (!FastThingCompPatches.PawnHasNoPerTickComps(pawn, out hasGatherComp))
+        {
+            return false;
+        }
         if (hasGatherComp) workerSpecialsMask |= 2;
         if (pawn.stances?.stunner != null && FieldAccess.StunAdaptationTicksLeft(pawn.stances.stunner).Count > 0) return false;
         if (PawnNeedsEffectersTick(pawn)) return false;
@@ -4759,6 +5267,7 @@ public static class FastPawnTickPatches
         bool removeIfDestroyed = __instance.removeContentsIfDestroyed;
         for (int i = count - 1; i >= 0; i--)
         {
+            if (i >= __instance.Count) continue;
             Thing at = __instance[i];
             if (at == null) continue;
             if (at.Destroyed)
@@ -5276,6 +5785,8 @@ public static class FastPawnTickPatches
         typeof(ThoughtWorker_Precept_Skullspike)
     };
 
+    private static byte[] _thoughtWorkerDeferStreak;
+
     internal static bool IsThoughtDefAllowedOnWorker(ThoughtDef def)
     {
         if (def == null) return false;
@@ -5292,8 +5803,9 @@ public static class FastPawnTickPatches
         {
             if (_thoughtMetaInitialized) return;
             Assembly vanillaAsm = typeof(ThoughtWorker).Assembly;
-            bool baseCurrentStatePatched = ModCompatibility.HasExternalHarmonyPatch(
-                AccessTools.Method(typeof(ThoughtWorker), nameof(ThoughtWorker.CurrentState), new[] { typeof(Pawn) }));
+            bool baseCurrentStatePatched =
+                ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThoughtWorker), nameof(ThoughtWorker.CurrentState), new[] { typeof(Pawn) })) ||
+                ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThoughtWorker), "PostProcessState", new[] { typeof(ThoughtState), typeof(Pawn) }));
             bool preceptCurrentStatePatched = ModCompatibility.HasExternalHarmonyPatch(
                 AccessTools.Method(typeof(ThoughtWorker_Precept), "CurrentStateInternal", new[] { typeof(Pawn) }));
             List<ThoughtDef> allDefs = DefDatabase<ThoughtDef>.AllDefsListForReading;
@@ -5323,6 +5835,7 @@ public static class FastPawnTickPatches
                 if (multiFloor && MultiFloorUnsafeThoughtWorkers.Contains(wt)) continue;
 
                 MethodInfo mCurState = AccessTools.Method(wt, nameof(ThoughtWorker.CurrentState), new[] { typeof(Pawn) });
+                MethodInfo mPostProc = AccessTools.Method(wt, "PostProcessState", new[] { typeof(ThoughtState), typeof(Pawn) });
                 MethodInfo mCurInternal = AccessTools.Method(wt, "CurrentStateInternal", new[] { typeof(Pawn) });
                 MethodInfo mShouldHave = typeof(ThoughtWorker_Precept).IsAssignableFrom(wt)
                     ? AccessTools.Method(wt, "ShouldHaveThought", new[] { typeof(Pawn) })
@@ -5330,6 +5843,7 @@ public static class FastPawnTickPatches
                 bool extPatched = baseCurrentStatePatched ||
                                   (mShouldHave != null && preceptCurrentStatePatched) ||
                                   ModCompatibility.HasExternalHarmonyPatch(mCurState) ||
+                                  ModCompatibility.HasExternalHarmonyPatch(mPostProc) ||
                                   ModCompatibility.HasExternalHarmonyPatch(mCurInternal) ||
                                   ModCompatibility.HasExternalHarmonyPatch(mShouldHave);
                 if (extPatched) continue;
@@ -5344,6 +5858,7 @@ public static class FastPawnTickPatches
             }
             _thoughtWorkerNeedsLock = needsLock;
             _thoughtRequiresMainThread = mainOnly;
+            _thoughtWorkerDeferStreak = new byte[maxIdx + 16];
             _thoughtMetaInitialized = true;
         }
     }
@@ -5390,12 +5905,13 @@ public static class FastPawnTickPatches
                 EnsureThoughtMetadataInitialized();
             }
             ThoughtDef[] candidateDefs;
-            if (ParallelPreTickEngine.ShouldDeferToMainThread || ParallelPreTickEngine.InParallelPhase || !UnityData.IsInMainThread)
+            bool isWorkerCall = ParallelPreTickEngine.ShouldDeferToMainThread || ParallelPreTickEngine.InParallelPhase || !UnityData.IsInMainThread;
+            if (isWorkerCall)
             {
                 // Never run ThoughtUtility.CanGetThought on worker threads (it can call ExpectationsUtility/WealthWatcher,
                 // QuestUtility, and HediffSet.ThoughtNullifyingHediff -> stateful Rand.PushState/PopState!).
-                // If ApplicableThoughtsCache missed, defer cleanly to Main Thread once per 1200 ticks.
-                if (!TryGetCachedApplicableNonSocialThoughtDefs(pawn, ticksGame, out candidateDefs))
+                // If ApplicableThoughtsCache missed or external CanGetThought/CurrentState patches exist, defer cleanly to Main Thread.
+                if (_extCanGetThought || _extThoughtWorkerCurrentState || !TryGetCachedApplicableNonSocialThoughtDefs(pawn, ticksGame, out candidateDefs))
                 {
                     return;
                 }
@@ -5420,6 +5936,7 @@ public static class FastPawnTickPatches
 
             bool[] needsLock = _thoughtWorkerNeedsLock;
             bool[] mainOnly = _thoughtRequiresMainThread;
+            byte[] deferStreak = _thoughtWorkerDeferStreak;
 
             for (int i = 0; i < n; i++)
             {
@@ -5440,7 +5957,28 @@ public static class FastPawnTickPatches
                 try
                 {
                     ThoughtState st;
-                    if (needsLock != null && (uint)idx < (uint)needsLock.Length && needsLock[idx])
+                    if (isWorkerCall)
+                    {
+                        // ApplicableThoughtsCache already verified ThoughtUtility.CanGetThought(pawn, def) == true on Main Thread!
+                        // Evaluate CurrentStateInternal + def.invert directly so workers NEVER call CanGetThought / QuestUtility / ExpectationsUtility!
+                        ThoughtWorker tw = def.Worker;
+                        if (needsLock != null && (uint)idx < (uint)needsLock.Length && needsLock[idx])
+                        {
+                            lock (FastStatCache.SharedMutableStatLock)
+                            {
+                                st = CallThoughtCurrentStateInternal(tw, pawn);
+                            }
+                        }
+                        else
+                        {
+                            st = CallThoughtCurrentStateInternal(tw, pawn);
+                        }
+                        if (def.invert)
+                        {
+                            st = st.Active ? ThoughtState.Inactive : ThoughtState.ActiveAtStage(0);
+                        }
+                    }
+                    else if (needsLock != null && (uint)idx < (uint)needsLock.Length && needsLock[idx])
                     {
                         lock (FastStatCache.SharedMutableStatLock)
                         {
@@ -5451,14 +5989,37 @@ public static class FastPawnTickPatches
                     {
                         st = def.Worker.CurrentState(pawn);
                     }
+                    if (isWorkerCall && deferStreak != null && (uint)idx < (uint)deferStreak.Length && Volatile.Read(ref deferStreak[idx]) != 0)
+                    {
+                        Volatile.Write(ref deferStreak[idx], 0);
+                    }
                     slot.States[i] = st;
                     slot.Evaluated[i] = 1;
                 }
                 catch (Exception ex)
                 {
-                    if (!ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal) && (uint)idx < (uint)mainOnly.Length)
+                    if (!ReferenceEquals(ex, ParallelPreTickEngine.DeferToMainThreadSignal))
                     {
-                        Volatile.Write(ref mainOnly[idx], true);
+                        if ((uint)idx < (uint)mainOnly.Length)
+                        {
+                            Volatile.Write(ref mainOnly[idx], true);
+                        }
+                    }
+                    else if (isWorkerCall &&
+                             !ParallelPreTickEngine.SimulateWorkerDeferForTest &&
+                             deferStreak != null &&
+                             (uint)idx < (uint)deferStreak.Length &&
+                             (uint)idx < (uint)mainOnly.Length)
+                    {
+                        byte curStreak = Volatile.Read(ref deferStreak[idx]);
+                        if (curStreak >= 7)
+                        {
+                            Volatile.Write(ref mainOnly[idx], true);
+                        }
+                        else
+                        {
+                            Volatile.Write(ref deferStreak[idx], (byte)(curStreak + 1));
+                        }
                     }
                     slot.Evaluated[i] = 0;
                 }
@@ -5513,8 +6074,9 @@ public static class FastPawnTickPatches
         {
             expIdx = 0;
         }
-        int mapPart = (map.uniqueID ^ (map.Index << 16)) & 0x7FFFFF;
-        return (mapPart << 8) | (expIdx & 0xFF);
+        int stageBits = (int)pawn.DevelopmentalStage & 0xF;
+        int mapPart = (map.uniqueID ^ (map.Index << 12)) & 0x7FFFF;
+        return (mapPart << 12) | (stageBits << 8) | (expIdx & 0xFF);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -5532,7 +6094,7 @@ public static class FastPawnTickPatches
 
     public static bool UpdateAllMoodThoughtsPrefix(SituationalThoughtHandler __instance)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extUpdateMoodTranspiler)
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableNeedsAndSocialFastPath || _extUpdateMoodTranspiler || _extTryCreateThought)
         {
             return true;
         }
@@ -5608,6 +6170,11 @@ public static class FastPawnTickPatches
         try
         {
         int bitLen = needsLock.Length;
+        for (int i = 0; i < cachedThoughts.Count; i++)
+        {
+            int cIdx = cachedThoughts[i].def.index;
+            if (cIdx >= bitLen) bitLen = cIdx + 1;
+        }
         bool[] present;
         if (reentrantMood)
         {
@@ -5622,7 +6189,7 @@ public static class FastPawnTickPatches
             }
             else
             {
-                Array.Clear(present, 0, bitLen);
+                Array.Clear(present, 0, present.Length);
             }
         }
 
@@ -5637,6 +6204,8 @@ public static class FastPawnTickPatches
                           preSlot.Defs != null;
 
         int[] preMap = null;
+        try
+        {
         if (hasPreEval)
         {
             if (reentrantMood)
@@ -5681,14 +6250,17 @@ public static class FastPawnTickPatches
                 ct.RecalculateState();
             }
         }
-
-        if (preMap != null)
+        }
+        finally
         {
-            ThoughtDef[] pDefs = preSlot.Defs;
-            for (int i = 0; i < pDefs.Length; i++)
+            if (preMap != null && !reentrantMood && preSlot.Defs != null)
             {
-                int dIdx = pDefs[i].index;
-                if ((uint)dIdx < (uint)preMap.Length) preMap[dIdx] = -1;
+                ThoughtDef[] pDefs = preSlot.Defs;
+                for (int i = 0; i < pDefs.Length; i++)
+                {
+                    int dIdx = pDefs[i].index;
+                    if ((uint)dIdx < (uint)preMap.Length) preMap[dIdx] = -1;
+                }
             }
         }
 
@@ -5809,6 +6381,29 @@ public static class FastPawnTickPatches
     internal static ThoughtDef[] GetApplicableNonSocialThoughtDefs(Pawn pawn, List<ThoughtDef> allDefs, int ticksGame)
     {
         if (pawn == null || ticksGame < 0) return allDefs.ToArray();
+        if (_extCanGetThought)
+        {
+            HashSet<ThoughtDef> ideoPossibleLive = ModsConfig.IdeologyActive ? pawn.Ideo?.cachedPossibleSituationalThoughts : null;
+            List<ThoughtDef> liveFiltered = _tFilteredThoughts;
+            _tFilteredThoughts = null;
+            liveFiltered ??= new List<ThoughtDef>(48);
+            liveFiltered.Clear();
+            try
+            {
+                for (int i = 0; i < allDefs.Count; i++)
+                {
+                    ThoughtDef d = allDefs[i];
+                    if (d.Worker is ThoughtWorker_Precept && (ideoPossibleLive == null || !ideoPossibleLive.Contains(d))) continue;
+                    if (ThoughtUtility.CanGetThought(pawn, d)) liveFiltered.Add(d);
+                }
+                return liveFiltered.Count == 0 ? Array.Empty<ThoughtDef>() : liveFiltered.ToArray();
+            }
+            finally
+            {
+                liveFiltered.Clear();
+                _tFilteredThoughts ??= liveFiltered;
+            }
+        }
         int slotIdx = SlotOf(pawn.thingIDNumber);
         int ver = FastStatCache.GetThingVersion(pawn);
         Ideo ideo = ModsConfig.IdeologyActive ? pawn.Ideo : null;
@@ -5844,39 +6439,48 @@ public static class FastPawnTickPatches
         }
 
         HashSet<ThoughtDef> ideoPossible = ideo?.cachedPossibleSituationalThoughts;
-        List<ThoughtDef> filtered = _tFilteredThoughts ??= new List<ThoughtDef>(48);
+        List<ThoughtDef> filtered = _tFilteredThoughts;
+        _tFilteredThoughts = null;
+        filtered ??= new List<ThoughtDef>(48);
         filtered.Clear();
-        int count = allDefs.Count;
-        for (int i = 0; i < count; i++)
-        {
-            ThoughtDef d = allDefs[i];
-            if (d.Worker is ThoughtWorker_Precept && (ideoPossible == null || !ideoPossible.Contains(d)))
-            {
-                continue;
-            }
-            if (ThoughtUtility.CanGetThought(pawn, d))
-            {
-                filtered.Add(d);
-            }
-        }
-
         ThoughtDef[] arr = null;
-        int fCount = filtered.Count;
-        if (prevDefs != null && prevDefs.Length == fCount)
+        try
         {
-            bool identical = true;
-            for (int i = 0; i < fCount; i++)
+            int count = allDefs.Count;
+            for (int i = 0; i < count; i++)
             {
-                if (!ReferenceEquals(prevDefs[i], filtered[i]))
+                ThoughtDef d = allDefs[i];
+                if (d.Worker is ThoughtWorker_Precept && (ideoPossible == null || !ideoPossible.Contains(d)))
                 {
-                    identical = false;
-                    break;
+                    continue;
+                }
+                if (ThoughtUtility.CanGetThought(pawn, d))
+                {
+                    filtered.Add(d);
                 }
             }
-            if (identical) arr = prevDefs;
+
+            int fCount = filtered.Count;
+            if (prevDefs != null && prevDefs.Length == fCount)
+            {
+                bool identical = true;
+                for (int i = 0; i < fCount; i++)
+                {
+                    if (!ReferenceEquals(prevDefs[i], filtered[i]))
+                    {
+                        identical = false;
+                        break;
+                    }
+                }
+                if (identical) arr = prevDefs;
+            }
+            arr ??= (fCount == 0 ? Array.Empty<ThoughtDef>() : filtered.ToArray());
         }
-        arr ??= (fCount == 0 ? Array.Empty<ThoughtDef>() : filtered.ToArray());
-        filtered.Clear();
+        finally
+        {
+            filtered.Clear();
+            _tFilteredThoughts ??= filtered;
+        }
 
         uint cur = Volatile.Read(ref slot.Seq);
         if ((cur & 1u) == 0u && Interlocked.CompareExchange(ref slot.Seq, cur + 1u, cur) == cur)

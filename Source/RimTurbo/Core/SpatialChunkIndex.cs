@@ -28,8 +28,9 @@ public static class SpatialChunkIndex
     public const int ChunkShift = 4;
     public const int ChunkSize = 1 << ChunkShift; // 16
     public const int StaticDrawMargin = 4;        // Covers all <= 4x4 footprint & <= 6.0 drawSize across all 4 rotations
-    public const int MinChunkSearchNoPrioCount = 512;      // Below 512, flat scan + Array.Sort beats 2-pass CSR on negative scans
-    public const int MinChunkSearchBoundedPrioCount = 64;  // Bounded priorityGetter != null has no Array.Sort fast path
+    public const int MinChunkSearchNoPrioCount = 512;        // Below 512, ad-hoc unknown lists use flat scan + Array.Sort to avoid cold CSR build
+    public const int MinChunkSearchManagedNoPrioCount = 160; // Map-managed persistent collections stay warm across ticks at >= 160 items
+    public const int MinChunkSearchBoundedPrioCount = 64;    // Bounded priorityGetter != null has no Array.Sort fast path
     private const int MaxCachedListsPerMap = 32;
 
     internal struct VisibleDrawEntry
@@ -141,13 +142,16 @@ public static class SpatialChunkIndex
     private static MethodInfo _miDrawSilhouettes;
     private static MethodInfo _miThingDynamicDrawPhase;
     private static MethodInfo _miThingDynamicDrawPhaseAt;
+    private static MethodInfo _miPawnDynamicDrawPhaseAt;
     private static MethodInfo _miThingGetDrawPos;
     private static MethodInfo _miThingGetDrawSize;
     private static MethodInfo _miOccupiedDrawRect;
     private static volatile bool _extDrawPatch;
     private static volatile bool _extDynamicDrawPhasePatch;
+    private static volatile bool _extPawnDynamicDrawPhasePatch;
 
     internal static bool HasExternalDrawPatch => _extDrawPatch;
+    internal static bool HasExternalPawnDynamicDrawPhasePatch => _extPawnDynamicDrawPhasePatch;
 
     // Diagnostics for verification & tests
     internal static long DiagChunkDrawFrames;
@@ -173,6 +177,7 @@ public static class SpatialChunkIndex
         _miDrawSilhouettes = AccessTools.Method(typeof(DynamicDrawManager), "DrawSilhouettes");
         _miThingDynamicDrawPhase = AccessTools.Method(typeof(Thing), nameof(Thing.DynamicDrawPhase), new[] { typeof(DrawPhase) });
         _miThingDynamicDrawPhaseAt = AccessTools.Method(typeof(Thing), nameof(Thing.DynamicDrawPhaseAt), new[] { typeof(DrawPhase), typeof(Vector3), typeof(bool) });
+        _miPawnDynamicDrawPhaseAt = AccessTools.Method(typeof(Pawn), "DynamicDrawPhaseAt", new[] { typeof(DrawPhase), typeof(Vector3), typeof(bool) });
         _miThingGetDrawPos = AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.DrawPos));
         _miThingGetDrawSize = AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.DrawSize));
         _miOccupiedDrawRect = AccessTools.Method(typeof(GenAdj), nameof(GenAdj.OccupiedDrawRect), new[] { typeof(Thing) });
@@ -194,8 +199,10 @@ public static class SpatialChunkIndex
 
     public static void RefreshExternalPatchFlags()
     {
+        // Note: Postfixes on DynamicDrawManager.DrawDynamicThings (e.g. Camera+ DotDrawer.DrawDots) ALWAYS run even when
+        // RimTurbo's DrawDynamicThingsPrefix returns false; only yield on external Prefixes/Transpilers or internal culling hooks!
         _extDrawPatch =
-            ModCompatibility.HasExternalHarmonyPatch(_miDrawDynamicThings) ||
+            ModCompatibility.HasExternalPrefixOrTranspiler(_miDrawDynamicThings) ||
             ModCompatibility.HasExternalHarmonyPatch(_miComputeCulledThings) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPreDrawVisibleThings) ||
             ModCompatibility.HasExternalHarmonyPatch(_miDrawSilhouettes) ||
@@ -205,6 +212,31 @@ public static class SpatialChunkIndex
             ModCompatibility.HasExternalHarmonyPatch(_miThingDynamicDrawPhase) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingDynamicDrawPhaseAt) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingGetDrawPos);
+        Type[] drawPhaseTypes =
+        {
+            typeof(Corpse),
+            typeof(PawnFlyer),
+            typeof(Building_HoldingPlatform),
+            typeof(Building_GrowthVat),
+            typeof(Building_GeneExtractor),
+            typeof(Building_GibbetCage),
+            typeof(Building_SubcoreScanner)
+        };
+        bool extOtherDrawPhase =
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(PawnRenderer), nameof(PawnRenderer.DynamicDrawPhaseAt))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(PawnRenderer), "ParallelGetPreRenderResults"));
+        for (int i = 0; i < drawPhaseTypes.Length && !extOtherDrawPhase; i++)
+        {
+            MethodInfo miDp = AccessTools.Method(drawPhaseTypes[i], nameof(Thing.DynamicDrawPhaseAt), new[] { typeof(DrawPhase), typeof(Vector3), typeof(bool) });
+            if (miDp != null && miDp.DeclaringType == drawPhaseTypes[i] && ModCompatibility.HasExternalHarmonyPatch(miDp))
+            {
+                extOtherDrawPhase = true;
+            }
+        }
+        _extPawnDynamicDrawPhasePatch =
+            _extDynamicDrawPhasePatch ||
+            extOtherDrawPhase ||
+            ModCompatibility.HasExternalHarmonyPatch(_miPawnDynamicDrawPhaseAt);
     }
 
     public static void ResetAll()
@@ -438,10 +470,6 @@ public static class SpatialChunkIndex
     {
         try
         {
-            if (ComputeTypeOverridesDrawPosOrSize(type))
-            {
-                return true;
-            }
             MethodInfo m = type.GetMethod(
                 nameof(Thing.DynamicDrawPhaseAt),
                 BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
@@ -838,6 +866,22 @@ public static class SpatialChunkIndex
     /// Zero overhead on moving Pawns (MapSpatialCache returns early before calling OnNonPawnCellChanged).
     /// Handles rare static Thing.Position mutations while spawned without needing a hot Thing.set_Position patch.
     /// </summary>
+    public static void BumpStaticThingMoveEpoch(Map map)
+    {
+        if (map == null) return;
+        int mapIdx = map.Index;
+        MapSearchCache[] sArr = _searchCaches;
+        if ((uint)mapIdx < (uint)sArr.Length)
+        {
+            MapSearchCache sc = sArr[mapIdx];
+            if (sc != null && sc.Map == map)
+            {
+                sc.StaticThingMoveEpoch++;
+                if (sc.StaticThingMoveEpoch <= 0) sc.StaticThingMoveEpoch = 1;
+            }
+        }
+    }
+
     public static void OnStaticThingRegisteredAtPosition(Map map, Thing t, bool detectedInPlaceMove)
     {
         if (map == null || t == null) return;
@@ -845,16 +889,7 @@ public static class SpatialChunkIndex
         int mapIdx = map.Index;
         if (detectedInPlaceMove)
         {
-            MapSearchCache[] sArr = _searchCaches;
-            if ((uint)mapIdx < (uint)sArr.Length)
-            {
-                MapSearchCache sc = sArr[mapIdx];
-                if (sc != null && sc.Map == map)
-                {
-                    sc.StaticThingMoveEpoch++;
-                    if (sc.StaticThingMoveEpoch <= 0) sc.StaticThingMoveEpoch = 1;
-                }
-            }
+            BumpStaticThingMoveEpoch(map);
         }
 
         if (t.def.drawerType == DrawerType.MapMeshOnly || t.def.drawerType == DrawerType.None)
@@ -946,11 +981,11 @@ public static class SpatialChunkIndex
         if (grid == null) return;
         EnsureDrawGridSynced(grid, drawThings);
 
-        if (entries.Length < total)
+        if (entries == null || entries.Length < total)
         {
             entries = new VisibleDrawEntry[Math.Max(total * 2, 2048)];
         }
-        if (preDraws.Length < total)
+        if (preDraws == null || preDraws.Length < total)
         {
             preDraws = new Thing[Math.Max(total * 2, 512)];
         }
@@ -962,8 +997,6 @@ public static class SpatialChunkIndex
         bool hasFog = fogGrid.IsCreated;
         NativeArray<float> depthGrid = map.snowGrid != null ? FieldAccess.SnowGridDepths(map.snowGrid) : default;
         bool hasDepthGrid = depthGrid.IsCreated;
-        NativeArray<float> sandDepthGrid = (ModsConfig.OdysseyActive && map.sandGrid != null) ? FieldAccess.SandGridDepthGrid(map.sandGrid) : default;
-        bool hasSandGrid = sandDepthGrid.IsCreated;
         int mapSizeZ = grid.MapSizeZ;
 
         int vMinX = viewRect.minX;
@@ -999,15 +1032,9 @@ public static class SpatialChunkIndex
             if ((uint)cellIdx >= (uint)numCells) continue;
 
             if (hasFog && !def.seeThroughFog && fogGrid.IsSet(cellIdx)) continue;
-            if (def.hideAtSnowOrSandDepth < 1f)
+            if (def.hideAtSnowOrSandDepth < 1f && hasDepthGrid && depthGrid[cellIdx] > def.hideAtSnowOrSandDepth)
             {
-                float buildup = hasDepthGrid ? depthGrid[cellIdx] : 0f;
-                if (hasSandGrid)
-                {
-                    float sd = sandDepthGrid[cellIdx];
-                    if (sd > buildup) buildup = sd;
-                }
-                if (buildup > def.hideAtSnowOrSandDepth) continue;
+                continue;
             }
 
             bool shouldDraw = def.drawOffscreen || (!viewEmpty && viewRect.Overlaps(thing.OccupiedDrawRect()));
@@ -1067,15 +1094,9 @@ public static class SpatialChunkIndex
 
                         ThingDef def = thing.def;
                         if (hasFog && !def.seeThroughFog && fogGrid.IsSet(cellIdx)) continue;
-                        if (def.hideAtSnowOrSandDepth < 1f)
+                        if (def.hideAtSnowOrSandDepth < 1f && hasDepthGrid && depthGrid[cellIdx] > def.hideAtSnowOrSandDepth)
                         {
-                            float buildup = hasDepthGrid ? depthGrid[cellIdx] : 0f;
-                            if (hasSandGrid)
-                            {
-                                float sd = sandDepthGrid[cellIdx];
-                                if (sd > buildup) buildup = sd;
-                            }
-                            if (buildup > def.hideAtSnowOrSandDepth) continue;
+                            continue;
                         }
 
                         GraphicData gd = def.graphicData;
@@ -1234,29 +1255,79 @@ public static class SpatialChunkIndex
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool IsSupportedCollection(object collection, bool hasPriorityGetter, out int count)
+    private static bool TryExtractSupportedCollectionCount(object collection, out int count)
     {
-        int minCount = hasPriorityGetter ? MinChunkSearchBoundedPrioCount : MinChunkSearchNoPrioCount;
         if (collection is List<Thing> lt)
         {
             count = lt.Count;
-            return count >= minCount;
+            return true;
         }
         if (collection is HashSet<Thing> hs)
         {
             count = hs.Count;
-            return count >= minCount;
+            return true;
         }
         if (collection is List<Building> lb)
         {
             count = lb.Count;
-            return count >= minCount;
+            return true;
         }
         count = 0;
         return false;
     }
 
-    internal static Map TryInferMapFromCollection(object collection)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsSupportedCollection(Map map, object collection, bool hasPriorityGetter, out int count)
+    {
+        if (!TryExtractSupportedCollectionCount(collection, out count))
+        {
+            return false;
+        }
+        if (hasPriorityGetter)
+        {
+            return count >= MinChunkSearchBoundedPrioCount;
+        }
+        if (count >= MinChunkSearchNoPrioCount)
+        {
+            return true;
+        }
+        return count >= MinChunkSearchManagedNoPrioCount && map != null && IsMapManagedCollection(map, collection);
+    }
+
+    internal static bool IsSupportedCollectionForGlobal(object collection, bool hasPriorityGetter, out Map inferredMap)
+    {
+        inferredMap = null;
+        if (!TryExtractSupportedCollectionCount(collection, out int count))
+        {
+            return false;
+        }
+        if (hasPriorityGetter)
+        {
+            if (count < MinChunkSearchBoundedPrioCount) return false;
+            inferredMap = TryInferMapFromCollection(collection);
+            return inferredMap != null;
+        }
+        if (count >= MinChunkSearchNoPrioCount)
+        {
+            inferredMap = TryInferMapFromCollection(collection);
+            return inferredMap != null;
+        }
+        if (count < MinChunkSearchManagedNoPrioCount)
+        {
+            return false;
+        }
+
+        // Between 160 and 511 without priorityGetter: ONLY accept persistent map-managed collections (O(1) peek, never O(N) ad-hoc list scan!)
+        Map peeked = PeekFirstSpawnedMap(collection);
+        if (peeked != null && IsMapManagedCollection(peeked, collection))
+        {
+            inferredMap = peeked;
+            return true;
+        }
+        return false;
+    }
+
+    private static Map PeekFirstSpawnedMap(object collection)
     {
         if (collection is List<Thing> lt)
         {
@@ -1291,6 +1362,74 @@ public static class SpatialChunkIndex
         return null;
     }
 
+    internal static Map TryInferMapFromCollection(object collection)
+    {
+        if (collection is List<Thing> lt)
+        {
+            Map inferred = null;
+            int lim = lt.Count < 8 ? lt.Count : 8;
+            for (int i = 0; i < lim; i++)
+            {
+                Thing t = lt[i];
+                if (t != null && t.Spawned && t.Map != null) { inferred = t.Map; break; }
+            }
+            if (inferred == null) return null;
+            if (IsMapManagedCollection(inferred, lt)) return inferred;
+            ReadOnlySpan<Thing> span = CollectionsMarshal.AsSpan(lt);
+            for (int i = 0; i < span.Length; i++)
+            {
+                Thing t = span[i];
+                if (t != null)
+                {
+                    Map tm = t.Spawned ? t.Map : t.MapHeld;
+                    if (tm != null && tm != inferred) return null;
+                }
+            }
+            return inferred;
+        }
+        if (collection is HashSet<Thing> hs)
+        {
+            Map inferred = null;
+            int seen = 0;
+            foreach (Thing t in hs)
+            {
+                if (t != null && t.Spawned && t.Map != null) { inferred = t.Map; break; }
+                if (++seen >= 8) break;
+            }
+            if (inferred == null) return null;
+            if (IsMapManagedCollection(inferred, hs)) return inferred;
+            foreach (Thing t in hs)
+            {
+                if (t != null)
+                {
+                    Map tm = t.Spawned ? t.Map : t.MapHeld;
+                    if (tm != null && tm != inferred) return null;
+                }
+            }
+            return inferred;
+        }
+        if (collection is List<Building> lb)
+        {
+            Map inferred = null;
+            int lim = lb.Count < 8 ? lb.Count : 8;
+            for (int i = 0; i < lim; i++)
+            {
+                Building b = lb[i];
+                if (b != null && b.Spawned && b.Map != null) { inferred = b.Map; break; }
+            }
+            if (inferred == null) return null;
+            if (IsMapManagedCollection(inferred, lb)) return inferred;
+            ReadOnlySpan<Building> span = CollectionsMarshal.AsSpan(lb);
+            for (int i = 0; i < span.Length; i++)
+            {
+                Building b = span[i];
+                if (b != null && b.Map != null && b.Map != inferred) return null;
+            }
+            return inferred;
+        }
+        return null;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryGetCollectionVersionAndCount(object collection, out int version, out int count)
     {
@@ -1317,35 +1456,70 @@ public static class SpatialChunkIndex
         return false;
     }
 
-    private static bool IsMapManagedCollection(Map map, object collection)
+    internal static bool IsMapManagedCollection(Map map, object collection)
     {
         if (map == null || collection == null) return false;
         if (collection is List<Thing> lt)
         {
             ListerThings lister = map.listerThings;
-            if (lister == null) return false;
-            if (ReferenceEquals(lt, lister.AllThings)) return true;
-            List<Thing>[] byGroup = FieldAccess.ListerThingsListsByGroup(lister);
-            if (byGroup != null)
+            if (lister != null)
             {
-                for (int i = 0; i < byGroup.Length; i++)
+                if (ReferenceEquals(lt, lister.AllThings)) return true;
+                List<Thing>[] byGroup = FieldAccess.ListerThingsListsByGroup(lister);
+                if (byGroup != null)
                 {
-                    if (ReferenceEquals(byGroup[i], lt)) return true;
+                    for (int i = 0; i < byGroup.Length; i++)
+                    {
+                        if (ReferenceEquals(byGroup[i], lt)) return true;
+                    }
+                }
+                Dictionary<ThingDef, List<Thing>> byDef = FieldAccess.ListerThingsListsByDef(lister);
+                if (byDef != null && lt.Count > 0 && lt[0]?.def != null &&
+                    byDef.TryGetValue(lt[0].def, out List<Thing> defList) && ReferenceEquals(defList, lt))
+                {
+                    return true;
                 }
             }
-            Dictionary<ThingDef, List<Thing>> byDef = FieldAccess.ListerThingsListsByDef(lister);
-            if (byDef != null)
+            if (map.listerFilthInHomeArea != null && ReferenceEquals(lt, map.listerFilthInHomeArea.FilthInHomeArea))
             {
-                foreach (List<Thing> v in byDef.Values)
+                return true;
+            }
+            if (map.listerMergeables != null && ReferenceEquals(lt, FieldAccess.ListerMergeablesList(map.listerMergeables)))
+            {
+                return true;
+            }
+            if (map.listerBuildingsRepairable != null)
+            {
+                Dictionary<Faction, List<Thing>> rep = FieldAccess.ListerRepairablesLists(map.listerBuildingsRepairable);
+                if (rep != null)
                 {
-                    if (ReferenceEquals(v, lt)) return true;
+                    foreach (KeyValuePair<Faction, List<Thing>> kv in rep)
+                    {
+                        if (ReferenceEquals(kv.Value, lt)) return true;
+                    }
                 }
             }
             return false;
         }
         if (collection is HashSet<Thing> hs)
         {
-            return map.listerHaulables != null && ReferenceEquals(hs, map.listerHaulables.ThingsPotentiallyNeedingHauling());
+            if (map.listerHaulables != null && ReferenceEquals(hs, map.listerHaulables.ThingsPotentiallyNeedingHauling()))
+            {
+                return true;
+            }
+            if (map.listerBuildingsRepairable != null)
+            {
+                Dictionary<Faction, HashSet<Thing>> repSet = FieldAccess.ListerRepairablesSets(map.listerBuildingsRepairable);
+                if (repSet != null)
+                {
+                    foreach (KeyValuePair<Faction, HashSet<Thing>> kv in repSet)
+                    {
+                        if (ReferenceEquals(kv.Value, hs)) return true;
+                    }
+                }
+            }
+            BreakdownManager bm = MapSpatialCache.GetBreakdownManagerFast(map);
+            return bm != null && ReferenceEquals(hs, bm.brokenDownThings);
         }
         if (collection is List<Building> lb)
         {
@@ -1704,8 +1878,16 @@ public static class SpatialChunkIndex
     {
         result = null;
         if (!ParallelPreTickEngine.IsMainThreadFast) return false;
-        int minCount = priorityGetter != null ? MinChunkSearchBoundedPrioCount : MinChunkSearchNoPrioCount;
-        if (map == null || !TryGetCollectionVersionAndCount(collection, out int curVer, out int curCount) || curCount < minCount)
+        if (map == null || !TryGetCollectionVersionAndCount(collection, out int curVer, out int curCount))
+        {
+            return false;
+        }
+        if (priorityGetter != null)
+        {
+            if (curCount < MinChunkSearchBoundedPrioCount) return false;
+        }
+        else if (curCount < MinChunkSearchManagedNoPrioCount ||
+                 (curCount < MinChunkSearchNoPrioCount && !IsMapManagedCollection(map, collection)))
         {
             return false;
         }

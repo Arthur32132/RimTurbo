@@ -149,7 +149,16 @@ public static class FastMapAndWorldPatches
 
     private static MethodInfo _miQuestMgrTick;
     private static MethodInfo _miQuestTick;
+    private static MethodInfo _miQuestPartBaseTick;
+    private static MethodInfo _miSubquestGenTick;
+    private static MethodInfo _miSubquestGenCanGen;
+    private static MethodInfo _miSubquestGenTryGen;
+    private static MethodInfo _miSubquestGravTick;
+    private static MethodInfo _miSubquestGravCanGen;
+    private static MethodInfo _miSubquestGravTryGen;
+    private static MethodInfo _miQuestGetSubquests;
     private static volatile bool _extQuestMgrTick;
+    private static volatile bool _extSubquestGenFast;
 
     private static MethodInfo _miMapCompUtilTick;
     private static MethodInfo _miMapCompBaseTick;
@@ -243,6 +252,23 @@ public static class FastMapAndWorldPatches
     private static readonly List<LogEntry> GcUnknownPlayLogEntries = new(8);
     private static readonly List<QuestPart> GcReservingQuestParts = new(16);
     private static readonly ConcurrentDictionary<Type, bool> QuestPartOverridesReservesPawnCache = new();
+    private static readonly ConcurrentDictionary<Type, bool> QuestPartOverridesTickCache = new();
+
+    private sealed class ActiveQuestPlan
+    {
+        public List<QuestPart> SourceList;
+        public int SourceVersion;
+        public int SourceCount;
+        public QuestPartActivable[] TickableParts;
+    }
+
+    private static readonly Dictionary<Quest, ActiveQuestPlan> ActiveQuestPlans = new(32, ReferenceEqualityComparer.Instance);
+    private static readonly HashSet<Quest> TickedActiveQuestsScratch = new(32, ReferenceEqualityComparer.Instance);
+    private static List<Quest> _histListRef;
+    private static int _histListVer = -1;
+    private static int _histListCount = -1;
+    private static int _histNextActionTick = int.MinValue;
+    private static int _histLastCheckedTick = int.MaxValue;
 
     // --- Diagnostics for tests ---
     internal static int DiagWindShaderFlushCount;
@@ -263,6 +289,13 @@ public static class FastMapAndWorldPatches
         Array.Clear(_ideoPlans, 0, _ideoPlans.Length);
         Array.Clear(_mapCompCaches, 0, _mapCompCaches.Length);
         _woDefInertCache = null;
+
+        _histListRef = null;
+        _histListVer = -1;
+        _histListCount = -1;
+        _histNextActionTick = int.MinValue;
+        _histLastCheckedTick = int.MaxValue;
+        ActiveQuestPlans.Clear();
 
         ClearGcScratch();
     }
@@ -476,7 +509,17 @@ public static class FastMapAndWorldPatches
 
         _extQuestMgrTick =
             ModCompatibility.HasExternalHarmonyPatch(_miQuestMgrTick) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miQuestTick);
+            ModCompatibility.HasExternalHarmonyPatch(_miQuestTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miQuestPartBaseTick);
+        _extSubquestGenFast =
+            ModCompatibility.HasExternalHarmonyPatch(_miSubquestGenTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSubquestGenCanGen) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSubquestGenTryGen) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSubquestGravTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSubquestGravCanGen) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miSubquestGravTryGen) ||
+            ModCompatibility.HasExternalHarmonyPatch(_miQuestGetSubquests) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Game), nameof(Game.AnyPlayerHomeMap)));
 
         _extMapCompTick =
             ModCompatibility.HasExternalHarmonyPatch(_miMapCompUtilTick) ||
@@ -701,6 +744,14 @@ public static class FastMapAndWorldPatches
         // 11. QuestManager.QuestManagerTick
         _miQuestMgrTick = AccessTools.Method(typeof(QuestManager), nameof(QuestManager.QuestManagerTick));
         _miQuestTick = AccessTools.Method(typeof(Quest), nameof(Quest.QuestTick));
+        _miQuestPartBaseTick = AccessTools.Method(typeof(QuestPartActivable), nameof(QuestPartActivable.QuestPartTick));
+        _miSubquestGenTick = AccessTools.Method(typeof(QuestPart_SubquestGenerator), nameof(QuestPart_SubquestGenerator.QuestPartTick));
+        _miSubquestGenCanGen = AccessTools.PropertyGetter(typeof(QuestPart_SubquestGenerator), "CanGenerateSubquest");
+        _miSubquestGenTryGen = AccessTools.Method(typeof(QuestPart_SubquestGenerator), "TryGenerateSubquest");
+        _miSubquestGravTick = AccessTools.Method(typeof(QuestPart_SubquestGenerator_Gravcores), nameof(QuestPart_SubquestGenerator_Gravcores.QuestPartTick));
+        _miSubquestGravCanGen = AccessTools.PropertyGetter(typeof(QuestPart_SubquestGenerator_Gravcores), "CanGenerateSubquest");
+        _miSubquestGravTryGen = AccessTools.Method(typeof(QuestPart_SubquestGenerator_Gravcores), "TryGenerateSubquest");
+        _miQuestGetSubquests = AccessTools.Method(typeof(QuestUtility), nameof(QuestUtility.GetSubquests));
         if (_miQuestMgrTick != null)
         {
             harmony.Patch(_miQuestMgrTick,
@@ -2556,43 +2607,396 @@ public static class FastMapAndWorldPatches
     }
 
     // =========================================================================
-    // 11. QuestManager.QuestManagerTick (Zero-alloc RemoveAll & inert historical skip)
+    // 11. QuestManager.QuestManagerTick (30-day historical gate, O(active ticking parts), zero-alloc SubquestGenerator)
     // =========================================================================
+
+    private static bool DoesQuestPartOverrideTick(Type t)
+    {
+        return QuestPartOverridesTickCache.GetOrAdd(t, static type =>
+        {
+            MethodInfo m = type.GetMethod(nameof(QuestPartActivable.QuestPartTick), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+            return m != null && m.DeclaringType != typeof(QuestPartActivable);
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasAnyPlayerHomeMapFast()
+    {
+        if (Faction.OfPlayerSilentFail == null) return false;
+        List<Map> maps = Current.Game?.Maps;
+        if (maps == null) return false;
+        for (int i = 0; i < maps.Count; i++)
+        {
+            if (maps[i].IsPlayerHome) return true;
+        }
+        if (ModsConfig.OdysseyActive)
+        {
+            for (int j = 0; j < maps.Count; j++)
+            {
+                if (GravshipUtility.PlayerHasGravEngine(maps[j])) return true;
+            }
+        }
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CountSubquestsFast(QuestManager mgr, Quest parent, out int successfulCount, out int pendingCount)
+    {
+        successfulCount = 0;
+        pendingCount = 0;
+        List<Quest> all = mgr.questsInDisplayOrder;
+        for (int i = 0; i < all.Count; i++)
+        {
+            Quest q = all[i];
+            if (q != null && q.parent == parent)
+            {
+                QuestState st = q.State;
+                if (st == QuestState.EndedSuccess) successfulCount++;
+                else if (st == QuestState.Ongoing || st == QuestState.NotYetAccepted) pendingCount++;
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryFastTickSubquestGenerator(QuestPartActivable qpa, QuestManager mgr, int ticksGame)
+    {
+        if (_extSubquestGenFast) return false;
+        Type pt = qpa.GetType();
+        if (pt == typeof(QuestPart_SubquestGenerator_RelicHunt) || pt == typeof(QuestPart_SubquestGenerator_ArchonexusVictory))
+        {
+            QuestPart_SubquestGenerator sg = (QuestPart_SubquestGenerator)qpa;
+            if (sg.subquestDefs.Count == 0) return true;
+            CountSubquestsFast(mgr, sg.quest, out int succCount, out int pendCount);
+            if (sg.maxSuccessfulSubquests > 0 && succCount >= sg.maxSuccessfulSubquests)
+            {
+                return false; // Let vanilla QuestPartTick call Complete()
+            }
+            if (!HasAnyPlayerHomeMapFast()) return true;
+
+            ref int? curInt = ref FieldAccess.SubquestGenCurrentInterval(sg);
+            if (curInt.HasValue)
+            {
+                int nextVal = curInt.Value - 1;
+                if (nextVal >= 0)
+                {
+                    curInt = nextVal;
+                    return true;
+                }
+                return false; // Firing tick -> delegate to vanilla sg.QuestPartTick()
+            }
+
+            bool canGen = pendCount < sg.maxActiveSubquests &&
+                          (sg.maxSuccessfulSubquests < 0 || succCount + pendCount < sg.maxSuccessfulSubquests);
+            if (!canGen)
+            {
+                return true;
+            }
+            return false; // Roll interval.RandomInRange in vanilla sg.QuestPartTick()
+        }
+
+        if (pt == typeof(QuestPart_SubquestGenerator_Gravcores))
+        {
+            QuestPart_SubquestGenerator_Gravcores gc = (QuestPart_SubquestGenerator_Gravcores)qpa;
+            if (gc.subquestDefs.Count == 0 || !HasAnyPlayerHomeMapFast()) return true;
+
+            bool givenFirst = FieldAccess.SubquestGravcoresGivenFirst(gc);
+            int minTime = givenFirst ? 900000 : 300000;
+            float lastTick = FieldAccess.SubquestGravcoresLastTick(gc);
+            if ((float)ticksGame - lastTick < (float)minTime)
+            {
+                return true;
+            }
+
+            bool anyGravEngine = false;
+            List<Map> maps = Current.Game?.Maps;
+            if (maps != null && ThingDefOf.GravEngine != null)
+            {
+                for (int m = 0; m < maps.Count; m++)
+                {
+                    Map map = maps[m];
+                    if (map.listerThings.ThingsOfDef(ThingDefOf.GravEngine).Count > 0 &&
+                        map.listerBuildings.ColonistsHaveBuilding(ThingDefOf.GravEngine))
+                    {
+                        anyGravEngine = true;
+                        break;
+                    }
+                }
+            }
+            if (!anyGravEngine)
+            {
+                return true;
+            }
+
+            CountSubquestsFast(mgr, gc.quest, out int gcSucc, out int gcPend);
+            bool baseCanGen = gcPend < gc.maxActiveSubquests &&
+                              (gc.maxSuccessfulSubquests < 0 || gcSucc + gcPend < gc.maxSuccessfulSubquests);
+            if (!baseCanGen)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        return false;
+    }
+
+    private static ActiveQuestPlan GetOrBuildActiveQuestPlan(Quest aq, List<QuestPart> parts, int curVer)
+    {
+        if (ActiveQuestPlans.TryGetValue(aq, out ActiveQuestPlan plan) &&
+            ReferenceEquals(plan.SourceList, parts) &&
+            plan.SourceVersion == curVer &&
+            plan.SourceCount == parts.Count)
+        {
+            return plan;
+        }
+
+        int tickableCount = 0;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            if (parts[i] is QuestPartActivable qpa && DoesQuestPartOverrideTick(qpa.GetType()))
+            {
+                tickableCount++;
+            }
+        }
+
+        QuestPartActivable[] arr = tickableCount == 0 ? Array.Empty<QuestPartActivable>() : new QuestPartActivable[tickableCount];
+        if (tickableCount > 0)
+        {
+            int w = 0;
+            for (int i = 0; i < parts.Count; i++)
+            {
+                if (parts[i] is QuestPartActivable qpa && DoesQuestPartOverrideTick(qpa.GetType()))
+                {
+                    arr[w++] = qpa;
+                }
+            }
+        }
+
+        if (plan == null)
+        {
+            plan = new ActiveQuestPlan();
+            ActiveQuestPlans[aq] = plan;
+        }
+        plan.SourceList = parts;
+        plan.SourceVersion = curVer;
+        plan.SourceCount = parts.Count;
+        plan.TickableParts = arr;
+        return plan;
+    }
+
+    private static void TickActiveQuestFast(Quest aq, QuestManager mgr, int ticksGame)
+    {
+        if (aq.Historical || (aq.TicksUntilExpiry == 0 && aq.State == QuestState.NotYetAccepted && !FieldAccess.QuestCleanedUp(aq)))
+        {
+            aq.QuestTick();
+            return;
+        }
+
+        List<QuestPart> parts = FieldAccess.QuestParts(aq);
+        int curVer = FieldAccess.QuestPartListVersion(parts);
+        ActiveQuestPlan plan = GetOrBuildActiveQuestPlan(aq, parts, curVer);
+        QuestPartActivable[] tickables = plan.TickableParts;
+
+        for (int i = 0; i < tickables.Length; i++)
+        {
+            QuestPartActivable qpa = tickables[i];
+            if (qpa.State == QuestPartState.Enabled)
+            {
+                try
+                {
+                    if (!TryFastTickSubquestGenerator(qpa, mgr, ticksGame))
+                    {
+                        qpa.QuestPartTick();
+                    }
+                }
+                catch (Exception value)
+                {
+                    Log.Error($"Exception ticking QuestPart: {value}");
+                }
+                if (aq.Historical)
+                {
+                    break;
+                }
+                if (FieldAccess.QuestPartListVersion(parts) != curVer)
+                {
+                    int liveIdx = parts.IndexOf(qpa);
+                    if (liveIdx >= 0)
+                    {
+                        for (int rem = liveIdx + 1; rem < parts.Count; rem++)
+                        {
+                            if (parts[rem] is QuestPartActivable { State: QuestPartState.Enabled } remQpa)
+                            {
+                                try
+                                {
+                                    remQpa.QuestPartTick();
+                                }
+                                catch (Exception value)
+                                {
+                                    Log.Error($"Exception ticking QuestPart: {value}");
+                                }
+                                if (aq.Historical)
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int rem = 0; rem < parts.Count; rem++)
+                        {
+                            if (parts[rem] is QuestPartActivable { State: QuestPartState.Enabled } remQpa)
+                            {
+                                bool alreadyTicked = false;
+                                for (int prev = 0; prev <= i; prev++)
+                                {
+                                    if (ReferenceEquals(tickables[prev], remQpa))
+                                    {
+                                        alreadyTicked = true;
+                                        break;
+                                    }
+                                }
+                                if (alreadyTicked) continue;
+                                try
+                                {
+                                    remQpa.QuestPartTick();
+                                }
+                                catch (Exception value)
+                                {
+                                    Log.Error($"Exception ticking QuestPart: {value}");
+                                }
+                                if (aq.Historical)
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
 
     public static bool QuestManagerTickPrefix(QuestManager __instance)
     {
         if (!RimTurboMod.Settings.enableOptimizations || _extQuestMgrTick || __instance == null) return true;
+        TickManager tm = Find.TickManager;
+        if (tm == null) return true;
+        int ticksGame = tm.TicksGame;
 
         List<Quest> historical = FieldAccess.QuestMgrHistorical(__instance);
-        for (int i = 0; i < historical.Count; i++)
+        int curHistVer = FieldAccess.QuestListVersion(historical);
+        int curHistCount = historical.Count;
+        if (!ReferenceEquals(historical, _histListRef) ||
+            curHistVer != _histListVer ||
+            curHistCount != _histListCount ||
+            ticksGame < _histLastCheckedTick ||
+            ticksGame >= _histNextActionTick)
         {
-            Quest hq = historical[i];
-            if (hq == null) continue;
-            if (hq.Historical && FieldAccess.QuestCleanedUp(hq) && FieldAccess.QuestParts(hq).Count == 0)
+            int minDue = int.MaxValue;
+            for (int i = 0; i < historical.Count; i++)
             {
-                // Fully cleaned-up historical quest with 0 parts remaining: QuestTick() is a pure no-op!
-                continue;
+                Quest hq = historical[i];
+                if (hq == null) continue;
+                if (!hq.Historical || !FieldAccess.QuestCleanedUp(hq))
+                {
+                    hq.QuestTick();
+                }
+                if (!hq.Historical || !FieldAccess.QuestCleanedUp(hq))
+                {
+                    minDue = int.MinValue;
+                    continue;
+                }
+                if (FieldAccess.QuestParts(hq).Count > 0)
+                {
+                    if ((long)ticksGame - hq.cleanupTick >= 1800000L)
+                    {
+                        hq.QuestTick();
+                    }
+                    if (FieldAccess.QuestParts(hq).Count > 0)
+                    {
+                        long dueLong = (long)hq.cleanupTick + 1800000L;
+                        int due = dueLong > int.MaxValue ? int.MaxValue : (dueLong < int.MinValue ? int.MinValue : (int)dueLong);
+                        if (due < minDue) minDue = due;
+                    }
+                }
             }
-            hq.QuestTick();
+            _histListRef = historical;
+            _histListVer = FieldAccess.QuestListVersion(historical);
+            _histListCount = historical.Count;
+            _histNextActionTick = minDue;
+            _histLastCheckedTick = ticksGame;
+        }
+        else
+        {
+            _histLastCheckedTick = ticksGame;
         }
 
         List<Quest> active = FieldAccess.QuestMgrActive(__instance);
-        bool anyBecameHistorical = false;
-        for (int j = 0; j < active.Count; j++)
+        if (ActiveQuestPlans.Count > active.Count * 4 + 64)
         {
-            Quest aq = active[j];
-            if (aq == null)
+            ActiveQuestPlans.Clear();
+        }
+
+        bool anyBecameHistorical = false;
+        TickedActiveQuestsScratch.Clear();
+        try
+        {
+            for (int j = 0; j < active.Count; j++)
             {
-                anyBecameHistorical = true;
-                continue;
+                Quest aq = active[j];
+                if (aq == null)
+                {
+                    anyBecameHistorical = true;
+                    continue;
+                }
+                if (!TickedActiveQuestsScratch.Add(aq))
+                {
+                    continue;
+                }
+                TickActiveQuestFast(aq, __instance, ticksGame);
+                if (j < active.Count && ReferenceEquals(active[j], aq))
+                {
+                    if (aq.Historical)
+                    {
+                        ActiveQuestPlans.Remove(aq);
+                        if (!historical.Contains(aq))
+                        {
+                            historical.Add(aq);
+                        }
+                        active[j] = null;
+                        anyBecameHistorical = true;
+                    }
+                }
+                else
+                {
+                    int actualIdx = active.IndexOf(aq);
+                    if (actualIdx >= 0)
+                    {
+                        if (aq.Historical)
+                        {
+                            ActiveQuestPlans.Remove(aq);
+                            if (!historical.Contains(aq))
+                            {
+                                historical.Add(aq);
+                            }
+                            active[actualIdx] = null;
+                            anyBecameHistorical = true;
+                        }
+                    }
+                    else
+                    {
+                        ActiveQuestPlans.Remove(aq);
+                    }
+                    // Active list shifted mid-tick (e.g. QuestManager.Remove): restart scan from 0 safely via TickedActiveQuestsScratch
+                    j = -1;
+                }
             }
-            aq.QuestTick();
-            if (aq.Historical)
-            {
-                historical.Add(aq);
-                active[j] = null;
-                anyBecameHistorical = true;
-            }
+        }
+        finally
+        {
+            TickedActiveQuestsScratch.Clear();
         }
 
         if (anyBecameHistorical)

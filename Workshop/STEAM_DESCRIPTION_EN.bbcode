@@ -2,15 +2,15 @@
 [b]Multi-core TPS & FPS optimizer for RimWorld 1.7 late-game colonies — no tick-throttling, no skipped jobs, no AI shortcuts.[/b]
 
 [hr][/hr]
-Big colonies usually die to TPS long before raids kill them: past 40–100 pawns Speed 3 turns into slow motion and large raids become a slideshow — while most of your CPU cores sit idle.
+Big colonies usually slow down in large raids and heavy modpacks long before anything else kills them — while most of your CPU cores sit idle.
 
-[b]RimTurbo[/b] speeds up the heaviest parts of RimWorld's simulation and rendering. It does [b]not[/b] reduce how often pawns or animals tick, pause off-screen work, or simplify AI — everything still runs every tick, and parity with vanilla is checked by 64 automated tests.
+[b]RimTurbo[/b] speeds up the heaviest parts of RimWorld's simulation and rendering [b]without altering gameplay[/b]: pawns and animals still tick every tick, off-screen work never freezes, and AI is never simplified. Vanilla parity is verified by 73 automated in-engine tests.
 
 [list]
-[*][b]Load RimTurbo near the bottom of your mod list.[/b]
-[*][b]Safe to add or remove mid-save[/b] — it writes nothing into your .rws save files. (A backup is always a good idea.)
-[*][b]Every module can be toggled in Mod Settings[/b] without restarting the game.
-[*][b]Open source (MIT)[/b] — code, docs and raw benchmark data on [url=https://github.com/Arthur32132/RimTurbo]GitHub[/url].
+[*][b]Load RimTurbo at the very bottom of your mod list.[/b]
+[*][b]Safe to add or remove mid-save[/b] — writes nothing into your .rws save files. (A backup is always a good habit.)
+[*][b]Every module can be toggled live in Mod Settings[/b] without restarting.
+[*][b]Open source (MIT)[/b] — code, docs, and raw benchmark data on [url=https://github.com/Arthur32132/RimTurbo]GitHub[/url].
 [/list]
 
 [hr][/hr]
@@ -18,55 +18,55 @@ Big colonies usually die to TPS long before raids kill them: past 40–100 pawns
 
 [quote]
 [h3]Uses more of your CPU[/h3]
-Vanilla runs the simulation on one core. RimTurbo moves safe parts of the pawn tick — movement, job/sleep/aim timers, needs/health intervals and cache warm-up — onto worker threads pinned to your fast cores, then applies the results on the main thread in a fixed order. Any modded code it can't prove thread-safe is automatically kept on the main thread.
+Vanilla runs simulation on a single core. RimTurbo moves safe parts of the pawn tick — movement, job/sleep/aim timers, needs, health, and cache warm-up — onto worker threads pinned to fast cores, then commits results on the main thread in a strict deterministic order. Any modded code it cannot prove thread-safe stays on the main thread automatically.
 [/quote]
 
 [quote]
 [h3]Stops recalculating the same things[/h3]
-Stats, room beauty, ideology style and colony-wide thoughts are cached and refreshed [b]the same tick[/b] something relevant changes (gear, injuries, power, roles, light). Hediff / Gene / Skill / Need lookups become instant — especially noticeable in 100–300 mod packs.
+Stats, room beauty, ideology style, colony-wide thoughts, quest ticks, and workbench bills are cached and refreshed [b]the exact tick[/b] gear, injuries, power, roles, or light change. Gene, hediff, skill, and need lookups become instant — especially noticeable in 100–300 mod packs.
 [/quote]
 
 [quote]
-[h3]Faster maps, pathfinding and raids[/h3]
-Spatial indexing for drawing and "find nearest" searches, cheaper pathfinding resets, faster plant/weather/world ticks, and smarter target search in big fights with less garbage-collector stutter.
+[h3]Faster maps, pathfinding, raids, and FPS[/h3]
+Spatial indexing for drawing and "find nearest" searches, lighter pathfinding resets, faster plant/weather/world ticks, smarter raid target search, plus dedicated frame-time optimization (zoomed-out silhouettes, empty map layers, labels, alerts, and off-zoom progress bars) — fewer micro-stutters and much lower memory pressure, especially when zoomed out.
 [/quote]
 
 [quote]
-[h3]Optional tools for 100+ pawns (toggleable)[/h3]
+[h3]Optional tools for large colonies (all toggleable)[/h3]
 [list]
-[*][b]Colonist bar grouping:[/b] tabs by Roles / Combat / Status / Squads, plus an auto-opening [b]Alerts[/b] group for downed, bleeding, burning or break-risk pawns; right-click to draft a squad.
-[*][b]Work tab "Auto-Assign" (1–4):[/b] one-click priorities, with a "Strict specialization" preset and safety checks for unarmed/explosive hunters.
-[*][b]TPS / ms / FPS counter, uncapped Speed 4, "Expedition: 100 Colonists" scenario.[/b]
+[*][b]Colonist bar grouping:[/b] tabs by Roles / Combat / Status / Squads, auto-opening [b]Alerts[/b] group for downed, bleeding, burning, or break-risk pawns, and right-click squad drafting.
+[*][b]Work tab "Auto-Assign" (1–4):[/b] one-click priorities, "Strict specialization" TPS preset, and unarmed/explosive hunter safety guards.
+[*][b]Live TPS / ms / FPS overlay, uncapped Speed 4, "Expedition: 100 Colonists" scenario[/b], and a quiet post-update "What's new" letter.
 [/list]
 [/quote]
 
 [hr][/hr]
-[h2]Benchmarks (Core + all 5 DLCs)[/h2]
+[h2]Fair Warmed-Up Benchmarks (Core + all 5 DLCs)[/h2]
 [table]
-[tr][th]Scenario[/th][th]Vanilla 1.6[/th][th]Vanilla 1.7[/th][th]RimTurbo 1.7[/th][th]Gain vs 1.7[/th][/tr]
-[tr][td][b]100 pawns, Speed 3[/b] (360 TPS cap)[/td][td]355 TPS / 43 FPS[/td][td]299 TPS / 32 FPS[/td][td][b]360 TPS / ~115 FPS[/b][/td][td][b]hits the cap, ~3.6x FPS[/b][/td][/tr]
-[tr][td][b]100 pawns + 65 animals[/b], uncapped Speed 4[/td][td]429 TPS[/td][td]318 TPS[/td][td][b]~740 TPS[/b][/td][td][b]~2.3x[/b][/td][/tr]
-[tr][td][b]100 vs 70 raid[/b], uncapped Speed 4[/td][td]260 TPS[/td][td]204 TPS[/td][td][b]~410 TPS[/b][/td][td][b]~2.0x[/b][/td][/tr]
-[tr][td][b]2 maps + Odyssey, 194 pawns[/b] (v1.0.0)[/td][td]365 TPS[/td][td]567 TPS[/td][td][b]~715 TPS[/b][/td][td][b]+26%[/b][/td][/tr]
+[tr][th]Scenario[/th][th]Vanilla 1.7[/th][th]RimTurbo 1.7[/th][th]Gain[/th][/tr]
+[tr][td][b]100 pawns, Speed 3[/b] (360 TPS cap)[/td][td]360 TPS (0.76 ms/tick)[/td][td][b]360 TPS (0.40 ms/tick)[/b][/td][td][b]−47% sim CPU load, −45% spikes[/b][/td][/tr]
+[tr][td][b]100 pawns + 65 animals[/b], Speed 4[/td][td]~1500 TPS[/td][td][b]~2490 TPS[/b][/td][td][b]+65% TPS, −38% GC alloc[/b][/td][/tr]
+[tr][td][b]Large 100 vs 70 raid[/b], Speed 4[/td][td]~250 TPS[/td][td][b]~345 TPS[/b][/td][td][b]+37% TPS, −36% heavy spikes[/b][/td][/tr]
+[tr][td][b]Multi-map + 5 DLCs & orbit[/b] (~194 pawns)[/td][td]~1170 TPS[/td][td][b]~1900 TPS[/b][/td][td][b]+62% TPS, −48% GC alloc[/b][/td][/tr]
 [/table]
-[i]Averages of several runs on deterministic test saves (1080p, VSync off). On normal Speed 3 the game is capped at 360 TPS, so the main thing you'll feel is reaching that cap and higher FPS. Gains depend on your CPU, colony size and mod list: on weaker PCs players report a difference from ~10–15 pawns; on a fast PC a small early colony is already at the cap.[/i]
+[i]Measured after a full warm-up (so RimWorld 1.7's engine reaches full JIT speed), without inflated cold-start numbers. On a fast PC without mods, Speed 3 already hits the 360 TPS cap — here RimTurbo cuts simulation CPU load nearly in half, leaving huge headroom for raids and 100–300 mod lists; on weaker CPUs, TPS and FPS gains show up from ~15–30 pawns.[/i]
 
 [hr][/hr]
 [h2]Load order & compatibility[/h2]
 [list]
 [*][b]Load order:[/b] Harmony → Core → DLCs → other mods → [b]RimTurbo[/b].
-[*][b]Tested:[/b] all 5 DLCs (Royalty, Ideology, Biotech, Anomaly, Odyssey), [i]dd.Logical Floors / MultiFloors[/i] (auto-detected; position-based caches switch off on multi-floor maps).
-[*][b]Should work (not specifically tested):[/b] content mods and Harmony-based mods such as Combat Extended, Vanilla Expanded Framework, Hospitality, RimHUD, Dubs Performance Analyzer. When RimTurbo detects another mod patching the same code, it falls back to vanilla behavior for that part. Reports are very welcome.
-[*][b]Overlapping mods:[/b] with [i]RocketMan[/i], turn off one of the two stat caches; with [i][LTO] Colony Groups[/i] or a Work Tab overhaul, turn off RimTurbo's matching UI module.
-[*][b]Incompatible:[/b] RimThreaded, Multiplayer.
+[*][b]Supported:[/b] all 5 DLCs, automatic safe mode for [i]dd.Logical Floors / MultiFloors[/i], and hardened compatibility for [i]Vanilla Expanded Framework[/i] (major TPS boost on VEF packs), [i]ISEKAI RPG Leveling, Combat Extended, Camera+, Show Me Your Hands, Vehicle Framework, Useful Marks, Dubs Bad Hygiene, LightsOut, Locks, Hospitality, HAR, Pick Up And Haul, Adaptive/Deep Storage, Achtung!, Character Editor, Smart Speed[/i], and more. Automatically detects third-party patches (even applied after startup) and yields cleanly.
+[*][b]Other performance mods ([i]Missile Girl / RocketMan, Performance Fish, Performance Optimizer, Slower Pawn Tick Rate[/i]):[/b] can be combined (e.g., keeping [i]Missile Girl[/i] for faster XML loading), but [b]disable overlapping modules[/b] in one mod — especially the second stat cache and alert/tick throttling (keeping RimTurbo's multi-core stat cache is recommended).
+[*][b]UI mods:[/b] with [i][LTO] Colony Groups[/i] or Work Tab overhauls, turn off RimTurbo's matching UI module in Mod Settings.
+[*][b]Incompatible:[/b] RimThreaded (RimTurbo auto-disables its workers with a warning), Multiplayer.
 [/list]
 
 [hr][/hr]
 [h2]FAQ[/h2]
 [list]
-[*][b]Can I add/remove it on an existing save?[/b] Yes, at any time.
-[*][b]Does it throttle pawns/animals or skip off-screen jobs?[/b] No. Everything ticks at vanilla rates.
-[*][b]Found a bug or conflict?[/b] Try disabling modules in [i]Mod Settings → RimTurbo 1.7[/i] to find the culprit, and post your [i]Player.log[/i] in the comments or on [url=https://github.com/Arthur32132/RimTurbo/issues]GitHub Issues[/url]. Without a log I can't diagnose it.
+[*][b]Safe to add/remove mid-save?[/b] Yes, at any time.
+[*][b]Does it throttle pawns/animals or skip off-screen work?[/b] No — everything runs at vanilla tick rates.
+[*][b]Found a bug or mod conflict?[/b] Open [i]Mod Settings → RimTurbo 1.7[/i], click [b]"Copy Compatibility & Diagnostics Report"[/b], and post it with your [i]Player.log[/i] in the comments or on [url=https://github.com/Arthur32132/RimTurbo/issues]GitHub Issues[/url].
 [/list]
 
 [i]Languages: English, Russian, Simplified Chinese.[/i]
