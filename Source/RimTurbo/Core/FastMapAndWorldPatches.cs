@@ -3035,7 +3035,7 @@ public static class FastMapAndWorldPatches
 
     public static bool MapComponentTickPrefix(Map map)
     {
-        if (!RimTurboMod.Settings.enableOptimizations || _extMapCompTick || map == null) return true;
+        if (!RimTurboMod.Settings.enableOptimizations || _extMapCompTick || UI.LagInspector.IsSampling || map == null) return true;
 
         List<MapComponent> comps = map.components;
         if (comps == null) return false;

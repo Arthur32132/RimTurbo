@@ -120,6 +120,92 @@
   <RimTurbo_Settings_CopyDiag>Скопировать отчёт о совместимости и диагностике</RimTurbo_Settings_CopyDiag>
   <RimTurbo_Settings_CopyDiagDone>Отчёт RimTurbo о совместимости и диагностике скопирован в буфер обмена.</RimTurbo_Settings_CopyDiagDone>
 
+  <!-- Профили настроек, гибкий оверлей TPS, Инспектор лагов, заморозка работ и быстрый поиск -->
+  <RimTurbo_Settings_PresetMaxTps>Профиль: Макс. TPS (100+)</RimTurbo_Settings_PresetMaxTps>
+  <RimTurbo_Settings_PresetBalanced>Профиль: Баланс (по умолч.)</RimTurbo_Settings_PresetBalanced>
+  <RimTurbo_Settings_PresetCompat>Профиль: 300+ модов (безоп.)</RimTurbo_Settings_PresetCompat>
+  <RimTurbo_Settings_OverlayCompact>Компактный режим оверлея TPS</RimTurbo_Settings_OverlayCompact>
+  <RimTurbo_Settings_OverlayCompactDesc>Показывает компактную плашку «TPS | FPS» вместо полной строки статуса. ЛКМ по оверлею — открыть Инспектор лагов, перетаскивание ЛКМ — переместить, ПКМ — быстрое меню.</RimTurbo_Settings_OverlayCompactDesc>
+  <RimTurbo_Settings_OverlayResetPos>Сбросить позицию оверлея TPS (в правый нижний угол)</RimTurbo_Settings_OverlayResetPos>
+  <RimTurbo_Settings_OpenLagInspector>Открыть Инспектор лагов</RimTurbo_Settings_OpenLagInspector>
+  <RimTurbo_Overlay_CompactFormat>{0} TPS | {1} FPS</RimTurbo_Overlay_CompactFormat>
+  <RimTurbo_Overlay_Tip>Живой монитор RimTurbo\n\nЛКМ: Открыть Инспектор лагов\nЗажать и тянуть ЛКМ: Переместить оверлей\nПКМ: Компактный вид / Сброс позиции / Настройки</RimTurbo_Overlay_Tip>
+  <RimTurbo_Overlay_MenuCompact>Компактный вид: {0}</RimTurbo_Overlay_MenuCompact>
+  <RimTurbo_Overlay_MenuHide>Скрыть оверлей TPS</RimTurbo_Overlay_MenuHide>
+
+  <RimTurbo_AutoAssignLocksTip>Активные замки: {0} колонистов, {1} столбцов работ (защищены от Авто-назначения).</RimTurbo_AutoAssignLocksTip>
+  <RimTurbo_AutoAssignMenuLocks>Заморозка колонистов и работ...</RimTurbo_AutoAssignMenuLocks>
+  <RimTurbo_AutoAssignMenuLocksCount>Заморозка колонистов и работ (замков: {0})...</RimTurbo_AutoAssignMenuLocksCount>
+  <RimTurbo_AutoAssignLockSelected>Заморозить выбранных колонистов ({0})</RimTurbo_AutoAssignLockSelected>
+  <RimTurbo_AutoAssignUnlockSelected>Разморозить выбранных колонистов ({0})</RimTurbo_AutoAssignUnlockSelected>
+  <RimTurbo_Locks_Title>Авто-назначение — Заморозка колонистов и работ</RimTurbo_Locks_Title>
+  <RimTurbo_Locks_Desc>Отмеченные колонисты и столбцы работ сохраняют свои ручные приоритеты при нажатии «Авто-назначение». Хранится в настройках мода (не пишется в .rws).</RimTurbo_Locks_Desc>
+  <RimTurbo_Locks_ColPawns>Колонисты (текущая карта)</RimTurbo_Locks_ColPawns>
+  <RimTurbo_Locks_ColWorks>Столбцы работ (глобально)</RimTurbo_Locks_ColWorks>
+  <RimTurbo_Locks_ClearAll>Снять все замки</RimTurbo_Locks_ClearAll>
+  <RimTurbo_Locks_ApplyNow>Применить авто-назначение</RimTurbo_Locks_ApplyNow>
+
+  <RimTurbo_CB_SearchBtn>Поиск</RimTurbo_CB_SearchBtn>
+  <RimTurbo_CB_SearchTip>Быстрый поиск любого колониста по всем картам и караванам по имени, роли, предыстории или оружию.</RimTurbo_CB_SearchTip>
+  <RimTurbo_CB_Menu_QuickSearch>Найти колониста...</RimTurbo_CB_Menu_QuickSearch>
+  <RimTurbo_CB_SearchTitle>Быстрый поиск колониста</RimTurbo_CB_SearchTitle>
+  <RimTurbo_CB_SearchClear>Сброс</RimTurbo_CB_SearchClear>
+  <RimTurbo_CB_SearchHint>Найдено: {0}  |  ЛКМ / Enter: Перейти и выбрать  |  ПКМ: Выбрать и призвать</RimTurbo_CB_SearchHint>
+
+  <RimTurbo_Lag_Title>RimTurbo — Инспектор лагов</RimTurbo_Lag_Title>
+  <RimTurbo_Lag_BtnCopy>Копировать отчёт</RimTurbo_Lag_BtnCopy>
+  <RimTurbo_Lag_Copied>Полный отчёт Инспектора лагов RimTurbo скопирован в буфер обмена.</RimTurbo_Lag_Copied>
+  <RimTurbo_Lag_BtnReset>Сброс</RimTurbo_Lag_BtnReset>
+  <RimTurbo_Lag_BtnPause>Пауза</RimTurbo_Lag_BtnPause>
+  <RimTurbo_Lag_BtnResume>Скан</RimTurbo_Lag_BtnResume>
+  <RimTurbo_Lag_Paused>Пауза</RimTurbo_Lag_Paused>
+  <RimTurbo_Lag_KpiTick>Средн. / P95</RimTurbo_Lag_KpiTick>
+  <RimTurbo_Lag_KpiGc>Память / тик</RimTurbo_Lag_KpiGc>
+  <RimTurbo_Lag_KpiSamples>Тиков / Потоков</RimTurbo_Lag_KpiSamples>
+  <RimTurbo_Lag_TabSubsystems>Системы и тик</RimTurbo_Lag_TabSubsystems>
+  <RimTurbo_Lag_TabMods>Моды и компоненты</RimTurbo_Lag_TabMods>
+  <RimTurbo_Lag_TabColony>Колония и советы</RimTurbo_Lag_TabColony>
+  <RimTurbo_Lag_LoadGameFirst>Загрузите сохранение и снимите паузу, чтобы увидеть живой разбор тика.</RimTurbo_Lag_LoadGameFirst>
+  <RimTurbo_Lag_UnpauseNotice>Игра на паузе — снимите паузу на 1–2 секунды для замера реальных тиков.</RimTurbo_Lag_UnpauseNotice>
+  <RimTurbo_Lag_HdrSim>Подсистемы симуляции (мс / тик)</RimTurbo_Lag_HdrSim>
+  <RimTurbo_Lag_HdrFrame>Отрисовка и интерфейс (мс / кадр)</RimTurbo_Lag_HdrFrame>
+  <RimTurbo_Lag_HdrTopMods>Топ модов по нагрузке компонентов</RimTurbo_Lag_HdrTopMods>
+  <RimTurbo_Lag_NoModSamples>Снимите паузу, чтобы собрать замеры по модам и компонентам.</RimTurbo_Lag_NoModSamples>
+  <RimTurbo_Lag_HdrYielded>Автоматически уступившие хуки RimTurbo (совместимость)</RimTurbo_Lag_HdrYielded>
+  <RimTurbo_Lag_AllHooksActive>Все модули ускорения RimTurbo активны на 100% (0 уступивших хуков).</RimTurbo_Lag_AllHooksActive>
+  <RimTurbo_Lag_HdrTopComps>Самые тяжёлые компоненты (Топ-25)</RimTurbo_Lag_HdrTopComps>
+  <RimTurbo_Lag_HdrColony>Сложность текущей колонии</RimTurbo_Lag_HdrColony>
+  <RimTurbo_Lag_HdrHints>Автоматическая диагностика и рекомендации</RimTurbo_Lag_HdrHints>
+  <RimTurbo_Lag_M_Pawns>Колонисты: {0} | Животные: {1} | Враги: {2}</RimTurbo_Lag_M_Pawns>
+  <RimTurbo_Lag_M_Things>Объектов на картах: {0} (Карт: {1})</RimTurbo_Lag_M_Things>
+  <RimTurbo_Lag_M_HaulFilth>К переноске: {0} | Грязь в базе: {1}</RimTurbo_Lag_M_HaulFilth>
+  <RimTurbo_Lag_M_BillsQuests>Заказов верстаков: {0} | Активных квестов: {1}</RimTurbo_Lag_M_BillsQuests>
+  <RimTurbo_Lag_M_WorldPawns>Живых мировых пешек: {0}</RimTurbo_Lag_M_WorldPawns>
+  <RimTurbo_Lag_M_Mods>Загружено модов: {0}</RimTurbo_Lag_M_Mods>
+  <RimTurbo_Lag_Sub_Normal>Пешки, снаряды и активные объекты (Normal Tick)</RimTurbo_Lag_Sub_Normal>
+  <RimTurbo_Lag_Sub_Rare>Редкие тики (раз в 250 тиков)</RimTurbo_Lag_Sub_Rare>
+  <RimTurbo_Lag_Sub_Long>Долгие тики — растения и распад (раз в 2000 тиков)</RimTurbo_Lag_Sub_Long>
+  <RimTurbo_Lag_Sub_Map>Подсистемы карты (погода, свет, склады, регионы)</RimTurbo_Lag_Sub_Map>
+  <RimTurbo_Lag_Sub_MapComp>MapComponents (Ванила + Моды)</RimTurbo_Lag_Sub_MapComp>
+  <RimTurbo_Lag_Sub_GameComp>GameComponents (Ванила + Моды)</RimTurbo_Lag_Sub_GameComp>
+  <RimTurbo_Lag_Sub_WorldComp>WorldComponents (Ванила + Моды)</RimTurbo_Lag_Sub_WorldComp>
+  <RimTurbo_Lag_Sub_WorldPawns>Симуляция мировых пешек (WorldPawns)</RimTurbo_Lag_Sub_WorldPawns>
+  <RimTurbo_Lag_Sub_Quests>Менеджер квестов (QuestManager)</RimTurbo_Lag_Sub_Quests>
+  <RimTurbo_Lag_Sub_Storyteller>Рассказчик и события (Storyteller)</RimTurbo_Lag_Sub_Storyteller>
+  <RimTurbo_Lag_Sub_Alerts>Проверка тревог справа (на кадр)</RimTurbo_Lag_Sub_Alerts>
+  <RimTurbo_Lag_Sub_RenderDyn>Отрисовка пешек и предметов (на кадр)</RimTurbo_Lag_Sub_RenderDyn>
+  <RimTurbo_Lag_Sub_RenderMesh>Обновление слоёв и мешей карты (на кадр)</RimTurbo_Lag_Sub_RenderMesh>
+  <RimTurbo_Lag_HintMasterOff>Главный рубильник RimTurbo выключен — включите его в настройках мода для ускорения игры.</RimTurbo_Lag_HintMasterOff>
+  <RimTurbo_Lag_HintParallelOff>Многопоточная симуляция сейчас отключена (только главный поток). Режим Auto (P-ядра) заметно ускоряет колонии от 30+ пешек.</RimTurbo_Lag_HintParallelOff>
+  <RimTurbo_Lag_HintIncompatMt>Обнаружен несовместимый многопоточный мод ({0}): воркеры RimTurbo приостановлены. Оставьте один из двух модов.</RimTurbo_Lag_HintIncompatMt>
+  <RimTurbo_Lag_HintOverlapPerf>Обнаружены пересекающиеся моды оптимизации: {0}. Отключите дублирующий кэш характеристик и троттлинг тревог во втором моде.</RimTurbo_Lag_HintOverlapPerf>
+  <RimTurbo_Lag_HintHeavyMod>Тяжёлый тик мода: {0} занимает {1} мс/тик ({2}% от тика; топ: {3}).</RimTurbo_Lag_HintHeavyMod>
+  <RimTurbo_Lag_HintHaulables>Много неперенесённых предметов ({0}). Добавление полок/складов или выделенных носильщиков разгрузит сканеры работ.</RimTurbo_Lag_HintHaulables>
+  <RimTurbo_Lag_HintFilth>Много грязи в домашней области ({0}). Уборка снижает частые пересчёты красоты и параметров комнат.</RimTurbo_Lag_HintFilth>
+  <RimTurbo_Lag_HintWorldPawns>Много живых мировых пешек ({0}) в сохранении — это может вызывать периодические пики GC и тиков фракций.</RimTurbo_Lag_HintWorldPawns>
+  <RimTurbo_Lag_HintBills>Много активных рецептов на верстаках ({0}). Пауза неиспользуемых рецептов и ограничение радиуса ингредиентов ускоряют ремесло.</RimTurbo_Lag_HintBills>
+  <RimTurbo_Lag_HintAllGood>Состояние колонии отличное — критических узких мест прямо сейчас не обнаружено.</RimTurbo_Lag_HintAllGood>
+
   <!-- Player-facing release notes (one key per version: RimTurbo_Changelog_X_Y_Z) -->
   <RimTurbo_Changelog_1_4_1>• Исправлен вылет при загрузке сохранения в v1.4.0 («unrecoverable error» / StackOverflowException) с модом ISEKAI RPG Leveling и модовыми контейнерами, а также мгновенное обновление прочности при ковке/рунах и характеристик на паузе (Character Editor).\n• Выше скорость и плавность на негибридных многоядерных процессорах (Intel 8–11 поколений и AMD Ryzen): пул потоков теперь определяет физические ядра без дублей SMT в пределах общего кэша L3, не конкурирует с главным потоком и не создаёт лишних GC-аллокаций на больших сборках модов.\n• Группировка портретов панели колонистов теперь полноценно работает вместе с Vehicle Framework (включая экипажи внутри машин и в полёте), Useful Marks и другими UI-модами, корректно сворачивает вкладки в колониях до 24 пешек и выводит подсказку в настройках только при реальном конфликте с полной заменой панели.\n• Исправлено пропадание и замирание дождя, снега, метелей, песчаных бурь и анимации воды на 4-й скорости без лимита TPS, а также «проглатывание» автозамедления игры при срывах/событиях и склеивание разных писем справа в один кадр.\n• Письмо «Что нового» больше не появляется повторно при перезагрузке сейва, если оставить его неоткрытым справа; добавлена автоочистка старых сейвов v1.3.x для абсолютно чистого удаления мода посреди кампании + расширена совместимость с 1.7 Colony Groups и Harmony (73/73 автотестов и проверка на сборке из 56 модов с CE).</RimTurbo_Changelog_1_4_1>
   <RimTurbo_Changelog_1_4_0>• Ещё быстрее там, где обычно больнее всего: до +10% TPS в крупных рейдах, +5–7% на мульти-картах с DLC, быстрее заказы на верстаках и квесты, меньше нагрузки на память и пиковых подтормаживаний.\n• Плавнее интерфейс и дальний зум: переработаны подписи, панель колонистов, тревоги, невидимость и невидимые издали полоски прогресса — меньше микрофризов в больших колониях.\n• Большое обновление совместимости с модами: улучшена работа с Vanilla Expanded Framework (существенно быстрее на сборках с VEF), Combat Extended, Camera+, Show Me Your Hands, Vehicle Framework, Dubs Bad Hygiene, LightsOut, Locks, Hospitality, HAR, Pick Up And Haul, Adaptive/Deep Storage, Achtung!, Smart Speed и др. — теперь мод сам подхватывает даже те моды, которые меняют игру уже после загрузки.\n• В настройках мода появилась кнопка «Скопировать отчёт о совместимости и диагностике» в один клик — удобно прикладывать, если нашли конфликт.\n• Крупная чистка редких багов многопоточности, кэшей характеристик, ролей идеологии и гравикораблей Odyssey (теперь всё проверяет 71 автотест).</RimTurbo_Changelog_1_4_0>

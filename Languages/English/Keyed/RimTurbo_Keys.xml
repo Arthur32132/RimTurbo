@@ -120,6 +120,92 @@
   <RimTurbo_Settings_CopyDiag>Copy Compatibility &amp; Diagnostics Report</RimTurbo_Settings_CopyDiag>
   <RimTurbo_Settings_CopyDiagDone>RimTurbo compatibility &amp; diagnostics report copied to clipboard.</RimTurbo_Settings_CopyDiagDone>
 
+  <!-- Settings presets, flexible TPS overlay, Lag Inspector, Auto-Assign locks & Quick Search -->
+  <RimTurbo_Settings_PresetMaxTps>Preset: Max TPS (100+)</RimTurbo_Settings_PresetMaxTps>
+  <RimTurbo_Settings_PresetBalanced>Preset: Balanced (Default)</RimTurbo_Settings_PresetBalanced>
+  <RimTurbo_Settings_PresetCompat>Preset: 300+ Mods Safe</RimTurbo_Settings_PresetCompat>
+  <RimTurbo_Settings_OverlayCompact>Compact TPS Overlay Mode</RimTurbo_Settings_OverlayCompact>
+  <RimTurbo_Settings_OverlayCompactDesc>Shows a compact "TPS | FPS" badge instead of the full status line. Left-click the overlay to open Lag Inspector, drag to move, right-click for quick menu.</RimTurbo_Settings_OverlayCompactDesc>
+  <RimTurbo_Settings_OverlayResetPos>Reset TPS Overlay Position (Dock Bottom-Right)</RimTurbo_Settings_OverlayResetPos>
+  <RimTurbo_Settings_OpenLagInspector>Open Lag Inspector</RimTurbo_Settings_OpenLagInspector>
+  <RimTurbo_Overlay_CompactFormat>{0} TPS | {1} FPS</RimTurbo_Overlay_CompactFormat>
+  <RimTurbo_Overlay_Tip>RimTurbo Live Monitor\n\nLeft-click: Open Lag Inspector\nDrag (LMB): Move overlay anywhere\nRight-click: Compact mode / Reset position / Settings</RimTurbo_Overlay_Tip>
+  <RimTurbo_Overlay_MenuCompact>Compact Mode: {0}</RimTurbo_Overlay_MenuCompact>
+  <RimTurbo_Overlay_MenuHide>Hide TPS Overlay</RimTurbo_Overlay_MenuHide>
+
+  <RimTurbo_AutoAssignLocksTip>Active locks: {0} colonists, {1} work types (protected from Auto-Assign).</RimTurbo_AutoAssignLocksTip>
+  <RimTurbo_AutoAssignMenuLocks>Freeze Colonists &amp; Work Types...</RimTurbo_AutoAssignMenuLocks>
+  <RimTurbo_AutoAssignMenuLocksCount>Freeze Colonists &amp; Work Types ({0} locked)...</RimTurbo_AutoAssignMenuLocksCount>
+  <RimTurbo_AutoAssignLockSelected>Freeze Selected Colonists ({0})</RimTurbo_AutoAssignLockSelected>
+  <RimTurbo_AutoAssignUnlockSelected>Unfreeze Selected Colonists ({0})</RimTurbo_AutoAssignUnlockSelected>
+  <RimTurbo_Locks_Title>Auto-Assign — Freeze Colonists &amp; Work Types</RimTurbo_Locks_Title>
+  <RimTurbo_Locks_Desc>Checked colonists and work columns keep their exact manual priorities when Auto-Assign runs. Saved in Mod Settings (zero .rws save data).</RimTurbo_Locks_Desc>
+  <RimTurbo_Locks_ColPawns>Colonists (current map)</RimTurbo_Locks_ColPawns>
+  <RimTurbo_Locks_ColWorks>Work Columns (global)</RimTurbo_Locks_ColWorks>
+  <RimTurbo_Locks_ClearAll>Clear All Locks</RimTurbo_Locks_ClearAll>
+  <RimTurbo_Locks_ApplyNow>Apply Auto-Assign</RimTurbo_Locks_ApplyNow>
+
+  <RimTurbo_CB_SearchBtn>Find</RimTurbo_CB_SearchBtn>
+  <RimTurbo_CB_SearchTip>Quick-find any colonist across all maps and caravans by name, role, title, or weapon.</RimTurbo_CB_SearchTip>
+  <RimTurbo_CB_Menu_QuickSearch>Find Colonist...</RimTurbo_CB_Menu_QuickSearch>
+  <RimTurbo_CB_SearchTitle>Quick-Find Colonist</RimTurbo_CB_SearchTitle>
+  <RimTurbo_CB_SearchClear>Clear</RimTurbo_CB_SearchClear>
+  <RimTurbo_CB_SearchHint>Matches: {0}  |  LMB / Enter: Jump &amp; select  |  RMB: Select &amp; draft</RimTurbo_CB_SearchHint>
+
+  <RimTurbo_Lag_Title>RimTurbo — Lag Inspector</RimTurbo_Lag_Title>
+  <RimTurbo_Lag_BtnCopy>Copy Report</RimTurbo_Lag_BtnCopy>
+  <RimTurbo_Lag_Copied>RimTurbo Lag Inspector report copied to clipboard.</RimTurbo_Lag_Copied>
+  <RimTurbo_Lag_BtnReset>Reset</RimTurbo_Lag_BtnReset>
+  <RimTurbo_Lag_BtnPause>Pause</RimTurbo_Lag_BtnPause>
+  <RimTurbo_Lag_BtnResume>Scan</RimTurbo_Lag_BtnResume>
+  <RimTurbo_Lag_Paused>Paused</RimTurbo_Lag_Paused>
+  <RimTurbo_Lag_KpiTick>Mean / P95</RimTurbo_Lag_KpiTick>
+  <RimTurbo_Lag_KpiGc>GC / Tick</RimTurbo_Lag_KpiGc>
+  <RimTurbo_Lag_KpiSamples>Ticks / Workers</RimTurbo_Lag_KpiSamples>
+  <RimTurbo_Lag_TabSubsystems>Subsystems &amp; Tick</RimTurbo_Lag_TabSubsystems>
+  <RimTurbo_Lag_TabMods>Mods &amp; Components</RimTurbo_Lag_TabMods>
+  <RimTurbo_Lag_TabColony>Colony &amp; Hints</RimTurbo_Lag_TabColony>
+  <RimTurbo_Lag_LoadGameFirst>Load a colony save and unpause to see live tick breakdown.</RimTurbo_Lag_LoadGameFirst>
+  <RimTurbo_Lag_UnpauseNotice>Game is paused — unpause for 1–2 seconds to measure live simulation ticks.</RimTurbo_Lag_UnpauseNotice>
+  <RimTurbo_Lag_HdrSim>Simulation Subsystems (ms / tick)</RimTurbo_Lag_HdrSim>
+  <RimTurbo_Lag_HdrFrame>Rendering &amp; UI (ms / frame)</RimTurbo_Lag_HdrFrame>
+  <RimTurbo_Lag_HdrTopMods>Top Mods by Component Tick Time</RimTurbo_Lag_HdrTopMods>
+  <RimTurbo_Lag_NoModSamples>Unpause the game to collect per-mod component timings.</RimTurbo_Lag_NoModSamples>
+  <RimTurbo_Lag_HdrYielded>RimTurbo Auto-Yielded Hooks (Compatibility)</RimTurbo_Lag_HdrYielded>
+  <RimTurbo_Lag_AllHooksActive>All RimTurbo acceleration modules are 100% active (0 yielded hooks).</RimTurbo_Lag_AllHooksActive>
+  <RimTurbo_Lag_HdrTopComps>Heaviest Individual Components (Top 25)</RimTurbo_Lag_HdrTopComps>
+  <RimTurbo_Lag_HdrColony>Live Colony Complexity</RimTurbo_Lag_HdrColony>
+  <RimTurbo_Lag_HdrHints>Automatic Diagnostics &amp; Recommendations</RimTurbo_Lag_HdrHints>
+  <RimTurbo_Lag_M_Pawns>Colonists: {0} | Animals: {1} | Hostiles: {2}</RimTurbo_Lag_M_Pawns>
+  <RimTurbo_Lag_M_Things>Spawned Things: {0} (Maps: {1})</RimTurbo_Lag_M_Things>
+  <RimTurbo_Lag_M_HaulFilth>Haulables: {0} | Home Filth: {1}</RimTurbo_Lag_M_HaulFilth>
+  <RimTurbo_Lag_M_BillsQuests>Active Bills: {0} | Ongoing Quests: {1}</RimTurbo_Lag_M_BillsQuests>
+  <RimTurbo_Lag_M_WorldPawns>Alive World Pawns: {0}</RimTurbo_Lag_M_WorldPawns>
+  <RimTurbo_Lag_M_Mods>Active Mods Loaded: {0}</RimTurbo_Lag_M_Mods>
+  <RimTurbo_Lag_Sub_Normal>Pawns, Projectiles &amp; Active Things (Normal Tick)</RimTurbo_Lag_Sub_Normal>
+  <RimTurbo_Lag_Sub_Rare>Rare Ticks (every 250 ticks)</RimTurbo_Lag_Sub_Rare>
+  <RimTurbo_Lag_Sub_Long>Long Ticks — Plants &amp; Decay (every 2000 ticks)</RimTurbo_Lag_Sub_Long>
+  <RimTurbo_Lag_Sub_Map>Map Subsystems (Weather, Glow, Haulables, Regions)</RimTurbo_Lag_Sub_Map>
+  <RimTurbo_Lag_Sub_MapComp>MapComponents (Vanilla + Mods)</RimTurbo_Lag_Sub_MapComp>
+  <RimTurbo_Lag_Sub_GameComp>GameComponents (Vanilla + Mods)</RimTurbo_Lag_Sub_GameComp>
+  <RimTurbo_Lag_Sub_WorldComp>WorldComponents (Vanilla + Mods)</RimTurbo_Lag_Sub_WorldComp>
+  <RimTurbo_Lag_Sub_WorldPawns>World Pawns Simulation</RimTurbo_Lag_Sub_WorldPawns>
+  <RimTurbo_Lag_Sub_Quests>Quest Manager</RimTurbo_Lag_Sub_Quests>
+  <RimTurbo_Lag_Sub_Storyteller>Storyteller &amp; Incidents</RimTurbo_Lag_Sub_Storyteller>
+  <RimTurbo_Lag_Sub_Alerts>Alerts Readout (per frame)</RimTurbo_Lag_Sub_Alerts>
+  <RimTurbo_Lag_Sub_RenderDyn>Dynamic Draw — Pawns &amp; Items (per frame)</RimTurbo_Lag_Sub_RenderDyn>
+  <RimTurbo_Lag_Sub_RenderMesh>Map Mesh &amp; Sections Update (per frame)</RimTurbo_Lag_Sub_RenderMesh>
+  <RimTurbo_Lag_HintMasterOff>RimTurbo master switch is OFF — enable it in Mod Settings to accelerate simulation &amp; rendering.</RimTurbo_Lag_HintMasterOff>
+  <RimTurbo_Lag_HintParallelOff>Multi-core parallel ticking is currently disabled (Main Thread Only). Enabling Auto P-cores boosts 30+ pawn colonies significantly.</RimTurbo_Lag_HintParallelOff>
+  <RimTurbo_Lag_HintIncompatMt>Incompatible multi-threader detected ({0}): RimTurbo workers are paused. Remove one multi-threader for best stability and speed.</RimTurbo_Lag_HintIncompatMt>
+  <RimTurbo_Lag_HintOverlapPerf>Overlapping performance mod(s) detected: {0}. Disable duplicate StatCache / Alert throttling in the other mod to avoid wasted overhead.</RimTurbo_Lag_HintOverlapPerf>
+  <RimTurbo_Lag_HintHeavyMod>Heavy mod tick detected: {0} uses {1} ms/tick ({2}% of tick; top: {3}).</RimTurbo_Lag_HintHeavyMod>
+  <RimTurbo_Lag_HintHaulables>High unhauled item backlog ({0} haulables). Adding shelves/stockpiles or dedicated haulers reduces WorkGiver scan pressure.</RimTurbo_Lag_HintHaulables>
+  <RimTurbo_Lag_HintFilth>Large amount of home-area filth ({0}). Cleaning crews or rain-clean mechanics reduce beauty &amp; room-stat churn.</RimTurbo_Lag_HintFilth>
+  <RimTurbo_Lag_HintWorldPawns>Many alive World Pawns ({0}) in the save. Keeping world pawn count reasonable improves periodic GC &amp; faction tick spikes.</RimTurbo_Lag_HintWorldPawns>
+  <RimTurbo_Lag_HintBills>High active workbench bill count ({0}). Pausing unused bills or restricting ingredient search radii improves crafting tick speed.</RimTurbo_Lag_HintBills>
+  <RimTurbo_Lag_HintAllGood>Colony health looks great — no major bottleneck warnings detected right now.</RimTurbo_Lag_HintAllGood>
+
   <!-- Player-facing release notes (one key per version: RimTurbo_Changelog_X_Y_Z) -->
   <RimTurbo_Changelog_1_4_1>• Fixed the v1.4.0 save-load crash ("unrecoverable error" / StackOverflowException) when playing with ISEKAI RPG Leveling or modded item holders — plus live durability updates for Forge refinement/runes and instant stat refreshes in paused editors (Character Editor).\n• Smoother performance on non-hybrid multi-core CPUs (Intel 8th–11th Gen &amp; AMD Ryzen): RimTurbo now binds simulation workers to physical SMT cores within a single L3 cache domain and eliminates background thread contention and worker deferral GC allocations in large modpacks.\n• Colonist Bar Grouping now stays active alongside Vehicle Framework, Useful Marks, and non-overhaul UI mods (including colonists inside vehicles and aerial shuttles), works properly on colonies with 24 or fewer pawns, and shows a clear notice in Mod Settings only when a true bar overhaul mod is active.\n• Fixed rain, snow, blizzards, sandstorms, and animated water shaders freezing or disappearing on Uncapped Speed 4, and prevented Uncapped Speed 4 frame bursts from swallowing forced event slowdowns or popping independent event letters onto the screen simultaneously.\n• Fixed the post-update "What's new" letter reappearing on reload if left unopened in the letter stack, added automatic cleanup of a legacy v1.3.x test component so mid-save removal stays 100% warning-free, and expanded 1.7 Colony Groups &amp; Harmony compatibility hardening (73/73 automated tests + 56-mod CE validation).</RimTurbo_Changelog_1_4_1>
   <RimTurbo_Changelog_1_4_0>• Faster where it matters most: up to +10% higher TPS in large raids, +5–7% on multi-map DLC saves, quicker crafting bills and quest ticks, lower memory pressure and smoother frame spikes.\n• Smoother UI and zoomed-out camera: reworked pawn labels, colonist bar, alerts, invisibility checks and off-zoom progress bars for fewer micro-stutters in big colonies.\n• Major mod compatibility upgrade: smoother support for Vanilla Expanded Framework (much faster on VEF modpacks), Combat Extended, Camera+, Show Me Your Hands, Vehicle Framework, Dubs Bad Hygiene, LightsOut, Locks, Hospitality, HAR, Pick Up And Haul, Adaptive/Deep Storage, Achtung!, Smart Speed and more — plus automatic detection of mods that apply patches after startup.\n• New one-click "Copy Compatibility &amp; Diagnostics Report" button in Mod Settings to make reporting conflicts quick and easy.\n• Broad stability &amp; parity pass across multi-threading, stat caches, ideology roles and Odyssey gravships (now backed by 71 automated tests).</RimTurbo_Changelog_1_4_0>

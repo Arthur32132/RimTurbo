@@ -17594,6 +17594,148 @@ public static class BenchmarkRunner
                 _errorCount == errBefore73 && ok73,
                 $"{details73}, ErrorsDelta={_errorCount - errBefore73}");
 
+            // Test 74: Lag Inspector (sampling, per-mod attribution, zero-idle stop), Flexible TPS Overlay, Settings Presets, WorkAutoAssigner Freeze Locks & Quick Colonist Search
+            int errBefore74 = _errorCount;
+            bool ok74 = false;
+            string details74 = "";
+            {
+                bool prevOpt74 = RimTurboMod.Settings.enableOptimizations;
+                bool prevPar74 = RimTurboMod.Settings.enableParallelTicking;
+                bool prevSpd4_74 = RimTurboMod.Settings.enableUncappedSpeed4;
+                bool prevCompact74 = RimTurboMod.Settings.compactTpsOverlay;
+                bool prevCustomPos74 = RimTurboMod.Settings.tpsOverlayCustomPos;
+                float prevPosX74 = RimTurboMod.Settings.tpsOverlayPosX;
+                float prevPosY74 = RimTurboMod.Settings.tpsOverlayPosY;
+                int prevThreads74 = RimTurboMod.Settings.maxWorkerThreads;
+                bool prevForceOv74 = OverlayAndSpeedPatches.ForceOverlayInTest;
+
+                try
+                {
+                    // 74a. Lag Inspector lifecycle (idle -> sampling -> ticks -> per-mod/subsystem breakdown -> full report -> zero-idle stop)
+                    bool idleBefore = !LagInspector.IsSampling;
+                    LagInspector.OpenWindow();
+                    Dialog_RimTurboLagInspector lagDlg = Find.WindowStack?.WindowOfType<Dialog_RimTurboLagInspector>();
+                    bool samplingWhenOpen = lagDlg != null && LagInspector.IsSampling;
+                    for (int t = 0; t < 25; t++)
+                    {
+                        Find.TickManager.DoSingleTick();
+                    }
+                    LagInspector.RefreshSnapshotIfDue(force: true);
+                    string fullLagReport = LagInspector.BuildFullInspectorReport();
+                    bool sampledOk = LagInspector.SampledTicks >= 25 &&
+                                     LagInspector.MeanTickMs > 0.0 &&
+                                     LagInspector.LatestSubsystems.Count >= 10 &&
+                                     LagInspector.LatestMods.Count >= 1 &&
+                                     LagInspector.LatestComponents.Count >= 1 &&
+                                     LagInspector.LatestHints.Count >= 1 &&
+                                     fullLagReport.Contains("=== RimTurbo Live Lag Inspector Snapshot ===");
+                    lagDlg?.Close(doCloseSound: false);
+                    bool idleAfterClose = !LagInspector.IsSampling;
+                    bool lagInspectorOk = idleBefore && samplingWhenOpen && sampledOk && idleAfterClose;
+
+                    // 74b. Settings Presets + Compact TPS Overlay formatting
+                    RimTurboMod.Settings.ApplyPreset(RimTurboSettingsPreset.MaxCompat);
+                    bool compatPresetOk = !RimTurboMod.Settings.enableParallelTicking && !RimTurboMod.Settings.enableUncappedSpeed4 && RimTurboMod.Settings.maxWorkerThreads == 1;
+                    RimTurboMod.Settings.ApplyPreset(RimTurboSettingsPreset.MaxTps);
+                    bool maxTpsPresetOk = RimTurboMod.Settings.enableParallelTicking && RimTurboMod.Settings.enableUncappedSpeed4 && RimTurboMod.Settings.maxWorkerThreads == 0;
+                    RimTurboMod.Settings.tpsOverlayCustomPos = true;
+                    RimTurboMod.Settings.tpsOverlayPosX = 120f;
+                    RimTurboMod.Settings.tpsOverlayPosY = 120f;
+                    RimTurboMod.Settings.ApplyPreset(RimTurboSettingsPreset.Balanced);
+                    bool balancedResetOk = !RimTurboMod.Settings.tpsOverlayCustomPos && !RimTurboMod.Settings.compactTpsOverlay;
+
+                    OverlayAndSpeedPatches.ForceOverlayInTest = true;
+                    RimTurboMod.Settings.compactTpsOverlay = true;
+                    OverlayAndSpeedPatches.LastRenderedOverlayText = null;
+                    float dummyBaseY = 600f;
+                    OverlayAndSpeedPatches.DoTpsOverlayPostfix(800f, 200f, ref dummyBaseY);
+                    string compactTxt = OverlayAndSpeedPatches.LastRenderedOverlayText ?? "";
+                    bool compactOverlayOk = compactTxt.Contains("TPS") && compactTxt.Contains("FPS") && !compactTxt.Contains("Pawns") && !compactTxt.Contains("Пешек");
+                    RimTurboMod.Settings.compactTpsOverlay = false;
+                    bool presetsAndOverlayOk = compatPresetOk && maxTpsPresetOk && balancedResetOk && compactOverlayOk;
+
+                    // 74c. WorkAutoAssigner Colonist & WorkType Freeze Locks
+                    WorkAutoAssigner.ClearAllLocks(persist: false);
+                    List<Pawn> freeCols74 = map.mapPawns.FreeColonists.Where(p => p != null && !p.Dead && p.workSettings != null && p.workSettings.EverWork).ToList();
+                    bool locksOk = false;
+                    if (freeCols74.Count >= 3)
+                    {
+                        Pawn lockedPawn = freeCols74[0];
+                        WorkTypeDef lockedWork = DefDatabase<WorkTypeDef>.AllDefsListForReading
+                            .FirstOrDefault(w => w != null && w.visible && w.defName == "Research");
+                        if (lockedWork != null)
+                        {
+                            // Ensure manual priorities enabled and assign distinct sentinel priorities
+                            if (Current.Game?.playSettings != null) Current.Game.playSettings.useWorkPriorities = true;
+                            var origPawnPrios = new Dictionary<WorkTypeDef, int>();
+                            foreach (WorkTypeDef w in DefDatabase<WorkTypeDef>.AllDefsListForReading)
+                            {
+                                if (w != null && w.visible && !lockedPawn.WorkTypeIsDisabled(w))
+                                {
+                                    int sentinel = (w.index % 4) + 1;
+                                    lockedPawn.workSettings.SetPriority(w, sentinel);
+                                    origPawnPrios[w] = sentinel;
+                                }
+                            }
+                            var origColPrios = new Dictionary<Pawn, int>();
+                            for (int i = 1; i < freeCols74.Count; i++)
+                            {
+                                Pawn cp = freeCols74[i];
+                                if (!cp.WorkTypeIsDisabled(lockedWork))
+                                {
+                                    int sentinel = ((i % 3) + 2); // 2..4
+                                    cp.workSettings.SetPriority(lockedWork, sentinel);
+                                    origColPrios[cp] = sentinel;
+                                }
+                            }
+
+                            WorkAutoAssigner.SetPawnLocked(lockedPawn, true, persist: false);
+                            WorkAutoAssigner.SetWorkTypeLocked(lockedWork, true, persist: false);
+                            AutoAssignResult lockRes = WorkAutoAssigner.AssignOptimalPriorities(freeCols74, WorkAssignPreset.Balanced, ensureManualPrioritiesEnabled: true);
+
+                            bool pawnPreserved = origPawnPrios.All(kv => lockedPawn.workSettings.GetPriority(kv.Key) == kv.Value);
+                            bool workColPreserved = origColPrios.All(kv => kv.Key.workSettings.GetPriority(lockedWork) == kv.Value);
+                            locksOk = lockRes.SkippedLockedPawns == 1 && lockRes.SkippedLockedWorkTypes == 1 && pawnPreserved && workColPreserved;
+                        }
+                    }
+                    WorkAutoAssigner.ClearAllLocks(persist: false);
+
+                    // 74d. ColonistBarGrouping Quick Search filter & dialog lifecycle
+                    Pawn searchTarget74 = freeCols74.FirstOrDefault();
+                    bool searchMatchOk = searchTarget74 != null &&
+                                         Dialog_ColonistQuickSearch.MatchesQuery(searchTarget74, searchTarget74.LabelShort) &&
+                                         !Dialog_ColonistQuickSearch.MatchesQuery(searchTarget74, "__ZZZ_NO_MATCH_999__");
+                    ColonistBarGrouping.OpenQuickSearch();
+                    Dialog_ColonistQuickSearch qDlg = Find.WindowStack?.WindowOfType<Dialog_ColonistQuickSearch>();
+                    bool searchDlgOk = qDlg != null;
+                    qDlg?.Close(doCloseSound: false);
+                    bool quickSearchOk = searchMatchOk && searchDlgOk && Find.WindowStack?.WindowOfType<Dialog_ColonistQuickSearch>() == null;
+
+                    ok74 = lagInspectorOk && presetsAndOverlayOk && locksOk && quickSearchOk;
+                    details74 = $"LagInspector={lagInspectorOk}(ticks={LagInspector.SampledTicks},mods={LagInspector.LatestMods.Count}), PresetsOverlay={presetsAndOverlayOk}, WorkLocks={locksOk}, QuickSearch={quickSearchOk}";
+                }
+                finally
+                {
+                    LagInspector.StopSampling();
+                    WorkAutoAssigner.ClearAllLocks(persist: false);
+                    Find.WindowStack?.WindowOfType<Dialog_RimTurboLagInspector>()?.Close(doCloseSound: false);
+                    Find.WindowStack?.WindowOfType<Dialog_ColonistQuickSearch>()?.Close(doCloseSound: false);
+                    OverlayAndSpeedPatches.ForceOverlayInTest = prevForceOv74;
+                    RimTurboMod.Settings.enableOptimizations = prevOpt74;
+                    RimTurboMod.Settings.enableParallelTicking = prevPar74;
+                    RimTurboMod.Settings.enableUncappedSpeed4 = prevSpd4_74;
+                    RimTurboMod.Settings.compactTpsOverlay = prevCompact74;
+                    RimTurboMod.Settings.tpsOverlayCustomPos = prevCustomPos74;
+                    RimTurboMod.Settings.tpsOverlayPosX = prevPosX74;
+                    RimTurboMod.Settings.tpsOverlayPosY = prevPosY74;
+                    RimTurboMod.Settings.maxWorkerThreads = prevThreads74;
+                    TurboSpinPool.ApplyRuntimeOptimizationState(prevOpt74 && prevPar74 && !ModCompatibility.IncompatibleMultiThreaderActive && prevThreads74 != 1 && RimTurboMod.OptimizationsActive);
+                }
+            }
+            RecordTest("74_LagInspectorOverlayPresetsLocksAndQuickSearch",
+                _errorCount == errBefore74 && ok74,
+                $"{details74}, ErrorsDelta={_errorCount - errBefore74}");
+
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
             List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();
@@ -17828,9 +17970,10 @@ public static class BenchmarkRunner
                 {
                     FieldInfo optsField = AccessTools.Field(typeof(FloatMenu), "options");
                     var opts = optsField?.GetValue(floatMenu) as List<FloatMenuOption>;
-                    if (opts != null && opts.Count == 3 &&
+                    if (opts != null && opts.Count >= 4 &&
                         opts[0].Label.Contains("Сбалансирован", StringComparison.OrdinalIgnoreCase) &&
-                        opts[1].Label.Contains("Строгая", StringComparison.OrdinalIgnoreCase))
+                        opts[1].Label.Contains("Строгая", StringComparison.OrdinalIgnoreCase) &&
+                        opts[3].Label.Contains("Заморозка", StringComparison.OrdinalIgnoreCase))
                     {
                         opts[1].action?.Invoke();
                         _liveRmbFloatMenuOk = true;

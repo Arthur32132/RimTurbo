@@ -120,6 +120,92 @@
   <RimTurbo_Settings_CopyDiag>复制兼容性与诊断报告</RimTurbo_Settings_CopyDiag>
   <RimTurbo_Settings_CopyDiagDone>已将 RimTurbo 兼容性与诊断报告复制到剪贴板。</RimTurbo_Settings_CopyDiagDone>
 
+  <!-- 设置预设、灵活 TPS 浮窗、卡顿检测器、自动分配锁定与快速搜索 -->
+  <RimTurbo_Settings_PresetMaxTps>预设：极限 TPS（100+人）</RimTurbo_Settings_PresetMaxTps>
+  <RimTurbo_Settings_PresetBalanced>预设：均衡（默认）</RimTurbo_Settings_PresetBalanced>
+  <RimTurbo_Settings_PresetCompat>预设：300+ 模组安全模式</RimTurbo_Settings_PresetCompat>
+  <RimTurbo_Settings_OverlayCompact>紧凑模式 TPS 浮窗</RimTurbo_Settings_OverlayCompact>
+  <RimTurbo_Settings_OverlayCompactDesc>仅显示精简的“TPS | FPS”标签而非完整状态栏。左键点击浮窗可打开卡顿检测器，左键拖动可自由移动，右键打开快捷菜单。</RimTurbo_Settings_OverlayCompactDesc>
+  <RimTurbo_Settings_OverlayResetPos>重置 TPS 浮窗位置（停靠右下角）</RimTurbo_Settings_OverlayResetPos>
+  <RimTurbo_Settings_OpenLagInspector>打开卡顿检测器</RimTurbo_Settings_OpenLagInspector>
+  <RimTurbo_Overlay_CompactFormat>{0} TPS | {1} FPS</RimTurbo_Overlay_CompactFormat>
+  <RimTurbo_Overlay_Tip>RimTurbo 实时监控\n\n左键点击：打开卡顿检测器\n按住左键拖动：移动浮窗位置\n右键点击：紧凑模式 / 重置位置 / 模组设置</RimTurbo_Overlay_Tip>
+  <RimTurbo_Overlay_MenuCompact>紧凑模式：{0}</RimTurbo_Overlay_MenuCompact>
+  <RimTurbo_Overlay_MenuHide>隐藏 TPS 浮窗</RimTurbo_Overlay_MenuHide>
+
+  <RimTurbo_AutoAssignLocksTip>当前已锁定：{0} 名殖民者，{1} 个工作列（自动分配不会改动它们）。</RimTurbo_AutoAssignLocksTip>
+  <RimTurbo_AutoAssignMenuLocks>锁定殖民者与工作列...</RimTurbo_AutoAssignMenuLocks>
+  <RimTurbo_AutoAssignMenuLocksCount>锁定殖民者与工作列（已锁定 {0} 项）...</RimTurbo_AutoAssignMenuLocksCount>
+  <RimTurbo_AutoAssignLockSelected>锁定已选中的殖民者（{0}）</RimTurbo_AutoAssignLockSelected>
+  <RimTurbo_AutoAssignUnlockSelected>解锁已选中的殖民者（{0}）</RimTurbo_AutoAssignUnlockSelected>
+  <RimTurbo_Locks_Title>自动分配 — 锁定殖民者与工作列</RimTurbo_Locks_Title>
+  <RimTurbo_Locks_Desc>勾选的殖民者和工作列在执行“自动分配”时会原样保留手动优先级。保存在模组设置中（不向 .rws 存档写入任何数据）。</RimTurbo_Locks_Desc>
+  <RimTurbo_Locks_ColPawns>殖民者（当前地图）</RimTurbo_Locks_ColPawns>
+  <RimTurbo_Locks_ColWorks>工作列（全局）</RimTurbo_Locks_ColWorks>
+  <RimTurbo_Locks_ClearAll>清除所有锁定</RimTurbo_Locks_ClearAll>
+  <RimTurbo_Locks_ApplyNow>立即应用自动分配</RimTurbo_Locks_ApplyNow>
+
+  <RimTurbo_CB_SearchBtn>搜索</RimTurbo_CB_SearchBtn>
+  <RimTurbo_CB_SearchTip>跨所有地图和远行队，按名字、职责、头衔或武器快速定位殖民者。</RimTurbo_CB_SearchTip>
+  <RimTurbo_CB_Menu_QuickSearch>查找殖民者...</RimTurbo_CB_Menu_QuickSearch>
+  <RimTurbo_CB_SearchTitle>快速查找殖民者</RimTurbo_CB_SearchTitle>
+  <RimTurbo_CB_SearchClear>清空</RimTurbo_CB_SearchClear>
+  <RimTurbo_CB_SearchHint>匹配：{0}  |  左键 / Enter：跳转并选中  |  右键：选中并征召</RimTurbo_CB_SearchHint>
+
+  <RimTurbo_Lag_Title>RimTurbo — 卡顿检测器</RimTurbo_Lag_Title>
+  <RimTurbo_Lag_BtnCopy>复制报告</RimTurbo_Lag_BtnCopy>
+  <RimTurbo_Lag_Copied>已将 RimTurbo 卡顿检测报告复制到剪贴板。</RimTurbo_Lag_Copied>
+  <RimTurbo_Lag_BtnReset>重置</RimTurbo_Lag_BtnReset>
+  <RimTurbo_Lag_BtnPause>暂停</RimTurbo_Lag_BtnPause>
+  <RimTurbo_Lag_BtnResume>扫描</RimTurbo_Lag_BtnResume>
+  <RimTurbo_Lag_Paused>已暂停</RimTurbo_Lag_Paused>
+  <RimTurbo_Lag_KpiTick>均值 / P95</RimTurbo_Lag_KpiTick>
+  <RimTurbo_Lag_KpiGc>GC / 刻</RimTurbo_Lag_KpiGc>
+  <RimTurbo_Lag_KpiSamples>采样刻 / 线程</RimTurbo_Lag_KpiSamples>
+  <RimTurbo_Lag_TabSubsystems>子系统与刻耗时</RimTurbo_Lag_TabSubsystems>
+  <RimTurbo_Lag_TabMods>模组与组件排行</RimTurbo_Lag_TabMods>
+  <RimTurbo_Lag_TabColony>殖民地与建议</RimTurbo_Lag_TabColony>
+  <RimTurbo_Lag_LoadGameFirst>请先载入存档并取消暂停，以查看实时模拟刻耗时分布。</RimTurbo_Lag_LoadGameFirst>
+  <RimTurbo_Lag_UnpauseNotice>游戏当前处于暂停状态——取消暂停 1–2 秒即可采样实时刻耗时。</RimTurbo_Lag_UnpauseNotice>
+  <RimTurbo_Lag_HdrSim>模拟子系统（毫秒 / 刻）</RimTurbo_Lag_HdrSim>
+  <RimTurbo_Lag_HdrFrame>渲染与界面（毫秒 / 帧）</RimTurbo_Lag_HdrFrame>
+  <RimTurbo_Lag_HdrTopMods>按组件刻耗时排序的模组</RimTurbo_Lag_HdrTopMods>
+  <RimTurbo_Lag_NoModSamples>取消暂停即可采集各模组与组件的耗时数据。</RimTurbo_Lag_NoModSamples>
+  <RimTurbo_Lag_HdrYielded>RimTurbo 自动避让的兼容挂钩</RimTurbo_Lag_HdrYielded>
+  <RimTurbo_Lag_AllHooksActive>所有 RimTurbo 加速模块均已 100% 启用（0 项避让）。</RimTurbo_Lag_AllHooksActive>
+  <RimTurbo_Lag_HdrTopComps>最耗时的单个组件（前 25 项）</RimTurbo_Lag_HdrTopComps>
+  <RimTurbo_Lag_HdrColony>当前殖民地规模与负载</RimTurbo_Lag_HdrColony>
+  <RimTurbo_Lag_HdrHints>自动诊断与优化建议</RimTurbo_Lag_HdrHints>
+  <RimTurbo_Lag_M_Pawns>殖民者：{0} | 动物：{1} | 敌对：{2}</RimTurbo_Lag_M_Pawns>
+  <RimTurbo_Lag_M_Things>地图物体总数：{0}（地图数：{1}）</RimTurbo_Lag_M_Things>
+  <RimTurbo_Lag_M_HaulFilth>待搬运物体：{0} | 居住区污物：{1}</RimTurbo_Lag_M_HaulFilth>
+  <RimTurbo_Lag_M_BillsQuests>工作台清单：{0} | 进行中任务：{1}</RimTurbo_Lag_M_BillsQuests>
+  <RimTurbo_Lag_M_WorldPawns>存活世界角色：{0}</RimTurbo_Lag_M_WorldPawns>
+  <RimTurbo_Lag_M_Mods>已加载模组数：{0}</RimTurbo_Lag_M_Mods>
+  <RimTurbo_Lag_Sub_Normal>角色、弹丸与活跃物体（常规刻）</RimTurbo_Lag_Sub_Normal>
+  <RimTurbo_Lag_Sub_Rare>稀疏刻（每 250 刻）</RimTurbo_Lag_Sub_Rare>
+  <RimTurbo_Lag_Sub_Long>长周期刻——植物与腐烂（每 2000 刻）</RimTurbo_Lag_Sub_Long>
+  <RimTurbo_Lag_Sub_Map>地图子系统（天气、光照、搬运、区域）</RimTurbo_Lag_Sub_Map>
+  <RimTurbo_Lag_Sub_MapComp>地图组件 MapComponents（原版 + 模组）</RimTurbo_Lag_Sub_MapComp>
+  <RimTurbo_Lag_Sub_GameComp>游戏组件 GameComponents（原版 + 模组）</RimTurbo_Lag_Sub_GameComp>
+  <RimTurbo_Lag_Sub_WorldComp>世界组件 WorldComponents（原版 + 模组）</RimTurbo_Lag_Sub_WorldComp>
+  <RimTurbo_Lag_Sub_WorldPawns>世界角色模拟（WorldPawns）</RimTurbo_Lag_Sub_WorldPawns>
+  <RimTurbo_Lag_Sub_Quests>任务管理器（QuestManager）</RimTurbo_Lag_Sub_Quests>
+  <RimTurbo_Lag_Sub_Storyteller>故事叙述者与事件（Storyteller）</RimTurbo_Lag_Sub_Storyteller>
+  <RimTurbo_Lag_Sub_Alerts>右侧警报刷新（每帧）</RimTurbo_Lag_Sub_Alerts>
+  <RimTurbo_Lag_Sub_RenderDyn>动态物体绘制——角色与物品（每帧）</RimTurbo_Lag_Sub_RenderDyn>
+  <RimTurbo_Lag_Sub_RenderMesh>地图网格与区块更新（每帧）</RimTurbo_Lag_Sub_RenderMesh>
+  <RimTurbo_Lag_HintMasterOff>RimTurbo 总开关当前处于关闭状态——请在模组设置中开启以获得加速。</RimTurbo_Lag_HintMasterOff>
+  <RimTurbo_Lag_HintParallelOff>多核并行刻当前已关闭（仅主线程）。在 30+ 人殖民地上开启自动物理核心可大幅提升 TPS。</RimTurbo_Lag_HintParallelOff>
+  <RimTurbo_Lag_HintIncompatMt>检测到不兼容的多线程模组（{0}）：RimTurbo 工作线程已暂停，建议仅保留其一。</RimTurbo_Lag_HintIncompatMt>
+  <RimTurbo_Lag_HintOverlapPerf>检测到功能重叠的优化模组：{0}。建议在另一模组中关闭重复的属性缓存和警报节流。</RimTurbo_Lag_HintOverlapPerf>
+  <RimTurbo_Lag_HintHeavyMod>检测到高耗时模组：{0} 占用 {1} 毫秒/刻（占比 {2}%，最重组件：{3}）。</RimTurbo_Lag_HintHeavyMod>
+  <RimTurbo_Lag_HintHaulables>待搬运物品较多（{0} 件），增加货架/储存区或专职搬运工可降低工作扫描压力。</RimTurbo_Lag_HintHaulables>
+  <RimTurbo_Lag_HintFilth>居住区污物较多（{0} 处），及时清扫可减少美观度与房间属性重复计算。</RimTurbo_Lag_HintFilth>
+  <RimTurbo_Lag_HintWorldPawns>存档中存活的世界角色较多（{0} 名），可能导致定期 GC 与派系刻卡顿。</RimTurbo_Lag_HintWorldPawns>
+  <RimTurbo_Lag_HintBills>工作台活跃清单较多（{0} 条），暂停闲置清单或缩小原料搜索半径可提升制作效率。</RimTurbo_Lag_HintBills>
+  <RimTurbo_Lag_HintAllGood>殖民地运行状况良好——当前未检测到明显的卡顿瓶颈。</RimTurbo_Lag_HintAllGood>
+
   <!-- Player-facing release notes (one key per version: RimTurbo_Changelog_X_Y_Z) -->
   <RimTurbo_Changelog_1_4_1>• 修复了 v1.4.0 与 ISEKAI RPG Leveling（异世界升级）或模组容器搭配时读档闪退（“unrecoverable error” / StackOverflowException 栈溢出）的问题，并确保锻造强化/符文镶嵌的实时耐久上限（LiveMaxHitPoints）以及暂停改属性（Character Editor）即时生效。\n• 大幅改进非大小核多核 CPU（Intel 8–11 代与 AMD 锐龙 Ryzen）的流畅度：线程池现可自动识别物理核心（避开超线程 SMT 争抢并锁定单 L3 缓存域），同时消除大型整合包中工作线程回退带来的额外 GC 内存分配。\n• 殖民者栏头像分组现可与载具框架（Vehicle Framework，含车内与空中载具乘员）、Useful Marks 等界面模组同时正常工作，修复了 24 人及以下殖民地点击分组不生效的问题，且仅在检测到真正重做顶栏的冲突模组时于设置中提示。\n• 修复了解除 4 档速度上限后雨、雪、暴风雪、沙尘暴与水面着色器动画静止或消失的问题，并防止 4 档高速单帧连跑吞掉事件自动减速或把先后发生的多个信件挤在同一帧同时弹出。\n• 修复了未点开右侧“更新内容”信件时重新读档会重复弹出信件的问题，新增旧版 v1.3.x 存档测试组件自动清理（确保中途移除模组零报错），并扩展 1.7 新版 Colony Groups 与 Harmony 兼容加固（73/73 项自动化测试 + 56 模组 CE 实测通过）。</RimTurbo_Changelog_1_4_1>
   <RimTurbo_Changelog_1_4_0>• 重载场景更流畅：大型袭击 TPS 最高再提升约 10%，多地图与 DLC 存档提升 5–7%，工作台清单与任务处理更快，内存占用和卡顿峰值更低。\n• 界面与远景更顺滑：优化了名称标签、殖民者栏、警报、隐身判定和远景不可见的进度条，大型殖民地微卡顿更少。\n• 模组兼容性大升级：改进了与 Vanilla Expanded Framework（在 VEF 整合包上提速明显）、Combat Extended、Camera+、Show Me Your Hands、Vehicle Framework、Dubs Bad Hygiene、LightsOut、Locks、Hospitality、HAR、Pick Up And Haul、Adaptive/Deep Storage、Achtung!、Smart Speed 等热门模组的配合，并支持自动识别启动后动态生效的补丁。\n• 模组设置新增一键“复制兼容性与诊断报告”按钮，反馈冲突更省事。\n• 大量多线程、属性缓存、理念职位与 Odyssey 重力飞船细节修复（现已由 71 项自动化测试保障）。</RimTurbo_Changelog_1_4_0>

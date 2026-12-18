@@ -1,9 +1,20 @@
+using System;
+using System.Collections.Generic;
 using RimTurbo.UI;
 using RimTurbo.Work;
+using RimWorld;
 using UnityEngine;
 using Verse;
+using Verse.Sound;
 
 namespace RimTurbo;
+
+public enum RimTurboSettingsPreset : byte
+{
+    Balanced = 0,
+    MaxTps = 1,
+    MaxCompat = 2
+}
 
 public class RimTurboSettings : ModSettings
 {
@@ -24,12 +35,80 @@ public class RimTurboSettings : ModSettings
     public bool showWorkTabAutoAssignButton = true;
     public bool enableUncappedSpeed4 = true;
     public bool showTpsOverlay = true;
+    public bool compactTpsOverlay = false;
+    public bool tpsOverlayCustomPos = false;
+    public float tpsOverlayPosX = -1f;
+    public float tpsOverlayPosY = -1f;
     public int maxWorkerThreads = 0; // 0 = auto (Environment.ProcessorCount)
     public bool showChangelogLetter = true;
     public string lastSeenChangelogVersion = "";
+    public List<string> lockedAutoAssignWorkDefs = new List<string>();
+    public List<string> lockedAutoAssignPawnKeys = new List<string>();
 
     private Vector2 _scrollPos;
-    private float _lastViewHeight = 560f;
+    private float _lastViewHeight = 640f;
+
+    public void ApplyPreset(RimTurboSettingsPreset preset)
+    {
+        enableOptimizations = true;
+        enableStatCaching = true;
+        enableWorkGiverOptimizations = true;
+        enableHaulAndStorageIndex = true;
+        enableNeedsAndSocialFastPath = true;
+        enableRoomAndGlowFastPath = true;
+        enableCombatTargetCaching = true;
+        enableFrameOptimizations = true;
+
+        switch (preset)
+        {
+            case RimTurboSettingsPreset.MaxTps:
+                enableParallelTicking = true;
+                maxWorkerThreads = 0;
+                enableUncappedSpeed4 = true;
+                enableColonistBarGrouping = true;
+                if (colonistGroupMode == ColonistGroupMode.Vanilla) colonistGroupMode = ColonistGroupMode.ByRole;
+                separateAlertGroup = true;
+                autoExpandAlertGroup = true;
+                showWorkTabAutoAssignButton = true;
+                showTpsOverlay = true;
+                break;
+
+            case RimTurboSettingsPreset.MaxCompat:
+                enableParallelTicking = false;
+                maxWorkerThreads = 1;
+                enableUncappedSpeed4 = false;
+                break;
+
+            default: // Balanced (Defaults)
+                enableParallelTicking = true;
+                maxWorkerThreads = 0;
+                enableUncappedSpeed4 = true;
+                enableColonistBarGrouping = true;
+                colonistGroupMode = ColonistGroupMode.ByRole;
+                separateAlertGroup = true;
+                autoExpandAlertGroup = true;
+                squadSize = 20;
+                showWorkTabAutoAssignButton = true;
+                showTpsOverlay = true;
+                compactTpsOverlay = false;
+                tpsOverlayCustomPos = false;
+                tpsOverlayPosX = -1f;
+                tpsOverlayPosY = -1f;
+                break;
+        }
+
+        if (RimTurboMod.BenchMode == null)
+        {
+            RimTurboMod.OptimizationsActive = enableOptimizations;
+        }
+        Core.TurboSpinPool.ApplyRuntimeOptimizationState(
+            enableOptimizations &&
+            enableParallelTicking &&
+            !Core.ModCompatibility.IncompatibleMultiThreaderActive &&
+            maxWorkerThreads != 1 &&
+            RimTurboMod.OptimizationsActive);
+        ColonistBarGrouping.MarkColonistsDirtySafe();
+    }
 
     public override void ExposeData()
     {
@@ -51,10 +130,18 @@ public class RimTurboSettings : ModSettings
         Scribe_Values.Look(ref showWorkTabAutoAssignButton, "showWorkTabAutoAssignButton", true);
         Scribe_Values.Look(ref enableUncappedSpeed4, "enableUncappedSpeed4", true);
         Scribe_Values.Look(ref showTpsOverlay, "showTpsOverlay", true);
+        Scribe_Values.Look(ref compactTpsOverlay, "compactTpsOverlay", false);
+        Scribe_Values.Look(ref tpsOverlayCustomPos, "tpsOverlayCustomPos", false);
+        Scribe_Values.Look(ref tpsOverlayPosX, "tpsOverlayPosX", -1f);
+        Scribe_Values.Look(ref tpsOverlayPosY, "tpsOverlayPosY", -1f);
         Scribe_Values.Look(ref maxWorkerThreads, "maxWorkerThreads", 0);
         Scribe_Values.Look(ref showChangelogLetter, "showChangelogLetter", true);
         Scribe_Values.Look(ref lastSeenChangelogVersion, "lastSeenChangelogVersion", "");
+        Scribe_Collections.Look(ref lockedAutoAssignWorkDefs, "lockedAutoAssignWorkDefs", LookMode.Value);
+        Scribe_Collections.Look(ref lockedAutoAssignPawnKeys, "lockedAutoAssignPawnKeys", LookMode.Value);
         if (lastSeenChangelogVersion == null) lastSeenChangelogVersion = "";
+        lockedAutoAssignWorkDefs ??= new List<string>();
+        lockedAutoAssignPawnKeys ??= new List<string>();
     }
 
     public void DoWindowContents(Rect inRect)
@@ -84,6 +171,28 @@ public class RimTurboSettings : ModSettings
             ColonistBarGrouping.MarkColonistsDirtySafe();
         }
         listing.GapLine();
+        // Quick Settings Presets Bar
+        Rect presetRow = listing.GetRect(28f);
+        float pBtnW = (presetRow.width - 12f) / 3f;
+        if (Widgets.ButtonText(new Rect(presetRow.x, presetRow.y, pBtnW, 26f),
+            WorkAutoAssigner.Tr("RimTurbo_Settings_PresetMaxTps", "Preset: Max TPS (100+)")))
+        {
+            ApplyPreset(RimTurboSettingsPreset.MaxTps);
+            SoundDefOf.Tick_High.PlayOneShotOnCamera();
+        }
+        if (Widgets.ButtonText(new Rect(presetRow.x + pBtnW + 6f, presetRow.y, pBtnW, 26f),
+            WorkAutoAssigner.Tr("RimTurbo_Settings_PresetBalanced", "Preset: Balanced (Default)")))
+        {
+            ApplyPreset(RimTurboSettingsPreset.Balanced);
+            SoundDefOf.Tick_High.PlayOneShotOnCamera();
+        }
+        if (Widgets.ButtonText(new Rect(presetRow.x + (pBtnW + 6f) * 2f, presetRow.y, pBtnW, 26f),
+            WorkAutoAssigner.Tr("RimTurbo_Settings_PresetCompat", "Preset: 300+ Mods Safe")))
+        {
+            ApplyPreset(RimTurboSettingsPreset.MaxCompat);
+            SoundDefOf.Tick_High.PlayOneShotOnCamera();
+        }
+        listing.Gap(4f);
         bool prevParallel = enableParallelTicking;
         listing.CheckboxLabeled(
             WorkAutoAssigner.Tr("RimTurbo_Settings_Parallel", "Multi-Core Parallel Pre-Tick & Pawn Subsystem Batching"),
@@ -203,18 +312,45 @@ public class RimTurboSettings : ModSettings
             WorkAutoAssigner.Tr("RimTurbo_Settings_Overlay", "Show Live TPS & ms/tick Overlay in Bottom-Right"),
             ref showTpsOverlay,
             WorkAutoAssigner.Tr("RimTurbo_Settings_OverlayDesc", "Displays live TPS, ms/tick, FPS, and active pawn count above the time speed controls."));
+        if (showTpsOverlay)
+        {
+            listing.CheckboxLabeled(
+                WorkAutoAssigner.Tr("RimTurbo_Settings_OverlayCompact", "Compact TPS Overlay Mode"),
+                ref compactTpsOverlay,
+                WorkAutoAssigner.Tr("RimTurbo_Settings_OverlayCompactDesc", "Shows a compact \"TPS | FPS\" badge instead of the full status line. Left-click the overlay to open Lag Inspector, drag to move, right-click for quick menu."));
+            if (tpsOverlayCustomPos)
+            {
+                if (listing.ButtonText(WorkAutoAssigner.Tr("RimTurbo_Settings_OverlayResetPos", "Reset TPS Overlay Position (Dock Bottom-Right)")))
+                {
+                    tpsOverlayCustomPos = false;
+                    tpsOverlayPosX = -1f;
+                    tpsOverlayPosY = -1f;
+                    SoundDefOf.Tick_Tiny.PlayOneShotOnCamera();
+                }
+            }
+        }
         listing.CheckboxLabeled(
             WorkAutoAssigner.Tr("RimTurbo_Settings_ChangelogNotify", "Notify About Changes After Mod Updates"),
             ref showChangelogLetter,
             WorkAutoAssigner.Tr("RimTurbo_Settings_ChangelogNotifyDesc", "After a RimTurbo update, a single letter with a short list of changes appears in the letter stack on the right. No sound, the game is not paused."));
-        if (listing.ButtonText(WorkAutoAssigner.Tr("RimTurbo_Settings_ChangelogOpen", "Open Changelog")))
+
+        // Tools Row: Lag Inspector + Changelog + Diagnostics
+        Rect toolsRow = listing.GetRect(30f);
+        float tBtnW = (toolsRow.width - 12f) / 3f;
+        if (Widgets.ButtonText(new Rect(toolsRow.x, toolsRow.y, tBtnW, 28f),
+            WorkAutoAssigner.Tr("RimTurbo_Settings_OpenLagInspector", "Open Lag Inspector")))
+        {
+            LagInspector.OpenWindow();
+        }
+        if (Widgets.ButtonText(new Rect(toolsRow.x + tBtnW + 6f, toolsRow.y, tBtnW, 28f),
+            WorkAutoAssigner.Tr("RimTurbo_Settings_ChangelogOpen", "Open Changelog")))
         {
             Find.WindowStack.Add(new Dialog_RimTurboChangelog(null, false));
         }
-        if (listing.ButtonText(WorkAutoAssigner.Tr("RimTurbo_Settings_CopyDiag", "Copy Compatibility & Diagnostics Report")))
+        if (Widgets.ButtonText(new Rect(toolsRow.x + (tBtnW + 6f) * 2f, toolsRow.y, tBtnW, 28f),
+            WorkAutoAssigner.Tr("RimTurbo_Settings_CopyDiag", "Copy Compatibility & Diagnostics Report")))
         {
-            Core.ModCompatibility.RefreshAllExternalPatchFlags();
-            GUIUtility.systemCopyBuffer = Core.ModCompatibility.BuildCompatibilityDiagnosticReport();
+            GUIUtility.systemCopyBuffer = LagInspector.BuildFullInspectorReport();
             try
             {
                 if (RimWorld.MessageTypeDefOf.TaskCompletion != null)

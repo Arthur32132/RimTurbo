@@ -243,8 +243,14 @@ public static class ColonistBarGrouping
     private static bool _cachedToggleIsCollapse;
     private static bool _cachedToggleTinyFont;
     private static int _cachedToggleScaleBits;
+    private static string _cachedSearchBtnLabel;
+    private static float _cachedSearchBtnWidth;
+    private static bool _cachedSearchTinyFont;
+    private static int _cachedSearchScaleBits;
+    private static LoadedLanguage _cachedSearchLang;
     private static readonly Func<string> ModeBtnTipGetter = BuildModeButtonTooltip;
     private static readonly Func<string> ToggleBtnTipGetter = BuildToggleButtonTooltip;
+    private static readonly Func<string> SearchBtnTipGetter = BuildSearchButtonTooltip;
 
     private static string BuildModeButtonTooltip() => WorkAutoAssigner.TrFmt(
         "RimTurbo_CB_ModeTip",
@@ -255,10 +261,15 @@ public static class ColonistBarGrouping
         "RimTurbo_CB_BtnExpandCollapseTip",
         "Left-click: Toggle between showing all portraits and collapsing unpinned groups.");
 
+    private static string BuildSearchButtonTooltip() => WorkAutoAssigner.Tr(
+        "RimTurbo_CB_SearchTip",
+        "Quick-find any colonist across all maps and caravans by name, role, title, or weapon.");
+
     // Diagnostics & Live Waylith IMGUI test hooks
     internal static Vector2 LastRenderedModeBtnDeviceCenter = new(-1f, -1f);
     internal static Vector2 LastRenderedFirstChipDeviceCenter = new(-1f, -1f);
     internal static Vector2 LastRenderedToggleAllDeviceCenter = new(-1f, -1f);
+    internal static Vector2 LastRenderedSearchBtnDeviceCenter = new(-1f, -1f);
     internal static int ActiveGroupsCount => ActiveBuckets.Count;
     internal static int TotalTrackedColonists => AllOrderedColonists.Count;
     internal static float LastHeaderBottomY => _lastHeaderBottomY;
@@ -535,11 +546,13 @@ public static class ColonistBarGrouping
         _lastSlowGroupSignature = 0;
         _cachedModeBtnLabel = null;
         _cachedToggleBtnLabel = null;
+        _cachedSearchBtnLabel = null;
         _externalPatchesResolved = false;
         _lastExternalPatchCheckFrame = -1000;
         LastRenderedModeBtnDeviceCenter = new Vector2(-1f, -1f);
         LastRenderedFirstChipDeviceCenter = new Vector2(-1f, -1f);
         LastRenderedToggleAllDeviceCenter = new Vector2(-1f, -1f);
+        LastRenderedSearchBtnDeviceCenter = new Vector2(-1f, -1f);
     }
 
     public static void Install(Harmony harmony)
@@ -1997,7 +2010,23 @@ public static class ColonistBarGrouping
 
     private static Rect _modeBtnRect;
     private static Rect _toggleAllBtnRect;
+    private static Rect _searchBtnRect;
     private static bool _showToggleAllBtn;
+    private static bool _showSearchBtn;
+
+    internal static IReadOnlyList<Pawn> TrackedColonistsReadOnly => AllOrderedColonists;
+
+    public static void OpenQuickSearch()
+    {
+        if (Find.WindowStack == null) return;
+        Dialog_ColonistQuickSearch existing = Find.WindowStack.WindowOfType<Dialog_ColonistQuickSearch>();
+        if (existing != null)
+        {
+            existing.Close(doCloseSound: true);
+            return;
+        }
+        Find.WindowStack.Add(new Dialog_ColonistQuickSearch());
+    }
 
     private static void ComputeChipBarLayout(int screenWidth)
     {
@@ -2030,11 +2059,13 @@ public static class ColonistBarGrouping
             float x = (screenWidth - _cachedModeBtnWidth) * 0.5f;
             _modeBtnRect = new Rect(Mathf.Round(x), BarTopY, _cachedModeBtnWidth, chipH);
             _showToggleAllBtn = false;
+            _showSearchBtn = false;
             _lastHeaderBottomY = BarTopY + chipH;
             return;
         }
 
         _showToggleAllBtn = ActiveBuckets.Count > 0;
+        _showSearchBtn = AllOrderedColonists.Count > 0;
         bool allExpanded = AreAllActiveGroupsExpanded();
         int totalCnt = AllOrderedColonists.Count;
         if (_showToggleAllBtn && (
@@ -2058,8 +2089,26 @@ public static class ColonistBarGrouping
             Text.Font = prev;
         }
 
+        if (_showSearchBtn && (
+            _cachedSearchBtnLabel == null ||
+            _cachedSearchTinyFont != tinyOk ||
+            _cachedSearchScaleBits != scaleBits ||
+            !ReferenceEquals(_cachedSearchLang, curLang)))
+        {
+            _cachedSearchLang = curLang;
+            _cachedSearchTinyFont = tinyOk;
+            _cachedSearchScaleBits = scaleBits;
+            _cachedSearchBtnLabel = WorkAutoAssigner.Tr("RimTurbo_CB_SearchBtn", "Find");
+            GameFont prev = Text.Font;
+            Text.Font = GameFont.Tiny;
+            _cachedSearchBtnWidth = Mathf.Ceil(Text.CalcSize(_cachedSearchBtnLabel).x + 14f);
+            Text.Font = prev;
+        }
+
         float maxBarWidth = Mathf.Clamp(screenWidth - 400f, 360f, 1680f);
-        int totalItems = 1 + ActiveBuckets.Count + (_showToggleAllBtn ? 1 : 0);
+        int toggleIdx = _showToggleAllBtn ? (1 + ActiveBuckets.Count) : -1;
+        int searchIdx = _showSearchBtn ? (1 + ActiveBuckets.Count + (_showToggleAllBtn ? 1 : 0)) : -1;
+        int totalItems = 1 + ActiveBuckets.Count + (_showToggleAllBtn ? 1 : 0) + (_showSearchBtn ? 1 : 0);
 
         // First pass: assign rows and compute per-row widths for crisp horizontal centering
         int curRow = 0;
@@ -2080,9 +2129,13 @@ public static class ColonistBarGrouping
             {
                 ActiveBuckets[idx - 1].GetChipLabelAndWidth(out w);
             }
-            else
+            else if (idx == toggleIdx)
             {
                 w = _cachedToggleBtnWidth;
+            }
+            else
+            {
+                w = _cachedSearchBtnWidth;
             }
 
             if (curRowW > 0f && curRowW + ChipGapX + w > maxBarWidth && curRow < 7)
@@ -2126,9 +2179,13 @@ public static class ColonistBarGrouping
             {
                 ActiveBuckets[idx - 1].LastRect = itemRect;
             }
-            else
+            else if (idx == toggleIdx)
             {
                 _toggleAllBtnRect = itemRect;
+            }
+            else if (idx == searchIdx)
+            {
+                _searchBtnRect = itemRect;
             }
         }
 
@@ -2197,6 +2254,9 @@ public static class ColonistBarGrouping
             LastRenderedToggleAllDeviceCenter = _showToggleAllBtn
                 ? (guiBackend != null ? guiBackend.GuiToDevicePoint(_toggleAllBtnRect.center) : _toggleAllBtnRect.center)
                 : new Vector2(-1f, -1f);
+            LastRenderedSearchBtnDeviceCenter = _showSearchBtn
+                ? (guiBackend != null ? guiBackend.GuiToDevicePoint(_searchBtnRect.center) : _searchBtnRect.center)
+                : new Vector2(-1f, -1f);
         }
 
         // Handle clicks BEFORE Repaint & BEFORE vanilla portrait / dragBox / map clicks
@@ -2220,6 +2280,18 @@ public static class ColonistBarGrouping
                 {
                     SoundDefOf.Tick_High.PlayOneShotOnCamera();
                     ToggleExpandOrCollapseAll();
+                    AbortMapDragBoxes();
+                }
+                ev.Use();
+                return true;
+            }
+
+            if (_showSearchBtn && Mouse.IsOver(_searchBtnRect))
+            {
+                if (isMouseDown && (ev.button == 0 || ev.button == 1))
+                {
+                    SoundDefOf.Tick_Tiny.PlayOneShotOnCamera();
+                    OpenQuickSearch();
                     AbortMapDragBoxes();
                 }
                 ev.Use();
@@ -2335,6 +2407,25 @@ public static class ColonistBarGrouping
                 if (Mouse.IsOver(_toggleAllBtnRect))
                 {
                     TooltipHandler.TipRegion(_toggleAllBtnRect, ToggleBtnTipGetter, 14600802);
+                }
+            }
+
+            // 4. Quick Colonist Search Button
+            if (_showSearchBtn)
+            {
+                DrawSingleChip(
+                    bar,
+                    _searchBtnRect,
+                    _cachedSearchBtnLabel,
+                    icon: null,
+                    bgCol: new Color(0.12f, 0.16f, 0.21f, 0.86f),
+                    borderCol: new Color(0.44f, 0.58f, 0.74f, 0.78f),
+                    accentCol: Color.clear,
+                    alertHighlight: false);
+
+                if (Mouse.IsOver(_searchBtnRect))
+                {
+                    TooltipHandler.TipRegion(_searchBtnRect, SearchBtnTipGetter, 14600803);
                 }
             }
         }
@@ -2594,7 +2685,10 @@ public static class ColonistBarGrouping
                     _dismissedAlertCount = 0;
                     MarkColonistsDirtySafe();
                     PersistSettingsSafe();
-                })
+                }),
+            new FloatMenuOption(
+                WorkAutoAssigner.Tr("RimTurbo_CB_Menu_QuickSearch", "Find Colonist..."),
+                OpenQuickSearch)
         };
         Find.WindowStack.Add(new FloatMenu(opts));
     }
@@ -2787,5 +2881,203 @@ public static class ColonistBarGrouping
                 }
             }
         }
+    }
+}
+
+public sealed class Dialog_ColonistQuickSearch : Window
+{
+    private const string SearchControlName = "RimTurbo_QuickSearchField";
+    private string _query = "";
+    private Vector2 _scrollPos;
+    private bool _focusedOnce;
+    private readonly List<Pawn> _matches = new(64);
+
+    public override Vector2 InitialSize => new Vector2(460f, 430f);
+
+    public Dialog_ColonistQuickSearch()
+    {
+        doCloseX = true;
+        draggable = true;
+        absorbInputAroundWindow = false;
+        closeOnClickedOutside = true;
+        forcePause = false;
+        preventCameraMotion = false;
+        layer = WindowLayer.Dialog;
+    }
+
+    protected override void SetInitialSizeAndPosition()
+    {
+        base.SetInitialSizeAndPosition();
+        float topY = Mathf.Clamp(ColonistBarGrouping.LastHeaderBottomY + 12f, 36f, Verse.UI.screenHeight - windowRect.height - 24f);
+        windowRect = new Rect(
+            Mathf.Round((Verse.UI.screenWidth - windowRect.width) * 0.5f),
+            Mathf.Round(topY),
+            windowRect.width,
+            windowRect.height);
+    }
+
+    public static bool MatchesQuery(Pawn p, string query)
+    {
+        if (p == null) return false;
+        if (string.IsNullOrWhiteSpace(query)) return true;
+
+        string q = query.Trim();
+        if (!string.IsNullOrEmpty(p.LabelShort) && p.LabelShort.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        if (p.Name != null && p.Name.ToStringFull.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        if (p.story != null && !string.IsNullOrEmpty(p.story.TitleShort) && p.story.TitleShort.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        if (p.equipment?.Primary != null && p.equipment.Primary.LabelShort.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        if (p.CurJobDef != null && !string.IsNullOrEmpty(p.CurJobDef.reportString) && p.CurJobDef.reportString.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        if (p.Map?.Parent?.LabelCap != null && p.Map.Parent.LabelCap.ToString().IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        Caravan car = p.GetCaravan();
+        if (car != null && !string.IsNullOrEmpty(car.LabelCap) && car.LabelCap.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        if (p.Drafted && ("drafted".IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 || "призван".IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)) return true;
+        if (p.Downed && ("downed".IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 || "ранен".IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)) return true;
+        return false;
+    }
+
+    public override void DoWindowContents(Rect inRect)
+    {
+        GameFont prevFont = Text.Font;
+        TextAnchor prevAnchor = Text.Anchor;
+        Color prevColor = GUI.color;
+
+        try
+        {
+            float y = inRect.y;
+            Text.Font = GameFont.Small;
+            Text.Anchor = TextAnchor.MiddleLeft;
+            Widgets.Label(new Rect(inRect.x, y, inRect.width, 24f),
+                WorkAutoAssigner.Tr("RimTurbo_CB_SearchTitle", "Quick-Find Colonist"));
+            y += 26f;
+
+            // Search input field + Clear button
+            Rect inputRect = new Rect(inRect.x, y, inRect.width - 68f, 28f);
+            GUI.SetNextControlName(SearchControlName);
+            _query = Widgets.TextField(inputRect, _query ?? "");
+            if (!_focusedOnce)
+            {
+                _focusedOnce = true;
+                Verse.UI.FocusControl(SearchControlName, this);
+            }
+
+            if (Widgets.ButtonText(new Rect(inputRect.xMax + 6f, y, 62f, 28f),
+                WorkAutoAssigner.Tr("RimTurbo_CB_SearchClear", "Clear")))
+            {
+                _query = "";
+            }
+            y += 34f;
+
+            // Collect matches across all tracked colonists (fallback to FreeColonists if vanilla mode)
+            _matches.Clear();
+            IReadOnlyList<Pawn> source = ColonistBarGrouping.TrackedColonistsReadOnly;
+            if (source == null || source.Count == 0)
+            {
+                source = PawnsFinder.AllMapsCaravansAndTravellingTransporters_Alive_FreeColonists;
+            }
+            if (source != null)
+            {
+                for (int i = 0; i < source.Count; i++)
+                {
+                    Pawn p = source[i];
+                    if (MatchesQuery(p, _query))
+                    {
+                        _matches.Add(p);
+                    }
+                }
+            }
+
+            // Enter jumps to top match immediately
+            Event ev = Event.current;
+            if (ev != null && ev.type == EventType.KeyDown && (ev.keyCode == KeyCode.Return || ev.keyCode == KeyCode.KeypadEnter) && _matches.Count > 0)
+            {
+                JumpToPawn(_matches[0], draft: false);
+                ev.Use();
+                Close(doCloseSound: false);
+                return;
+            }
+
+            Text.Font = GameFont.Tiny;
+            GUI.color = new Color(0.75f, 0.80f, 0.86f);
+            Widgets.Label(new Rect(inRect.x, y, inRect.width, 18f),
+                WorkAutoAssigner.TrFmt("RimTurbo_CB_SearchHint", "Matches: {0}  |  LMB / Enter: Jump & select  |  RMB: Select & draft", _matches.Count));
+            GUI.color = Color.white;
+            y += 20f;
+
+            Rect listOuter = new Rect(inRect.x, y, inRect.width, inRect.yMax - y);
+            Widgets.DrawMenuSection(listOuter);
+            Rect listInner = listOuter.ContractedBy(4f);
+
+            float rowH = 30f;
+            Rect viewRect = new Rect(0f, 0f, listInner.width - 16f, Math.Max(listInner.height, _matches.Count * rowH));
+            Widgets.BeginScrollView(listInner, ref _scrollPos, viewRect);
+
+            for (int i = 0; i < _matches.Count; i++)
+            {
+                Pawn p = _matches[i];
+                Rect row = new Rect(0f, i * rowH, viewRect.width, rowH - 2f);
+                if (Mouse.IsOver(row)) Widgets.DrawHighlight(row);
+                else if ((i & 1) == 1) Widgets.DrawLightHighlight(row);
+
+                Color nameCol = Color.white;
+                if (p.Dead || p.Downed || p.InMentalState) nameCol = new Color(1f, 0.45f, 0.45f);
+                else if (p.Drafted) nameCol = new Color(0.45f, 0.85f, 1f);
+
+                Text.Font = GameFont.Small;
+                Text.Anchor = TextAnchor.MiddleLeft;
+                GUI.color = nameCol;
+                string nameTxt = p.LabelShortCap;
+                if (p.story != null && !string.IsNullOrEmpty(p.story.TitleShortCap))
+                {
+                    nameTxt += " — " + p.story.TitleShortCap;
+                }
+                Widgets.Label(new Rect(row.x + 6f, row.y, row.width * 0.58f, row.height), nameTxt);
+
+                Text.Font = GameFont.Tiny;
+                Text.Anchor = TextAnchor.MiddleRight;
+                GUI.color = new Color(0.78f, 0.82f, 0.88f);
+                string rightInfo = p.equipment?.Primary != null
+                    ? p.equipment.Primary.LabelShortCap
+                    : (p.GetCaravan() != null ? p.GetCaravan().LabelCap : (p.Map?.Parent?.LabelCap.ToString() ?? ""));
+                Widgets.Label(new Rect(row.x + row.width * 0.60f, row.y, row.width * 0.38f, row.height), rightInfo);
+                GUI.color = Color.white;
+
+                if (ev != null && ev.type == EventType.MouseDown && Mouse.IsOver(row))
+                {
+                    if (ev.button == 0)
+                    {
+                        JumpToPawn(p, draft: false);
+                        ev.Use();
+                        Close(doCloseSound: false);
+                        return;
+                    }
+                    if (ev.button == 1)
+                    {
+                        JumpToPawn(p, draft: true);
+                        ev.Use();
+                        Close(doCloseSound: false);
+                        return;
+                    }
+                }
+            }
+
+            Widgets.EndScrollView();
+        }
+        finally
+        {
+            Text.Font = prevFont;
+            Text.Anchor = prevAnchor;
+            GUI.color = prevColor;
+        }
+    }
+
+    private static void JumpToPawn(Pawn p, bool draft)
+    {
+        if (p == null) return;
+        if (draft && !p.Dead && !p.Downed && p.drafter != null && !p.InMentalState && !p.DevelopmentalStage.Baby())
+        {
+            p.drafter.Drafted = true;
+        }
+        CameraJumper.TryJumpAndSelect(p);
+        SoundDefOf.ThingSelected.PlayOneShotOnCamera();
     }
 }

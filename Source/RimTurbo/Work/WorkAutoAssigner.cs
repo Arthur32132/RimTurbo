@@ -19,6 +19,8 @@ public enum WorkAssignPreset
 public struct AutoAssignResult
 {
     public int ColonistCount;
+    public int SkippedLockedPawns;
+    public int SkippedLockedWorkTypes;
     public int VisibleWorkTypeCount;
     public int CapableWorkTypeCount;
     public int WorkTypesWithPriorityOne;
@@ -28,9 +30,119 @@ public struct AutoAssignResult
 
 public static class WorkAutoAssigner
 {
+    private const int MaxStoredPawnLocks = 256;
     internal static Vector2 LastRenderedButtonDeviceCenter;
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "table")]
     private static extern ref PawnTable GetPawnTable(MainTabWindow_PawnTable instance);
+
+    public static string GetPawnLockKey(Pawn p)
+    {
+        if (p == null) return "";
+        int worldId = Find.World?.info?.persistentRandomValue ?? 0;
+        return worldId.ToString() + ":" + p.thingIDNumber.ToString();
+    }
+
+    public static bool IsPawnLocked(Pawn p)
+    {
+        List<string> list = RimTurboMod.Settings?.lockedAutoAssignPawnKeys;
+        if (p == null || list == null || list.Count == 0) return false;
+        string key = GetPawnLockKey(p);
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (string.Equals(list[i], key, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    public static void SetPawnLocked(Pawn p, bool locked, bool persist = true)
+    {
+        RimTurboSettings s = RimTurboMod.Settings;
+        if (p == null || s == null) return;
+        s.lockedAutoAssignPawnKeys ??= new List<string>();
+        string key = GetPawnLockKey(p);
+        bool exists = s.lockedAutoAssignPawnKeys.Contains(key);
+        if (locked && !exists)
+        {
+            if (s.lockedAutoAssignPawnKeys.Count >= MaxStoredPawnLocks)
+            {
+                s.lockedAutoAssignPawnKeys.RemoveAt(0);
+            }
+            s.lockedAutoAssignPawnKeys.Add(key);
+            if (persist) PersistLockSettingsSafe();
+        }
+        else if (!locked && exists)
+        {
+            s.lockedAutoAssignPawnKeys.Remove(key);
+            if (persist) PersistLockSettingsSafe();
+        }
+    }
+
+    public static bool IsWorkTypeLocked(WorkTypeDef w)
+    {
+        List<string> list = RimTurboMod.Settings?.lockedAutoAssignWorkDefs;
+        if (w == null || string.IsNullOrEmpty(w.defName) || list == null || list.Count == 0) return false;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (string.Equals(list[i], w.defName, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    public static void SetWorkTypeLocked(WorkTypeDef w, bool locked, bool persist = true)
+    {
+        RimTurboSettings s = RimTurboMod.Settings;
+        if (w == null || string.IsNullOrEmpty(w.defName) || s == null) return;
+        s.lockedAutoAssignWorkDefs ??= new List<string>();
+        bool exists = s.lockedAutoAssignWorkDefs.Contains(w.defName);
+        if (locked && !exists)
+        {
+            s.lockedAutoAssignWorkDefs.Add(w.defName);
+            if (persist) PersistLockSettingsSafe();
+        }
+        else if (!locked && exists)
+        {
+            s.lockedAutoAssignWorkDefs.Remove(w.defName);
+            if (persist) PersistLockSettingsSafe();
+        }
+    }
+
+    public static void ClearAllLocks(bool persist = true)
+    {
+        RimTurboSettings s = RimTurboMod.Settings;
+        if (s == null) return;
+        s.lockedAutoAssignWorkDefs?.Clear();
+        s.lockedAutoAssignPawnKeys?.Clear();
+        if (persist) PersistLockSettingsSafe();
+    }
+
+    public static int CountActiveLocksForCurrentMap(out int lockedPawnsOnMap, out int lockedWorks)
+    {
+        lockedPawnsOnMap = 0;
+        lockedWorks = RimTurboMod.Settings?.lockedAutoAssignWorkDefs?.Count ?? 0;
+        List<Pawn> mapCols = Find.CurrentMap?.mapPawns?.FreeColonists;
+        if (mapCols != null)
+        {
+            for (int i = 0; i < mapCols.Count; i++)
+            {
+                if (IsPawnLocked(mapCols[i])) lockedPawnsOnMap++;
+            }
+        }
+        return lockedPawnsOnMap + lockedWorks;
+    }
+
+    private static void PersistLockSettingsSafe()
+    {
+        try
+        {
+            if (RimTurboMod.Settings?.Mod?.Content != null)
+            {
+                RimTurboMod.Settings.Write();
+            }
+        }
+        catch
+        {
+        }
+    }
 
     public static void Install(Harmony harmony)
     {
@@ -107,10 +219,18 @@ public static class WorkAutoAssigner
             string btnLabel = Tr("RimTurbo_AutoAssignBtn", "Auto-Assign");
             if (Mouse.IsOver(btnRect))
             {
-                TooltipHandler.TipRegion(btnRect, () => Tr(
-                    "RimTurbo_AutoAssignTip",
-                    "Automatically calculate and assign optimal 1-4 work priorities for all colonists.\n\nLeft-click: Balanced Optimization\nRight-click: Choose preset"),
-                    14600771);
+                TooltipHandler.TipRegion(btnRect, () =>
+                {
+                    string baseTip = Tr(
+                        "RimTurbo_AutoAssignTip",
+                        "Automatically calculate and assign optimal 1-4 work priorities for all colonists.\n\nLeft-click: Balanced Optimization\nRight-click: Choose preset");
+                    int totalLocks = CountActiveLocksForCurrentMap(out int lp, out int lw);
+                    if (totalLocks > 0)
+                    {
+                        return baseTip + "\n\n" + TrFmt("RimTurbo_AutoAssignLocksTip", "Active locks: {0} colonists, {1} work types (protected from Auto-Assign).", lp, lw);
+                    }
+                    return baseTip;
+                }, 14600771);
             }
 
             // Right-click opens preset menu
@@ -136,7 +256,12 @@ public static class WorkAutoAssigner
 
     private static void OpenPresetMenu(MainTabWindow_Work window)
     {
-        var options = new List<FloatMenuOption>
+        int totalLocks = CountActiveLocksForCurrentMap(out int lp, out int lw);
+        string locksLabel = totalLocks > 0
+            ? TrFmt("RimTurbo_AutoAssignMenuLocksCount", "Freeze Colonists & Work Types ({0} locked)...", totalLocks)
+            : Tr("RimTurbo_AutoAssignMenuLocks", "Freeze Colonists & Work Types...");
+
+        var options = new List<FloatMenuOption>(6)
         {
             new FloatMenuOption(
                 Tr("RimTurbo_AutoAssignPreset_Balanced", "Balanced Optimization (Recommended)"),
@@ -146,12 +271,49 @@ public static class WorkAutoAssigner
                 () => ExecuteFromUI(window, WorkAssignPreset.StrictTps)),
             new FloatMenuOption(
                 Tr("RimTurbo_AutoAssignPreset_Passion", "Passion & Skill Growth"),
-                () => ExecuteFromUI(window, WorkAssignPreset.PassionGrowth))
+                () => ExecuteFromUI(window, WorkAssignPreset.PassionGrowth)),
+            new FloatMenuOption(
+                locksLabel,
+                () => Find.WindowStack.Add(new Dialog_WorkAutoAssignLocks(window)))
         };
+
+        // 1-click lock/unlock for currently selected colonists on the map
+        List<Pawn> selPawns = Find.Selector?.SelectedPawns;
+        if (selPawns != null && selPawns.Count > 0)
+        {
+            var selColonists = new List<Pawn>(selPawns.Count);
+            bool allLocked = true;
+            for (int i = 0; i < selPawns.Count; i++)
+            {
+                Pawn sp = selPawns[i];
+                if (sp != null && (sp.IsColonist || sp.IsSlaveOfColony) && !sp.Dead)
+                {
+                    selColonists.Add(sp);
+                    if (!IsPawnLocked(sp)) allLocked = false;
+                }
+            }
+            if (selColonists.Count > 0)
+            {
+                bool targetLock = !allLocked;
+                string quickLbl = targetLock
+                    ? TrFmt("RimTurbo_AutoAssignLockSelected", "Freeze Selected Colonists ({0})", selColonists.Count)
+                    : TrFmt("RimTurbo_AutoAssignUnlockSelected", "Unfreeze Selected Colonists ({0})", selColonists.Count);
+                options.Add(new FloatMenuOption(quickLbl, () =>
+                {
+                    for (int i = 0; i < selColonists.Count; i++)
+                    {
+                        SetPawnLocked(selColonists[i], targetLock, persist: false);
+                    }
+                    PersistLockSettingsSafe();
+                    SoundDefOf.Checkbox_TurnedOn.PlayOneShotOnCamera();
+                }));
+            }
+        }
+
         Find.WindowStack.Add(new FloatMenu(options));
     }
 
-    private static void ExecuteFromUI(MainTabWindow_Work window, WorkAssignPreset preset)
+    internal static void ExecuteFromUI(MainTabWindow_Work window, WorkAssignPreset preset)
     {
         PawnTable table = window != null ? GetPawnTable(window) : null;
         IEnumerable<Pawn> sourcePawns = table?.PawnsListForReading
@@ -233,6 +395,11 @@ public static class WorkAutoAssigner
                 {
                     continue;
                 }
+            }
+            if (IsPawnLocked(p))
+            {
+                summary.SkippedLockedPawns++;
+                continue;
             }
             pawns.Add(p);
         }
@@ -889,14 +1056,29 @@ public static class WorkAutoAssigner
             }
         }
 
-        // 10. Commit all priorities cleanly to Pawn_WorkSettings (and clear any hidden conditional / disabled works such as stale Childcare)
+        // 10. Commit all priorities cleanly to Pawn_WorkSettings (respecting locked work types & clearing stale hidden/disabled works)
         int totalActive = 0;
+        bool[] workLocked = new bool[nWorks];
+        for (int j = 0; j < nWorks; j++)
+        {
+            if (IsWorkTypeLocked(workTypes[j]))
+            {
+                workLocked[j] = true;
+                summary.SkippedLockedWorkTypes++;
+            }
+        }
+
         for (int i = 0; i < nPawns; i++)
         {
             Pawn p = pawns[i];
             for (int j = 0; j < nWorks; j++)
             {
                 WorkTypeDef w = workTypes[j];
+                if (workLocked[j])
+                {
+                    if (p.workSettings.GetPriority(w) > 0) totalActive++;
+                    continue;
+                }
                 int prio = capable[i, j] ? assigned[i, j] : 0;
                 if (prio > 0) totalActive++;
                 if (p.workSettings.GetPriority(w) != prio)
@@ -907,7 +1089,7 @@ public static class WorkAutoAssigner
             for (int k = 0; k < allDefs.Count; k++)
             {
                 WorkTypeDef w = allDefs[k];
-                if (w == null) continue;
+                if (w == null || IsWorkTypeLocked(w)) continue;
                 if (((w.visible && !ignoreVisibilityFilter && !w.VisibleNow()) || p.WorkTypeIsDisabled(w)) &&
                     p.workSettings.GetPriority(w) != 0)
                 {
@@ -1127,5 +1309,171 @@ public static class WorkAutoAssigner
             "Art" => 0.04f,
             _ => 0.06f
         };
+    }
+}
+
+public sealed class Dialog_WorkAutoAssignLocks : Window
+{
+    private readonly MainTabWindow_Work _workWindow;
+    private Vector2 _scrollPawns;
+    private Vector2 _scrollWorks;
+
+    public override Vector2 InitialSize => new Vector2(640f, 520f);
+
+    public Dialog_WorkAutoAssignLocks(MainTabWindow_Work workWindow)
+    {
+        _workWindow = workWindow;
+        doCloseX = true;
+        draggable = true;
+        absorbInputAroundWindow = true;
+        closeOnClickedOutside = true;
+        forcePause = false;
+    }
+
+    public override void DoWindowContents(Rect inRect)
+    {
+        GameFont prevFont = Text.Font;
+        TextAnchor prevAnchor = Text.Anchor;
+        Color prevColor = GUI.color;
+
+        try
+        {
+            float y = inRect.y;
+            Text.Font = GameFont.Medium;
+            Text.Anchor = TextAnchor.MiddleLeft;
+            Widgets.Label(new Rect(inRect.x, y, inRect.width, 30f),
+                WorkAutoAssigner.Tr("RimTurbo_Locks_Title", "Auto-Assign — Freeze Colonists & Work Types"));
+            y += 32f;
+
+            Text.Font = GameFont.Tiny;
+            GUI.color = new Color(0.78f, 0.82f, 0.88f);
+            Widgets.Label(new Rect(inRect.x, y, inRect.width, 28f),
+                WorkAutoAssigner.Tr("RimTurbo_Locks_Desc", "Checked colonists and work columns keep their exact manual priorities when Auto-Assign runs. Saved in Mod Settings (zero .rws save data)."));
+            GUI.color = Color.white;
+            y += 32f;
+
+            float footerH = 34f;
+            float colsH = inRect.yMax - y - footerH - 8f;
+            float colW = (inRect.width - 12f) * 0.5f;
+
+            Rect leftRect = new Rect(inRect.x, y, colW, colsH);
+            Rect rightRect = new Rect(inRect.x + colW + 12f, y, colW, colsH);
+
+            DrawColonistColumn(leftRect);
+            DrawWorkTypeColumn(rightRect);
+
+            // Footer buttons
+            float fy = inRect.yMax - 30f;
+            Text.Font = GameFont.Small;
+            if (Widgets.ButtonText(new Rect(inRect.x, fy, 150f, 28f),
+                WorkAutoAssigner.Tr("RimTurbo_Locks_ClearAll", "Clear All Locks")))
+            {
+                WorkAutoAssigner.ClearAllLocks();
+                SoundDefOf.Tick_Tiny.PlayOneShotOnCamera();
+            }
+
+            if (Widgets.ButtonText(new Rect(inRect.xMax - 276f, fy, 160f, 28f),
+                WorkAutoAssigner.Tr("RimTurbo_Locks_ApplyNow", "Apply Auto-Assign")))
+            {
+                WorkAutoAssigner.ExecuteFromUI(_workWindow, WorkAssignPreset.Balanced);
+            }
+
+            if (Widgets.ButtonText(new Rect(inRect.xMax - 108f, fy, 108f, 28f), "Close".Translate()))
+            {
+                Close();
+            }
+        }
+        finally
+        {
+            Text.Font = prevFont;
+            Text.Anchor = prevAnchor;
+            GUI.color = prevColor;
+        }
+    }
+
+    private void DrawColonistColumn(Rect rect)
+    {
+        Widgets.DrawMenuSection(rect);
+        Rect inner = rect.ContractedBy(6f);
+
+        Text.Font = GameFont.Small;
+        Text.Anchor = TextAnchor.MiddleLeft;
+        GUI.color = new Color(0.75f, 0.88f, 1f);
+        Widgets.Label(new Rect(inner.x, inner.y, inner.width, 22f),
+            WorkAutoAssigner.Tr("RimTurbo_Locks_ColPawns", "Colonists (current map)"));
+        GUI.color = Color.white;
+
+        List<Pawn> colonists = Find.CurrentMap?.mapPawns?.FreeColonists;
+        Rect listRect = new Rect(inner.x, inner.y + 26f, inner.width, inner.height - 26f);
+        if (colonists == null || colonists.Count == 0)
+        {
+            Text.Anchor = TextAnchor.MiddleCenter;
+            GUI.color = Color.gray;
+            Widgets.Label(listRect, "-");
+            GUI.color = Color.white;
+            return;
+        }
+
+        float rowH = 26f;
+        Rect viewRect = new Rect(0f, 0f, listRect.width - 16f, Math.Max(listRect.height, colonists.Count * rowH));
+        Widgets.BeginScrollView(listRect, ref _scrollPawns, viewRect);
+        for (int i = 0; i < colonists.Count; i++)
+        {
+            Pawn p = colonists[i];
+            if (p == null) continue;
+            Rect row = new Rect(0f, i * rowH, viewRect.width, rowH - 2f);
+            if ((i & 1) == 1) Widgets.DrawLightHighlight(row);
+            bool locked = WorkAutoAssigner.IsPawnLocked(p);
+            bool prev = locked;
+            string lbl = p.LabelShortCap + (p.story != null && !string.IsNullOrEmpty(p.story.TitleShortCap) ? $" ({p.story.TitleShortCap})" : "");
+            Widgets.CheckboxLabeled(row, lbl, ref locked);
+            if (locked != prev)
+            {
+                WorkAutoAssigner.SetPawnLocked(p, locked);
+            }
+        }
+        Widgets.EndScrollView();
+    }
+
+    private void DrawWorkTypeColumn(Rect rect)
+    {
+        Widgets.DrawMenuSection(rect);
+        Rect inner = rect.ContractedBy(6f);
+
+        Text.Font = GameFont.Small;
+        Text.Anchor = TextAnchor.MiddleLeft;
+        GUI.color = new Color(0.75f, 0.88f, 1f);
+        Widgets.Label(new Rect(inner.x, inner.y, inner.width, 22f),
+            WorkAutoAssigner.Tr("RimTurbo_Locks_ColWorks", "Work Columns (global)"));
+        GUI.color = Color.white;
+
+        List<WorkTypeDef> allDefs = DefDatabase<WorkTypeDef>.AllDefsListForReading;
+        var visible = new List<WorkTypeDef>(allDefs.Count);
+        for (int i = 0; i < allDefs.Count; i++)
+        {
+            WorkTypeDef w = allDefs[i];
+            if (w != null && w.visible) visible.Add(w);
+        }
+        visible.Sort((a, b) => b.naturalPriority.CompareTo(a.naturalPriority));
+
+        Rect listRect = new Rect(inner.x, inner.y + 26f, inner.width, inner.height - 26f);
+        float rowH = 26f;
+        Rect viewRect = new Rect(0f, 0f, listRect.width - 16f, Math.Max(listRect.height, visible.Count * rowH));
+        Widgets.BeginScrollView(listRect, ref _scrollWorks, viewRect);
+        for (int i = 0; i < visible.Count; i++)
+        {
+            WorkTypeDef w = visible[i];
+            Rect row = new Rect(0f, i * rowH, viewRect.width, rowH - 2f);
+            if ((i & 1) == 1) Widgets.DrawLightHighlight(row);
+            bool locked = WorkAutoAssigner.IsWorkTypeLocked(w);
+            bool prev = locked;
+            string lbl = !string.IsNullOrEmpty(w.labelShort) ? w.labelShort.CapitalizeFirst() : w.defName;
+            Widgets.CheckboxLabeled(row, lbl, ref locked);
+            if (locked != prev)
+            {
+                WorkAutoAssigner.SetWorkTypeLocked(w, locked);
+            }
+        }
+        Widgets.EndScrollView();
     }
 }

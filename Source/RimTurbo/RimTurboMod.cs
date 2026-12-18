@@ -119,16 +119,17 @@ public static class RimTurboStartup
             RimTurboMod.ApplyOptimizationPatches(harmony);
         }
 
-        // Unobtrusive post-update changelog letter (UI only, independent of the optimization master switch).
+        // Unobtrusive post-update changelog letter & zero-idle Lag Inspector (UI only, independent of the optimization master switch).
         if (harmony != null && (RimTurboMod.BenchMode == null || RimTurboMod.BenchMode == "edgecases"))
         {
             try
             {
                 ChangelogNotifier.Install(harmony);
+                LagInspector.Install(harmony);
             }
             catch (Exception ex)
             {
-                Log.Error($"[RimTurbo 1.7] Failed to install module ChangelogNotifier: {ex}");
+                Log.Error($"[RimTurbo 1.7] Failed to install UI module ChangelogNotifier/LagInspector: {ex}");
             }
         }
 

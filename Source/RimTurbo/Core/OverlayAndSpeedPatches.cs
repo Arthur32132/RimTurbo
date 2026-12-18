@@ -28,10 +28,22 @@ public static class OverlayAndSpeedPatches
     private static int _lastOverlayFrames;
     private static float _displayTps;
     private static float _displayFps;
+    private static string _cachedOverlayText;
+    private static float _cachedOverlayWidth;
+    private static bool _cachedOverlayOpt;
+    private static bool _cachedOverlayCompact;
+    private static int _cachedOverlayPawns = -1;
+    private static LoadedLanguage _cachedOverlayLang;
+    private static bool _overlayPointerDown;
+    private static bool _overlayDragging;
+    private static Vector2 _overlayPressMousePos;
+    private static Vector2 _overlayDragOffset;
+    private static readonly Func<string> OverlayTipGetter = BuildOverlayTooltip;
     [ThreadStatic]
     private static int _clampVisualTickRateDepth;
     internal static bool ForceOverlayInTest;
     internal static string LastRenderedOverlayText;
+    internal static Vector2 LastRenderedOverlayDeviceCenter = new(-1f, -1f);
 
     private static MethodInfo _miDrawColonist;
     private static MethodInfo _miDrawIcons;
@@ -313,6 +325,10 @@ public static class OverlayAndSpeedPatches
         _lastOverlayTimestamp = 0L;
         _lastOverlayTicks = 0;
         _lastOverlayFrames = 0;
+        _cachedOverlayText = null;
+        _overlayPointerDown = false;
+        _overlayDragging = false;
+        LastRenderedOverlayDeviceCenter = new Vector2(-1f, -1f);
         _externalBarPatchesResolved = false;
         _lastExternalPatchCheckFrame = -1000;
     }
@@ -2393,18 +2409,93 @@ public static class OverlayAndSpeedPatches
         }
     }
 
+    private static string BuildOverlayTooltip() => WorkAutoAssigner.Tr(
+        "RimTurbo_Overlay_Tip",
+        "RimTurbo Live Monitor\n\nLeft-click: Open Lag Inspector\nDrag (LMB): Move overlay anywhere\nRight-click: Compact mode / Reset position / Settings");
+
+    private static void OpenOverlayContextMenu()
+    {
+        RimTurboSettings s = RimTurboMod.Settings;
+        if (s == null) return;
+        string onStr = WorkAutoAssigner.Tr("RimTurbo_CB_StateOn", "ON");
+        string offStr = WorkAutoAssigner.Tr("RimTurbo_CB_StateOff", "OFF");
+
+        var opts = new List<FloatMenuOption>(5)
+        {
+            new FloatMenuOption(
+                WorkAutoAssigner.Tr("RimTurbo_Settings_OpenLagInspector", "Open Lag Inspector"),
+                UI.LagInspector.OpenWindow),
+            new FloatMenuOption(
+                WorkAutoAssigner.TrFmt("RimTurbo_Overlay_MenuCompact", "Compact Mode: {0}", s.compactTpsOverlay ? onStr : offStr),
+                () =>
+                {
+                    s.compactTpsOverlay = !s.compactTpsOverlay;
+                    _cachedOverlayText = null;
+                    PersistOverlaySettingsSafe();
+                })
+        };
+
+        if (s.tpsOverlayCustomPos)
+        {
+            opts.Add(new FloatMenuOption(
+                WorkAutoAssigner.Tr("RimTurbo_Settings_OverlayResetPos", "Reset TPS Overlay Position (Dock Bottom-Right)"),
+                () =>
+                {
+                    s.tpsOverlayCustomPos = false;
+                    s.tpsOverlayPosX = -1f;
+                    s.tpsOverlayPosY = -1f;
+                    PersistOverlaySettingsSafe();
+                }));
+        }
+
+        opts.Add(new FloatMenuOption(
+            WorkAutoAssigner.Tr("RimTurbo_Changelog_OpenSettings", "Mod settings"),
+            () =>
+            {
+                Mod rtMod = LoadedModManager.GetMod<RimTurboMod>();
+                if (rtMod != null) Find.WindowStack.Add(new Dialog_ModSettings(rtMod));
+            }));
+
+        opts.Add(new FloatMenuOption(
+            WorkAutoAssigner.Tr("RimTurbo_Overlay_MenuHide", "Hide TPS Overlay"),
+            () =>
+            {
+                s.showTpsOverlay = false;
+                PersistOverlaySettingsSafe();
+            }));
+
+        Find.WindowStack.Add(new FloatMenu(opts));
+    }
+
+    private static void PersistOverlaySettingsSafe()
+    {
+        try
+        {
+            if (RimTurboMod.Settings?.Mod?.Content != null)
+            {
+                RimTurboMod.Settings.Write();
+            }
+        }
+        catch
+        {
+        }
+    }
+
     public static void DoTpsOverlayPostfix(float leftX, float width, ref float curBaseY)
     {
-        if ((RimTurboMod.BenchMode != null && !ForceOverlayInTest) || !RimTurboMod.Settings.showTpsOverlay) return;
+        RimTurboSettings s = RimTurboMod.Settings;
+        if ((RimTurboMod.BenchMode != null && !ForceOverlayInTest) || s == null || !s.showTpsOverlay) return;
         TickManager tm = Find.TickManager;
         if (tm == null) return;
 
+        bool refreshedMetrics = false;
         long now = Stopwatch.GetTimestamp();
         if (_lastOverlayTimestamp == 0L || tm.TicksGame < _lastOverlayTicks)
         {
             _lastOverlayTimestamp = now;
             _lastOverlayTicks = tm.TicksGame;
             _lastOverlayFrames = Time.frameCount;
+            refreshedMetrics = true;
         }
         else
         {
@@ -2416,31 +2507,164 @@ public static class OverlayAndSpeedPatches
                 _lastOverlayTimestamp = now;
                 _lastOverlayTicks = tm.TicksGame;
                 _lastOverlayFrames = Time.frameCount;
+                refreshedMetrics = true;
             }
         }
 
         int pawns = Find.CurrentMap?.mapPawns?.AllPawnsSpawnedCount ?? 0;
-        float meanMs = tm.MeanTickTime;
-        string status = RimTurboMod.Settings.enableOptimizations
-            ? WorkAutoAssigner.Tr("RimTurbo_Overlay_On", "RimTurbo ON")
-            : WorkAutoAssigner.Tr("RimTurbo_Overlay_Off", "RimTurbo OFF");
-        string label = WorkAutoAssigner.TrFmt(
-            "RimTurbo_Overlay_Format",
-            "{0} | TPS: {1} ({2}ms) | FPS: {3} | Pawns: {4}",
-            status,
-            _displayTps.ToString("F0"),
-            meanMs.ToString("F2"),
-            _displayFps.ToString("F0"),
-            pawns);
+        LoadedLanguage curLang = LanguageDatabase.activeLanguage;
+        if (refreshedMetrics ||
+            _cachedOverlayText == null ||
+            LastRenderedOverlayText == null ||
+            _cachedOverlayOpt != s.enableOptimizations ||
+            _cachedOverlayCompact != s.compactTpsOverlay ||
+            _cachedOverlayPawns != pawns ||
+            !ReferenceEquals(_cachedOverlayLang, curLang))
+        {
+            _cachedOverlayOpt = s.enableOptimizations;
+            _cachedOverlayCompact = s.compactTpsOverlay;
+            _cachedOverlayPawns = pawns;
+            _cachedOverlayLang = curLang;
+
+            if (s.compactTpsOverlay)
+            {
+                _cachedOverlayText = WorkAutoAssigner.TrFmt(
+                    "RimTurbo_Overlay_CompactFormat",
+                    "{0} TPS | {1} FPS",
+                    _displayTps.ToString("F0"),
+                    _displayFps.ToString("F0"));
+            }
+            else
+            {
+                float meanMs = tm.MeanTickTime;
+                string status = s.enableOptimizations
+                    ? WorkAutoAssigner.Tr("RimTurbo_Overlay_On", "RimTurbo ON")
+                    : WorkAutoAssigner.Tr("RimTurbo_Overlay_Off", "RimTurbo OFF");
+                _cachedOverlayText = WorkAutoAssigner.TrFmt(
+                    "RimTurbo_Overlay_Format",
+                    "{0} | TPS: {1} ({2}ms) | FPS: {3} | Pawns: {4}",
+                    status,
+                    _displayTps.ToString("F0"),
+                    meanMs.ToString("F2"),
+                    _displayFps.ToString("F0"),
+                    pawns);
+            }
+
+            GameFont prevF = Text.Font;
+            Text.Font = GameFont.Tiny;
+            _cachedOverlayWidth = Mathf.Ceil(Text.CalcSize(_cachedOverlayText).x) + 14f;
+            Text.Font = prevF;
+        }
+
+        string label = _cachedOverlayText;
         LastRenderedOverlayText = label;
 
+        float pillW = Mathf.Clamp(_cachedOverlayWidth, 96f, Mathf.Max(220f, Verse.UI.screenWidth - 16f));
+        float pillH = 22f;
+        Rect drawRect;
+        if (s.tpsOverlayCustomPos && s.tpsOverlayPosX >= 0f && s.tpsOverlayPosY >= 0f)
+        {
+            float clampedX = Mathf.Clamp(s.tpsOverlayPosX, 4f, Mathf.Max(4f, Verse.UI.screenWidth - pillW - 4f));
+            float clampedY = Mathf.Clamp(s.tpsOverlayPosY, 4f, Mathf.Max(4f, Verse.UI.screenHeight - pillH - 4f));
+            drawRect = new Rect(clampedX, clampedY, pillW, pillH);
+        }
+        else
+        {
+            float rightEdge = leftX + width - 6f;
+            drawRect = new Rect(Mathf.Max(4f, rightEdge - pillW), curBaseY - pillH, pillW, pillH);
+            curBaseY -= pillH;
+        }
+
+        Event ev = Event.current;
+        if (ev != null)
+        {
+            EventType et = ev.type;
+            if (et == EventType.Repaint)
+            {
+                var guiBackend = UnityStubs.Gui.GuiBackend.Current;
+                LastRenderedOverlayDeviceCenter = guiBackend != null
+                    ? guiBackend.GuiToDevicePoint(drawRect.center)
+                    : drawRect.center;
+            }
+            else if (et == EventType.MouseDown && Mouse.IsOver(drawRect))
+            {
+                if (ev.button == 0)
+                {
+                    _overlayPointerDown = true;
+                    _overlayDragging = false;
+                    _overlayPressMousePos = ev.mousePosition;
+                    _overlayDragOffset = ev.mousePosition - new Vector2(drawRect.x, drawRect.y);
+                    ev.Use();
+                }
+                else if (ev.button == 1)
+                {
+                    Verse.Sound.SoundStarter.PlayOneShotOnCamera(SoundDefOf.Tick_Tiny);
+                    OpenOverlayContextMenu();
+                    ev.Use();
+                }
+            }
+            else if (et == EventType.MouseDrag && _overlayPointerDown && ev.button == 0)
+            {
+                if (!_overlayDragging && Vector2.Distance(ev.mousePosition, _overlayPressMousePos) >= 5f)
+                {
+                    _overlayDragging = true;
+                    s.tpsOverlayCustomPos = true;
+                }
+                if (_overlayDragging)
+                {
+                    s.tpsOverlayPosX = Mathf.Clamp(ev.mousePosition.x - _overlayDragOffset.x, 4f, Mathf.Max(4f, Verse.UI.screenWidth - pillW - 4f));
+                    s.tpsOverlayPosY = Mathf.Clamp(ev.mousePosition.y - _overlayDragOffset.y, 4f, Mathf.Max(4f, Verse.UI.screenHeight - pillH - 4f));
+                    drawRect.x = s.tpsOverlayPosX;
+                    drawRect.y = s.tpsOverlayPosY;
+                }
+                ev.Use();
+            }
+            else if (et == EventType.MouseUp && _overlayPointerDown && ev.button == 0)
+            {
+                bool wasDragging = _overlayDragging;
+                _overlayPointerDown = false;
+                _overlayDragging = false;
+                if (wasDragging)
+                {
+                    PersistOverlaySettingsSafe();
+                }
+                else if (Mouse.IsOver(drawRect))
+                {
+                    Verse.Sound.SoundStarter.PlayOneShotOnCamera(SoundDefOf.Tick_Tiny);
+                    UI.LagInspector.OpenWindow();
+                }
+                ev.Use();
+            }
+        }
+
+        bool hovered = Mouse.IsOver(drawRect);
+        if (s.tpsOverlayCustomPos || hovered || _overlayDragging)
+        {
+            Color bg = (hovered || _overlayDragging)
+                ? new Color(0.14f, 0.20f, 0.28f, 0.88f)
+                : new Color(0.08f, 0.10f, 0.13f, 0.72f);
+            Color border = (hovered || _overlayDragging)
+                ? new Color(0.55f, 0.76f, 0.96f, 0.85f)
+                : new Color(0.32f, 0.36f, 0.42f, 0.55f);
+            Widgets.DrawBoxSolidWithOutline(drawRect, bg, border);
+        }
+
+        if (hovered && !_overlayDragging)
+        {
+            TooltipHandler.TipRegion(drawRect, OverlayTipGetter, 14600895);
+        }
+
+        GameFont prevFont = Text.Font;
+        TextAnchor prevAnchor = Text.Anchor;
+        bool prevWrap = Text.WordWrap;
         Text.Font = GameFont.Tiny;
-        Text.Anchor = TextAnchor.MiddleRight;
-        Rect rect = new Rect(leftX - 160f, curBaseY - 22f, width + 154f, 22f);
-        Widgets.Label(rect, label);
-        Text.Anchor = TextAnchor.UpperLeft;
-        Text.Font = GameFont.Small;
-        curBaseY -= 22f;
+        Text.Anchor = s.tpsOverlayCustomPos ? TextAnchor.MiddleCenter : TextAnchor.MiddleRight;
+        Text.WordWrap = false;
+        Rect textRect = s.tpsOverlayCustomPos ? drawRect : new Rect(drawRect.x, drawRect.y, drawRect.width - 4f, drawRect.height);
+        Widgets.Label(textRect, label);
+        Text.WordWrap = prevWrap;
+        Text.Anchor = prevAnchor;
+        Text.Font = prevFont;
     }
 
     [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "curPawnIndex")]
