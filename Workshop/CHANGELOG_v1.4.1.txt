@@ -5,21 +5,21 @@ v1.4.1 — Исправление вылета с ISEKAI RPG Leveling, топо�
 • Ускорение и плавность на негибридных многоядерных процессорах (Intel 8–11 поколений вроде i9-10850K и AMD Ryzen): пул воркеров теперь автоматически определяет физические ядра без дублей SMT в рамках одного домена кэша L3, не вытесняет главный поток игры и не создаёт лишних GC-аллокаций при откате на главный поток в тяжёлых сборках модов.
 • Группировка портретов панели колонистов теперь работает одновременно с Vehicle Framework (включая экипажи внутри машин и воздушных шаттлов), Useful Marks и другими UI-аддонами, корректно сворачивает вкладки в небольших колониях (до 24 пешек) и показывает понятную подсказку в настройках только при активном моде полной замены верхней панели.
 • Исправлено замирание и исчезновение дождя, снега, метелей, песчаных бурь и шейдерной анимации воды при включённом снятии лимита TPS на 4-й скорости, а также «проглатывание» автозамедления игры при срывах/событиях и одновременное выскакивание разных писем справа в один кадр.
-• Письмо «Что нового» больше не появляется повторно при каждой загрузке сейва, если оставить его неоткрытым в колонке писем справа.
-• Проведён полный аудит совместимости с Harmony (включая патч наследников и generic-типов), многопоточности, кэшей и квестов; сборка проверена 73/73 автотестами на RU / EN / ZH и живым стресс-тестом на сборке из 38 модов (0 ошибок).
+• Письмо «Что нового» больше не появляется повторно при каждой загрузке сейва, если оставить его неоткрытым в колонке писем справа; кроме того, старые сохранения v1.3.x теперь автоматически очищаются от служебного тестового компонента ProbeMapComponent42, чтобы удаление RimTurbo посреди кампании проходило без единого предупреждения в логе.
+• Проведён полный аудит совместимости с Harmony (включая патч наследников, generic-типов и новые 1.7 моды Nexave's / Smart Colony Groups), многопоточности, кэшей и квестов; сборка проверена 73/73 автотестами на RU / EN / ZH и живыми тестами на реальных сохранениях и сборке из 56 модов с Combat Extended (0 ошибок).
 
 [EN]
 • Fixed the critical v1.4.0 save-load crash ("unrecoverable error" / StackOverflowException) with ISEKAI RPG Leveling and modded item holders, plus instant live durability updates for Forge refinement / rune socketing (LiveMaxHitPoints) and live stat refreshes while paused (Character Editor).
 • Smoother multi-core scaling on non-hybrid CPUs (Intel 8th–11th Gen such as i9-10850K and AMD Ryzen): worker threads now bind strictly to physical cores (avoiding SMT sibling contention within a single L3 cache domain), run at balanced priority without starving the main thread, and eliminate worker-deferral GC allocations in heavy modpacks.
 • Colonist Bar Portrait Grouping now stays active alongside Vehicle Framework (including boarded vehicle and aerial shuttle crews), Useful Marks, and non-overhaul UI mods, works properly on colonies with 24 or fewer pawns, and displays a clear notice in Mod Settings only when a full colonist-bar overhaul mod is active.
 • Fixed rain, snow, blizzards, sandstorms, and animated water shaders freezing or disappearing on Uncapped Speed 4, and prevented Uncapped Speed 4 multi-hundred-tick frames from swallowing forced event slowdowns or popping separate letters onto the screen simultaneously.
-• Fixed the post-update "What's new" letter reappearing on reload when left unopened in the letter stack.
-• Deep Harmony (`ReflectedType` / generic-type patches), IL auditor, spatial cache, and quest hardening — verified across 73/73 in-engine automated tests (EN / RU / ZH) and live 38-mod stress testing (0 errors).
+• Fixed the post-update "What's new" letter reappearing on reload when left unopened in the letter stack, and added automatic cleanup of a harmless legacy test MapComponent (ProbeMapComponent42) from older v1.3.x saves so removing RimTurbo mid-campaign produces zero log warnings.
+• Deep Harmony (`ReflectedType` / generic-type patches & 1.7 Nexave's / Smart Colony Groups detection), IL auditor, spatial cache, and quest hardening — verified across 73/73 in-engine automated tests (EN / RU / ZH), real campaign saves, and live 56-mod Combat Extended collection stress testing (0 errors).
 
 [ZH]
 • 修复了 v1.4.0 与 ISEKAI RPG Leveling（异世界升级）或模组容器搭配时读档崩溃（“unrecoverable error” / StackOverflowException 无限递归栈溢出）的问题，并确保锻造强化/符文镶嵌后的实时最大耐久（LiveMaxHitPoints）及暂停时修改属性（Character Editor）立即刷新。
 • 大幅改善非大小核多核 CPU（Intel 8–11 代如 i9-10850K 与 AMD 锐龙 Ryzen）的流畅度：线程池现可自动识别物理核心（避开 SMT 超线程争抢并限制在同一 L3 缓存域内），降低后台抢占，并消除了大型模组包中工作线程回退主线程产生的额外 GC 内存分配。
 • 殖民者栏头像分组现可与载具框架（Vehicle Framework，含车内及空中载具乘员）、Useful Marks 等界面模组同时生效，修复了 24 人及以下殖民地点击分组无效的问题，且仅在检测到真正重做顶栏的模组时在设置界面给出提示。
 • 修复了解除 4 档速度上限后雨、雪、暴风雪、沙尘暴及水面着色器动画卡死或消失的问题，并防止 4 档极速单帧连跑吞掉事件强制减速或将先后发生的信件合并在同一帧同时弹出。
-• 修复了未打开右侧“更新内容”信件时每次读档都会重复弹出的问题。
-• 完成 Harmony 继承/泛型补丁识别、线程安全审计器、空间缓存与任务系统的深度加固——通过 73/73 项引擎内自动化测试（EN / RU / ZH）与 38 模组实战压力测试（0 报错）。
+• 修复了未打开右侧“更新内容”信件时每次读档都会重复弹出的问题，并自动清理旧版 v1.3.x 存档中残留的内部测试组件（ProbeMapComponent42），确保中途卸载 RimTurbo 零报错。
+• 完成 Harmony 继承/泛型补丁与 1.7 新版 Colony Groups 识别、线程安全审计器、空间缓存与任务系统的深度加固——通过 73/73 项引擎内自动化测试（EN / RU / ZH）、真实存档及含 Combat Extended 在内的 56 模组实战测试（0 报错）。

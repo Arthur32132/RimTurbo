@@ -268,6 +268,8 @@ public static class ColonistBarGrouping
     private const int ExternalPatchRecheckIntervalFrames = 120;
     private static MethodInfo _miCheckRecacheEntries;
     private static MethodInfo _miColonistBarOnGui;
+    private static MethodInfo _miDrawGroupFrame;
+    private static MethodInfo _miCalcDrawLocs;
     private static MethodInfo _miReorder;
     private static MethodInfo _miScenEdit;
     private static int _lastExternalPatchCheckFrame = -1000;
@@ -339,14 +341,37 @@ public static class ColonistBarGrouping
         }
     }
 
+    private static string ResolveExternalOwnerDisplayName(string harmonyOwner, MethodInfo patchMethod)
+    {
+        Assembly asm = patchMethod?.DeclaringType?.Assembly;
+        if (asm != null && LoadedModManager.RunningModsListForReading != null)
+        {
+            List<ModContentPack> mods = LoadedModManager.RunningModsListForReading;
+            for (int i = 0; i < mods.Count; i++)
+            {
+                ModContentPack mc = mods[i];
+                if (mc?.assemblies?.loadedAssemblies == null) continue;
+                if (string.Equals(mc.PackageId, "rimturbo.perf17", StringComparison.OrdinalIgnoreCase)) continue;
+                if (mc.assemblies.loadedAssemblies.Contains(asm) && !string.IsNullOrWhiteSpace(mc.Name))
+                {
+                    return mc.Name;
+                }
+            }
+        }
+        return harmonyOwner;
+    }
+
     private static string DetectExternalBarOverhaulOwner()
     {
-        // 1. Known full ColonistBar replacement mods
+        // 1. Known full ColonistBar replacement / grouping overhaul mods
         if (ModsConfig.IsActive("derekbickley.ltocolonygroupsfinal")) return "[LTO] Colony Groups";
+        if (ModsConfig.IsActive("gurkasalladkrafta.wonderfulgroups")) return "Smart Colony Groups";
+        if (ModsConfig.IsActive("nexave.colonygroups")) return "Nexave's Colony Groups";
+        if (ModsConfig.IsActive("veltaris.colonistbar")) return "AV Colonist Bar";
         if (ModsConfig.IsActive("owlchemist.owlscolonistbar")) return "Owl's Colonist Bar";
         if (ModsConfig.IsActive("killface.colonistbarkf")) return "Colonist Bar KF";
 
-        // 2. Check CheckRecacheEntries for external bool-returning Prefixes or non-VehicleFramework Transpilers
+        // 2. Check CheckRecacheEntries for external bool-returning Prefixes, Postfixes (bar entry reorganizers), or non-VehicleFramework Transpilers
         if (_miCheckRecacheEntries != null)
         {
             Patches info = Harmony.GetPatchInfo(_miCheckRecacheEntries);
@@ -359,7 +384,18 @@ public static class ColonistBarGrouping
                         Patch p = info.Prefixes[i];
                         if (p != null && p.owner != "rimturbo.perf17" && p.PatchMethod?.ReturnType == typeof(bool))
                         {
-                            return p.owner;
+                            return ResolveExternalOwnerDisplayName(p.owner, p.PatchMethod);
+                        }
+                    }
+                }
+                if (info.Postfixes != null)
+                {
+                    for (int i = 0; i < info.Postfixes.Count; i++)
+                    {
+                        Patch p = info.Postfixes[i];
+                        if (p != null && p.owner != "rimturbo.perf17")
+                        {
+                            return ResolveExternalOwnerDisplayName(p.owner, p.PatchMethod);
                         }
                     }
                 }
@@ -375,7 +411,7 @@ public static class ColonistBarGrouping
                             EnsureVehicleFrameworkHooks();
                             if (_vehicleRecacheLocal != null) continue;
                         }
-                        return p.owner;
+                        return ResolveExternalOwnerDisplayName(p.owner, p.PatchMethod);
                     }
                 }
             }
@@ -393,12 +429,50 @@ public static class ColonistBarGrouping
                     Patch p = guiInfo.Prefixes[i];
                     if (p != null && p.owner != "rimturbo.perf17" && p.PatchMethod?.ReturnType == typeof(bool))
                     {
-                        return p.owner;
+                        return ResolveExternalOwnerDisplayName(p.owner, p.PatchMethod);
                     }
                 }
             }
         }
 
+        // 4. Check DrawGroupFrame & CalculateDrawLocs for external bool-returning Prefixes or Transpilers (custom group-frame / bar-layout replacements)
+        // (Portrait-only mods like CM Color Coded Mood Bar, UsefulColonistBar, Pawn Badge, and Job In Bar never patch these!)
+        string groupFrameOwner = DetectReplacingPatchOwner(_miDrawGroupFrame);
+        if (groupFrameOwner != null) return groupFrameOwner;
+
+        string calcLocsOwner = DetectReplacingPatchOwner(_miCalcDrawLocs);
+        if (calcLocsOwner != null) return calcLocsOwner;
+
+        return null;
+    }
+
+    private static string DetectReplacingPatchOwner(MethodInfo target)
+    {
+        if (target == null) return null;
+        Patches info = Harmony.GetPatchInfo(target);
+        if (info == null) return null;
+        if (info.Prefixes != null)
+        {
+            for (int i = 0; i < info.Prefixes.Count; i++)
+            {
+                Patch p = info.Prefixes[i];
+                if (p != null && p.owner != "rimturbo.perf17" && p.PatchMethod?.ReturnType == typeof(bool))
+                {
+                    return ResolveExternalOwnerDisplayName(p.owner, p.PatchMethod);
+                }
+            }
+        }
+        if (info.Transpilers != null)
+        {
+            for (int i = 0; i < info.Transpilers.Count; i++)
+            {
+                Patch p = info.Transpilers[i];
+                if (p != null && p.owner != "rimturbo.perf17")
+                {
+                    return ResolveExternalOwnerDisplayName(p.owner, p.PatchMethod);
+                }
+            }
+        }
         return null;
     }
 
@@ -406,6 +480,8 @@ public static class ColonistBarGrouping
     {
         _miCheckRecacheEntries ??= AccessTools.Method(typeof(ColonistBar), "CheckRecacheEntries");
         _miColonistBarOnGui ??= AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.ColonistBarOnGUI));
+        _miDrawGroupFrame ??= AccessTools.Method(typeof(ColonistBarColonistDrawer), "DrawGroupFrame", new[] { typeof(int) });
+        _miCalcDrawLocs ??= AccessTools.Method(typeof(ColonistBarDrawLocsFinder), nameof(ColonistBarDrawLocsFinder.CalculateDrawLocs), new[] { typeof(List<Vector2>), typeof(float).MakeByRefType(), typeof(int) });
         _miReorder ??= AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.Reorder), new[] { typeof(int), typeof(int), typeof(int) });
         _miScenEdit ??= AccessTools.Method(typeof(ScenPart_ConfigPage_ConfigureStartingPawns), nameof(ScenPart_ConfigPage_ConfigureStartingPawns.DoEditInterface));
 

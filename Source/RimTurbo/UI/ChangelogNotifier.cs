@@ -64,6 +64,13 @@ public static class ChangelogNotifier
             AccessTools.Method(typeof(LetterStack), nameof(LetterStack.ExposeData)),
             prefix: new HarmonyMethod(typeof(ChangelogNotifier), nameof(LetterStackExposeDataPrefix)) { priority = Priority.First },
             finalizer: new HarmonyMethod(typeof(ChangelogNotifier), nameof(LetterStackExposeDataFinalizer)));
+        var mapFillComps = AccessTools.Method(typeof(Map), "FillComponents");
+        if (mapFillComps != null)
+        {
+            harmony.Patch(
+                mapFillComps,
+                postfix: new HarmonyMethod(typeof(ChangelogNotifier), nameof(MapFillComponentsPostfix)));
+        }
     }
 
     public static string CurrentVersion
@@ -280,6 +287,23 @@ public static class ChangelogNotifier
             _detachedForSave.Clear();
         }
         return __exception;
+    }
+
+    /// <summary>
+    /// Automatically purges any legacy v1.3.x ProbeMapComponent42 deserialized from older saves so the next
+    /// save/autosave writes a 100% pure vanilla .rws with zero RimTurbo classes.
+    /// </summary>
+    public static void MapFillComponentsPostfix(Map __instance)
+    {
+        List<MapComponent> comps = __instance?.components;
+        if (comps == null) return;
+        for (int i = comps.Count - 1; i >= 0; i--)
+        {
+            if (comps[i] is Benchmarks.BenchmarkRunner.ProbeMapComponent42)
+            {
+                comps.RemoveAt(i);
+            }
+        }
     }
 }
 

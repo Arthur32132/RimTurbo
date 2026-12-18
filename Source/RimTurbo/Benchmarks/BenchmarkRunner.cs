@@ -133,7 +133,7 @@ public static class BenchmarkRunner
     private static string _liveRuHudOn = "";
     private static string _liveRuHudOff = "";
 
-    private sealed class TestDeterministicCriticalAlert : Alert_Critical
+    private sealed class TestDeterministicCriticalAlert : Alert_CustomCritical
     {
         public bool ForceActive;
         public int ActiveUpdateCalls;
@@ -141,8 +141,10 @@ public static class BenchmarkRunner
 
         public TestDeterministicCriticalAlert()
         {
-            defaultLabel = "RimTurboTestCriticalAlert";
-            defaultExplanation = "RimTurbo deterministic critical alert regression probe.";
+            label = "RimTurboTestCriticalAlert";
+            explanation = "RimTurbo deterministic critical alert regression probe.";
+            defaultLabel = label;
+            defaultExplanation = explanation;
         }
 
         public override AlertReport GetReport()
@@ -17558,8 +17560,24 @@ public static class BenchmarkRunner
                         }
                     }
 
-                    ok73 = harmonyReflAndGenericOk && staleNeg1RecomputeOk && barSmallColonyAndCompatOk && weatherSpeed4WrapOk && midTickQuestRemoveShiftOk && speed4LetterBurstYieldOk;
-                    details73 = $"HarmonyReflGen={harmonyReflAndGenericOk}, StaleNeg1={staleNeg1RecomputeOk}, BarSmallAndCompat={barSmallColonyAndCompatOk}, WeatherUvWrap={weatherSpeed4WrapOk}, MidTickQuestShift={midTickQuestRemoveShiftOk}, Speed4LetterYield={speed4LetterBurstYieldOk}";
+                    // 73g. 100% Save-Hygiene Guard: Zero auto-instantiated MapComponent/WorldComponent/GameComponent/Alert in RimTurbo.dll + automatic legacy ProbeMapComponent42 self-healing
+                    Assembly rtAsm73 = typeof(RimTurboMod).Assembly;
+                    bool zeroAutoMapComps = !typeof(MapComponent).AllSubclassesNonAbstract()
+                        .Any(t => t.Assembly == rtAsm73 && !typeof(CustomMapComponent).IsAssignableFrom(t));
+                    bool zeroAutoWorldComps = !typeof(RimWorld.Planet.WorldComponent).AllSubclassesNonAbstract()
+                        .Any(t => t.Assembly == rtAsm73);
+                    bool zeroAutoGameComps = !typeof(GameComponent).AllSubclassesNonAbstract()
+                        .Any(t => t.Assembly == rtAsm73);
+                    bool zeroAutoAlerts = !typeof(Alert).AllLeafSubclasses()
+                        .Any(t => t.Assembly == rtAsm73 && !typeof(Alert_Custom).IsAssignableFrom(t) && !typeof(Alert_CustomCritical).IsAssignableFrom(t));
+                    var legacyComp73 = new ProbeMapComponent42(map);
+                    map.components.Add(legacyComp73);
+                    ChangelogNotifier.MapFillComponentsPostfix(map);
+                    bool legacySelfHealed = !map.components.Contains(legacyComp73);
+                    bool saveHygieneOk = zeroAutoMapComps && zeroAutoWorldComps && zeroAutoGameComps && zeroAutoAlerts && legacySelfHealed;
+
+                    ok73 = harmonyReflAndGenericOk && staleNeg1RecomputeOk && barSmallColonyAndCompatOk && weatherSpeed4WrapOk && midTickQuestRemoveShiftOk && speed4LetterBurstYieldOk && saveHygieneOk;
+                    details73 = $"HarmonyReflGen={harmonyReflAndGenericOk}, StaleNeg1={staleNeg1RecomputeOk}, BarSmallAndCompat={barSmallColonyAndCompatOk}, WeatherUvWrap={weatherSpeed4WrapOk}, MidTickQuestShift={midTickQuestRemoveShiftOk}, Speed4LetterYield={speed4LetterBurstYieldOk}, SaveHygiene={saveHygieneOk}";
                 }
                 finally
                 {
@@ -18495,7 +18513,7 @@ public static class BenchmarkRunner
     private static int _extInnerWorldPawnGCCritHits42;
     private static int _extInnerWorldPathRecalcHits42;
 
-    private sealed class ProbeMapComponent42 : MapComponent
+    internal sealed class ProbeMapComponent42 : CustomMapComponent
     {
         public int Ticks;
         public ProbeMapComponent42(Map map) : base(map) { }
