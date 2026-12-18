@@ -106,6 +106,7 @@ internal static class WorkerThreadSafetyAuditor
         null);
     private static volatile bool _trainableDefsPrewarmed;
     private static volatile bool _specialThingFilterWorkersPrewarmed;
+    private static volatile bool _bodyDefPartTablesPrewarmed;
 
     internal static void EnsureReadOnlyVanillaTablesPrewarmed()
     {
@@ -143,6 +144,38 @@ internal static class WorkerThreadSafetyAuditor
                 _specialThingFilterWorkersPrewarmed = false;
             }
         }
+        if (!_bodyDefPartTablesPrewarmed)
+        {
+            try
+            {
+                List<BodyDef> bodies = DefDatabase<BodyDef>.AllDefsListForReading;
+                List<BodyPartTagDef> tags = DefDatabase<BodyPartTagDef>.AllDefsListForReading;
+                List<BodyPartDef> partDefs = DefDatabase<BodyPartDef>.AllDefsListForReading;
+                if (bodies != null && bodies.Count > 0 && tags != null && partDefs != null)
+                {
+                    for (int bi = 0; bi < bodies.Count; bi++)
+                    {
+                        BodyDef bd = bodies[bi];
+                        if (bd == null) continue;
+                        for (int ti = 0; ti < tags.Count; ti++)
+                        {
+                            BodyPartTagDef tag = tags[ti];
+                            if (tag != null) _ = bd.GetPartsWithTag(tag);
+                        }
+                        for (int pi = 0; pi < partDefs.Count; pi++)
+                        {
+                            BodyPartDef pd = partDefs[pi];
+                            if (pd != null) _ = bd.GetPartsWithDef(pd);
+                        }
+                    }
+                    _bodyDefPartTablesPrewarmed = true;
+                }
+            }
+            catch
+            {
+                _bodyDefPartTablesPrewarmed = false;
+            }
+        }
     }
 
     static WorkerThreadSafetyAuditor()
@@ -163,6 +196,19 @@ internal static class WorkerThreadSafetyAuditor
         }
     }
 
+    private const int GroupTrivialHolders = 0;
+    private const int GroupJobEndableGetActor = 1;
+    private const int GroupBuildableDriverRect = 2;
+    private const int GroupPreceptRoleIsAssigned = 3;
+    private const int GroupBillGiverUsable = 4;
+    private const int HolderGroupCount = 5;
+
+    private static readonly object HolderVerificationLock = new();
+    private static int _activeVerificationMask;
+    private static int _currentHypothesesUsed;
+    private static int _provisionalTrueMask;
+    private static readonly int[] ProvisionalDeps = new int[HolderGroupCount];
+
     private static volatile int _trivialHolderGettersState; // 0 = unknown, 1 = safe, -1 = unsafe
     private static volatile int _jobEndableGetActorState;   // 0 = unknown, 1 = safe, -1 = unsafe
     private static volatile int _buildableDriverRectState;  // 0 = unknown, 1 = safe, -1 = unsafe
@@ -176,11 +222,20 @@ internal static class WorkerThreadSafetyAuditor
         SafeToilPredicateMethodCache.Clear();
         SafeSpecialThingFilterWorkerCache.Clear();
         RejectReasonCache.Clear();
-        _trivialHolderGettersState = 0;
-        _jobEndableGetActorState = 0;
-        _buildableDriverRectState = 0;
-        _preceptRoleIsAssignedState = 0;
-        _billGiverUsableState = 0;
+        lock (HolderVerificationLock)
+        {
+            _trivialHolderGettersState = 0;
+            _jobEndableGetActorState = 0;
+            _buildableDriverRectState = 0;
+            _preceptRoleIsAssignedState = 0;
+            _billGiverUsableState = 0;
+            if (_activeVerificationMask == 0)
+            {
+                _provisionalTrueMask = 0;
+                Array.Clear(ProvisionalDeps, 0, HolderGroupCount);
+                _currentHypothesesUsed = 0;
+            }
+        }
         _knownLoadedModAssemblies = null;
     }
 
@@ -357,9 +412,30 @@ internal static class WorkerThreadSafetyAuditor
             null,
             new[] { typeof(Pawn) },
             null);
-        if (mCurrentState != null && mCurrentState.DeclaringType != typeof(ThoughtWorker))
+        if (mCurrentState != null)
         {
-            if (!AuditMethodForConcreteType(mCurrentState, workerType, out rejectReason)) return false;
+            if (ModCompatibility.HasExternalHarmonyPatch(mCurrentState))
+            {
+                rejectReason = "ExternalHarmonyPatch:ThoughtWorker.CurrentState";
+                return false;
+            }
+            if (mCurrentState.DeclaringType != typeof(ThoughtWorker) &&
+                !AuditMethodForConcreteType(mCurrentState, workerType, out rejectReason))
+            {
+                return false;
+            }
+        }
+
+        MethodInfo mPostProcessed = typeof(ThoughtWorker).GetMethod(
+            "PostProcessedState",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            null,
+            new[] { typeof(ThoughtState) },
+            null);
+        if (mPostProcessed != null && ModCompatibility.HasExternalHarmonyPatch(mPostProcessed))
+        {
+            rejectReason = "ExternalHarmonyPatch:ThoughtWorker.PostProcessedState";
+            return false;
         }
 
         MethodInfo mPostProcess = workerType.GetMethod(
@@ -368,9 +444,18 @@ internal static class WorkerThreadSafetyAuditor
             null,
             new[] { typeof(ThoughtState), typeof(Pawn) },
             null);
-        if (mPostProcess != null && mPostProcess.DeclaringType != typeof(ThoughtWorker))
+        if (mPostProcess != null)
         {
-            if (!AuditMethodForConcreteType(mPostProcess, workerType, out rejectReason)) return false;
+            if (ModCompatibility.HasExternalHarmonyPatch(mPostProcess))
+            {
+                rejectReason = "ExternalHarmonyPatch:ThoughtWorker.PostProcessState";
+                return false;
+            }
+            if (mPostProcess.DeclaringType != typeof(ThoughtWorker) &&
+                !AuditMethodForConcreteType(mPostProcess, workerType, out rejectReason))
+            {
+                return false;
+            }
         }
 
         MethodInfo mCurrentInternal = workerType.GetMethod(
@@ -422,10 +507,10 @@ internal static class WorkerThreadSafetyAuditor
                                          root.DeclaringType.IsSealed &&
                                          root.DeclaringType.Assembly == VanillaAsm &&
                                          root.DeclaringType.Name.StartsWith("<>c__DisplayClass", StringComparison.Ordinal);
-            var visited = new HashSet<MethodBase>();
-            var queue = new Queue<(MethodBase method, int depth)>();
-            queue.Enqueue((root, 0));
-            visited.Add(root);
+            var visited = new HashSet<(MethodBase method, bool nonVirtual)>();
+            var queue = new Queue<(MethodBase method, int depth, bool nonVirtual)>();
+            queue.Enqueue((root, 0, false));
+            visited.Add((root, false));
 
             while (queue.Count > 0)
             {
@@ -435,7 +520,7 @@ internal static class WorkerThreadSafetyAuditor
                     return false;
                 }
 
-                var (method, depth) = queue.Dequeue();
+                var (method, depth, nonVirtual) = queue.Dequeue();
                 if (IsForbiddenMethod(method, out rejectReason))
                 {
                     return false;
@@ -474,7 +559,8 @@ internal static class WorkerThreadSafetyAuditor
                 // Resolve concrete overrides for BOTH abstract AND non-abstract virtual template methods
                 // on the audited concrete ThoughtWorker / StatWorker / StatPart hierarchy (e.g. ThoughtWorker.PostProcessState,
                 // ThoughtWorker_Precept.ShouldHaveThought, StatPart_Curve.AppliesTo/CurveXGetter).
-                if (concreteSelfType != null && method.IsVirtual && !method.IsFinal && !decl.IsInterface && decl.IsAssignableFrom(concreteSelfType))
+                // Skip redirect when caller explicitly invoked `base.M(...)` via non-virtual `OpCodes.Call`!
+                if (!nonVirtual && concreteSelfType != null && method.IsVirtual && !method.IsFinal && !decl.IsInterface && decl.IsAssignableFrom(concreteSelfType))
                 {
                     ParameterInfo[] ps = method.GetParameters();
                     Type[] pTypes = new Type[ps.Length];
@@ -489,14 +575,14 @@ internal static class WorkerThreadSafetyAuditor
                     {
                         if (!ReferenceEquals(concreteImpl, method))
                         {
-                            if (visited.Add(concreteImpl))
+                            if (visited.Add((concreteImpl, false)))
                             {
                                 if (depth + 1 > maxDepth)
                                 {
                                     rejectReason = $"MaxDepthExceeded:{concreteImpl.DeclaringType.Name}.{concreteImpl.Name}";
                                     return false;
                                 }
-                                queue.Enqueue((concreteImpl, depth + 1));
+                                queue.Enqueue((concreteImpl, depth + 1, false));
                             }
                             continue;
                         }
@@ -545,9 +631,16 @@ internal static class WorkerThreadSafetyAuditor
                         break;
                     }
                 }
-                bool sawLdftnInMethod = false;
-                bool sawNonCacheDelegateSource = false;
-                bool sawForeignDelegateSource = false;
+                PreScanMethodDelegateSources(
+                    il,
+                    module,
+                    decl,
+                    typeGenArgs,
+                    methodGenArgs,
+                    allowAuditedClosureInvokeHere,
+                    out bool sawLdftnInMethod,
+                    out bool sawNonCacheDelegateSource,
+                    out bool sawForeignDelegateSource);
                 OpCode prevOp = OpCodes.Nop;
 
                 int offset = 0;
@@ -642,15 +735,34 @@ internal static class WorkerThreadSafetyAuditor
                             {
                                 loadedRootClosureDelegateField = true;
                             }
-                            if (fi != null && !fi.IsStatic && op == OpCodes.Stfld && fi.DeclaringType != null &&
-                                (typeof(JobDriver).IsAssignableFrom(fi.DeclaringType) ||
-                                 typeof(Toil).IsAssignableFrom(fi.DeclaringType) ||
-                                 (fi.DeclaringType == decl && decl.Name.StartsWith("<>c__DisplayClass", StringComparison.Ordinal))))
+                            if (fi != null && !fi.IsStatic && op == OpCodes.Stfld && fi.DeclaringType != null)
                             {
-                                // Stateful FailOn/EndCondition mutating JobDriver, Toil, or captured closure fields
-                                // (e.g. JobDriver_Lessontaking.waitingForTeacherTicks++) would double-increment when re-verified on Main Thread!
-                                rejectReason = $"StatefulJobDriverFieldWrite:{fi.DeclaringType.Name}.{fi.Name}";
-                                return false;
+                                Type fDecl = fi.DeclaringType;
+                                if (typeof(JobDriver).IsAssignableFrom(fDecl) ||
+                                    typeof(Toil).IsAssignableFrom(fDecl) ||
+                                    (fDecl == decl && decl.Name.StartsWith("<>c__DisplayClass", StringComparison.Ordinal)))
+                                {
+                                    // Stateful FailOn/EndCondition mutating JobDriver, Toil, or captured closure fields
+                                    // (e.g. JobDriver_Lessontaking.waitingForTeacherTicks++) would double-increment when re-verified on Main Thread!
+                                    rejectReason = $"StatefulJobDriverFieldWrite:{fDecl.Name}.{fi.Name}";
+                                    return false;
+                                }
+                                if (typeof(ThoughtWorker).IsAssignableFrom(fDecl) ||
+                                    typeof(StatWorker).IsAssignableFrom(fDecl) ||
+                                    typeof(StatPart).IsAssignableFrom(fDecl) ||
+                                    typeof(SpecialThingFilterWorker).IsAssignableFrom(fDecl))
+                                {
+                                    bool isIdempotentDefWorkerInit =
+                                        (fDecl == typeof(StatPart) && fi.Name == "parentStat" && method.DeclaringType == typeof(StatDef)) ||
+                                        (fDecl == typeof(StatWorker) && fi.Name == "stat" && method.DeclaringType == typeof(StatWorker) && method.Name == "InitSetStat") ||
+                                        (fDecl == typeof(ThoughtWorker) && fi.Name == "def" && method.DeclaringType == typeof(ThoughtDef)) ||
+                                        (fDecl == typeof(SpecialThingFilterWorker) && method.DeclaringType == typeof(SpecialThingFilterDef));
+                                    if (!isIdempotentDefWorkerInit)
+                                    {
+                                        rejectReason = $"SharedWorkerFieldWrite:{fDecl.Name}.{fi.Name}";
+                                        return false;
+                                    }
+                                }
                             }
                             if (fi != null && !fi.IsStatic && (op == OpCodes.Ldfld || op == OpCodes.Ldflda) && IsMutableInstanceScratchField(fi))
                             {
@@ -772,14 +884,15 @@ internal static class WorkerThreadSafetyAuditor
                                     !isAuditedInlineListAnyHelper &&
                                     !IsAuditedSafeBoundary(callee))
                                 {
-                                    if (visited.Add(callee))
+                                    bool calleeNonVirtual = op == OpCodes.Call;
+                                    if (visited.Add((callee, calleeNonVirtual)))
                                     {
                                         if (depth >= maxDepth)
                                         {
                                             rejectReason = $"MaxDepthExceeded:{calleeDecl.Name}.{callee.Name}";
                                             return false;
                                         }
-                                        queue.Enqueue((callee, depth + 1));
+                                        queue.Enqueue((callee, depth + 1, calleeNonVirtual));
                                     }
                                 }
                             }
@@ -865,12 +978,117 @@ internal static class WorkerThreadSafetyAuditor
         }
     }
 
+    private static void PreScanMethodDelegateSources(
+        byte[] il,
+        Module module,
+        Type decl,
+        Type[] typeGenArgs,
+        Type[] methodGenArgs,
+        bool allowAuditedClosureInvokeHere,
+        out bool sawLdftn,
+        out bool sawNonCacheDelegateSource,
+        out bool sawForeignDelegateSource)
+    {
+        sawLdftn = false;
+        sawNonCacheDelegateSource = false;
+        sawForeignDelegateSource = false;
+        int off = 0;
+        int len = il.Length;
+        while (off < len)
+        {
+            byte b = il[off++];
+            OpCode op;
+            if (b == 0xFE)
+            {
+                if (off >= len) return;
+                op = TwoByteOpCodes[il[off++]];
+            }
+            else
+            {
+                op = SingleByteOpCodes[b];
+            }
+            if (op == OpCodes.Ldelem_Ref)
+            {
+                // Conservative: keep tracking via field/method/array loads if array of delegates is ever accessed
+            }
+            switch (op.OperandType)
+            {
+                case OperandType.InlineNone: break;
+                case OperandType.ShortInlineBrTarget:
+                case OperandType.ShortInlineI:
+                case OperandType.ShortInlineVar: off += 1; break;
+                case OperandType.InlineVar: off += 2; break;
+                case OperandType.InlineBrTarget:
+                case OperandType.InlineI:
+                case OperandType.InlineSig:
+                case OperandType.InlineString:
+                case OperandType.ShortInlineR:
+                case OperandType.InlineType:
+                case OperandType.InlineTok: off += 4; break;
+                case OperandType.InlineI8:
+                case OperandType.InlineR: off += 8; break;
+                case OperandType.InlineSwitch:
+                    if (off + 4 > len) return;
+                    off += 4 + (BitConverter.ToInt32(il, off) * 4);
+                    break;
+                case OperandType.InlineField:
+                {
+                    if (off + 4 > len) return;
+                    int tok = BitConverter.ToInt32(il, off); off += 4;
+                    FieldInfo fi = module.ResolveField(tok, typeGenArgs, methodGenArgs);
+                    if (fi != null && (op == OpCodes.Ldfld || op == OpCodes.Ldsfld))
+                    {
+                        if (typeof(Delegate).IsAssignableFrom(fi.FieldType) && !IsCompilerLambdaCacheField(fi))
+                        {
+                            sawNonCacheDelegateSource = true;
+                            bool isRootClosureDelField = allowAuditedClosureInvokeHere && !fi.IsStatic && op == OpCodes.Ldfld && fi.DeclaringType == decl;
+                            if (!isRootClosureDelField) sawForeignDelegateSource = true;
+                        }
+                        else if (fi.FieldType.IsArray && typeof(Delegate).IsAssignableFrom(fi.FieldType.GetElementType()))
+                        {
+                            sawNonCacheDelegateSource = true;
+                            sawForeignDelegateSource = true;
+                        }
+                    }
+                    break;
+                }
+                case OperandType.InlineMethod:
+                {
+                    if (off + 4 > len) return;
+                    int tok = BitConverter.ToInt32(il, off); off += 4;
+                    if (op == OpCodes.Ldftn)
+                    {
+                        sawLdftn = true;
+                    }
+                    else if (op == OpCodes.Ldvirtftn)
+                    {
+                        sawNonCacheDelegateSource = true;
+                        sawForeignDelegateSource = true;
+                    }
+                    else
+                    {
+                        MethodBase callee = module.ResolveMethod(tok, typeGenArgs, methodGenArgs);
+                        if (callee is MethodInfo miRet &&
+                            (typeof(Delegate).IsAssignableFrom(miRet.ReturnType) ||
+                             (miRet.ReturnType.IsArray && typeof(Delegate).IsAssignableFrom(miRet.ReturnType.GetElementType()))))
+                        {
+                            sawNonCacheDelegateSource = true;
+                            sawForeignDelegateSource = true;
+                        }
+                    }
+                    break;
+                }
+                default: return;
+            }
+        }
+    }
+
     private static bool EnqueueStateMachineMethods(
         Type stateMachineType,
         int nextDepth,
         int maxDepth,
-        HashSet<MethodBase> visited,
-        Queue<(MethodBase method, int depth)> queue,
+        HashSet<(MethodBase method, bool nonVirtual)> visited,
+        Queue<(MethodBase method, int depth, bool nonVirtual)> queue,
         out string rejectReason)
     {
         rejectReason = null;
@@ -883,14 +1101,14 @@ internal static class WorkerThreadSafetyAuditor
                 m.Name == "Dispose" ||
                 m.Name.Contains("Finally", StringComparison.Ordinal))
             {
-                if (visited.Add(m))
+                if (visited.Add((m, false)))
                 {
                     if (nextDepth > maxDepth)
                     {
                         rejectReason = $"MaxDepthExceeded:{stateMachineType.Name}.{m.Name}";
                         return false;
                     }
-                    queue.Enqueue((m, nextDepth));
+                    queue.Enqueue((m, nextDepth, false));
                 }
             }
         }
@@ -901,55 +1119,152 @@ internal static class WorkerThreadSafetyAuditor
     {
         if (decl == typeof(IJobEndable) && methodName == nameof(IJobEndable.GetActor))
         {
-            int jState = _jobEndableGetActorState;
-            if (jState != 0) return jState > 0;
-            bool jSafe = VerifyAllLoadedInterfaceMethodImpls(typeof(IJobEndable), nameof(IJobEndable.GetActor));
-            _jobEndableGetActorState = jSafe ? 1 : -1;
-            return jSafe;
+            return EvaluateHolderGroup(GroupJobEndableGetActor);
         }
         if (decl == typeof(IBuildableDriver) && methodName == nameof(IBuildableDriver.TryGetBuildableRect))
         {
-            int bState = _buildableDriverRectState;
-            if (bState != 0) return bState > 0;
-            bool bSafe = VerifyAllLoadedInterfaceMethodImpls(typeof(IBuildableDriver), nameof(IBuildableDriver.TryGetBuildableRect));
-            _buildableDriverRectState = bSafe ? 1 : -1;
-            return bSafe;
+            return EvaluateHolderGroup(GroupBuildableDriverRect);
         }
         if (decl == typeof(Precept_Role) && methodName == nameof(Precept_Role.IsAssigned))
         {
-            int rState = _preceptRoleIsAssignedState;
-            if (rState != 0) return rState > 0;
-            bool rSafe = VerifyAllLoadedPreceptRoleIsAssignedImpls();
-            _preceptRoleIsAssignedState = rSafe ? 1 : -1;
-            return rSafe;
+            return EvaluateHolderGroup(GroupPreceptRoleIsAssigned);
         }
         if (decl == typeof(IBillGiver) && methodName == nameof(IBillGiver.CurrentlyUsableForBills))
         {
-            int bgState = _billGiverUsableState;
-            if (bgState != 0) return bgState > 0;
-            bool bgSafe = VerifyAllLoadedInterfaceMethodImpls(typeof(IBillGiver), nameof(IBillGiver.CurrentlyUsableForBills));
-            _billGiverUsableState = bgSafe ? 1 : -1;
-            return bgSafe;
+            return EvaluateHolderGroup(GroupBillGiverUsable);
         }
-        if (!((decl == typeof(IThingHolder) && methodName == "get_ParentHolder") ||
-              (decl == typeof(ThingOwner) && (methodName == "get_Count" || methodName == "GetAt")) ||
-              (decl == typeof(IThingHolderWithDrawnPawn) && methodName == "get_HeldPawnPosture")))
+        if ((decl == typeof(IThingHolder) && methodName == "get_ParentHolder") ||
+            (decl == typeof(ThingOwner) && (methodName == "get_Count" || methodName == "GetAt")) ||
+            (decl == typeof(IThingHolderWithDrawnPawn) && methodName == "get_HeldPawnPosture"))
         {
-            return false;
+            return EvaluateHolderGroup(GroupTrivialHolders);
         }
+        return false;
+    }
 
-        int state = _trivialHolderGettersState;
-        if (state != 0) return state > 0;
+    private static int GetHolderGroupState(int groupIndex) => groupIndex switch
+    {
+        GroupTrivialHolders => _trivialHolderGettersState,
+        GroupJobEndableGetActor => _jobEndableGetActorState,
+        GroupBuildableDriverRect => _buildableDriverRectState,
+        GroupPreceptRoleIsAssigned => _preceptRoleIsAssignedState,
+        GroupBillGiverUsable => _billGiverUsableState,
+        _ => -1
+    };
 
-        bool allSafe = VerifyAllLoadedTrivialHolderGetters();
-        _trivialHolderGettersState = allSafe ? 1 : -1;
-        return allSafe;
+    private static void SetHolderGroupState(int groupIndex, int state)
+    {
+        switch (groupIndex)
+        {
+            case GroupTrivialHolders: _trivialHolderGettersState = state; break;
+            case GroupJobEndableGetActor: _jobEndableGetActorState = state; break;
+            case GroupBuildableDriverRect: _buildableDriverRectState = state; break;
+            case GroupPreceptRoleIsAssigned: _preceptRoleIsAssignedState = state; break;
+            case GroupBillGiverUsable: _billGiverUsableState = state; break;
+        }
+    }
+
+    private static bool RunHolderGroupVerification(int groupIndex) => groupIndex switch
+    {
+        GroupTrivialHolders => VerifyAllLoadedTrivialHolderGetters(),
+        GroupJobEndableGetActor => VerifyAllLoadedInterfaceMethodImpls(typeof(IJobEndable), nameof(IJobEndable.GetActor)),
+        GroupBuildableDriverRect => VerifyAllLoadedInterfaceMethodImpls(typeof(IBuildableDriver), nameof(IBuildableDriver.TryGetBuildableRect)),
+        GroupPreceptRoleIsAssigned => VerifyAllLoadedPreceptRoleIsAssignedImpls(),
+        GroupBillGiverUsable => VerifyAllLoadedInterfaceMethodImpls(typeof(IBillGiver), nameof(IBillGiver.CurrentlyUsableForBills)),
+        _ => false
+    };
+
+    /// <summary>
+    /// Cycle-safe co-inductive verifier for polymorphic holder/interface method groups.
+    /// Prevents mutual recursion (VerifyAllLoaded* -> VerifySingleHolderGetterImpl -> AnalyzeMethodGraph -> IsVerifiedTrivialHolderGetter)
+    /// when a vanilla or modded getter transitively calls back into an interface/abstract getter currently under audit.
+    /// Never publishes a global +1 verdict if verification relied on an outer still-unproven group hypothesis.
+    /// </summary>
+    private static bool EvaluateHolderGroup(int groupIndex)
+    {
+        int fastState = GetHolderGroupState(groupIndex);
+        if (fastState != 0) return fastState > 0;
+
+        lock (HolderVerificationLock)
+        {
+            int state = GetHolderGroupState(groupIndex);
+            if (state != 0) return state > 0;
+
+            int bit = 1 << groupIndex;
+            if ((_activeVerificationMask & bit) != 0)
+            {
+                _currentHypothesesUsed |= bit;
+                return true;
+            }
+
+            if ((_provisionalTrueMask & bit) != 0 &&
+                (ProvisionalDeps[groupIndex] & _activeVerificationMask) == ProvisionalDeps[groupIndex])
+            {
+                _currentHypothesesUsed |= ProvisionalDeps[groupIndex];
+                return true;
+            }
+
+            bool isTopLevel = _activeVerificationMask == 0;
+            if (isTopLevel)
+            {
+                _provisionalTrueMask = 0;
+                Array.Clear(ProvisionalDeps, 0, HolderGroupCount);
+            }
+
+            int savedParentHypotheses = _currentHypothesesUsed;
+            _currentHypothesesUsed = 0;
+            _activeVerificationMask |= bit;
+
+            bool ok = false;
+            int outerDeps = 0;
+            try
+            {
+                ok = RunHolderGroupVerification(groupIndex);
+                outerDeps = _currentHypothesesUsed & ~bit;
+            }
+            finally
+            {
+                _activeVerificationMask &= ~bit;
+                for (int k = 0; k < HolderGroupCount; k++)
+                {
+                    if ((ProvisionalDeps[k] & bit) != 0)
+                    {
+                        _provisionalTrueMask &= ~(1 << k);
+                        ProvisionalDeps[k] = 0;
+                    }
+                }
+                _currentHypothesesUsed = savedParentHypotheses | (ok ? outerDeps : 0);
+                if (isTopLevel)
+                {
+                    _provisionalTrueMask = 0;
+                    Array.Clear(ProvisionalDeps, 0, HolderGroupCount);
+                    _currentHypothesesUsed = 0;
+                }
+            }
+
+            if (!ok)
+            {
+                SetHolderGroupState(groupIndex, -1);
+                return false;
+            }
+
+            if (outerDeps == 0)
+            {
+                SetHolderGroupState(groupIndex, 1);
+                return true;
+            }
+
+            _provisionalTrueMask |= bit;
+            ProvisionalDeps[groupIndex] = outerDeps;
+            return true;
+        }
     }
 
     private static bool VerifyAllLoadedInterfaceMethodImpls(Type iface, string methodName)
     {
         try
         {
+            var verifiedImpls = new HashSet<MethodInfo>();
             Assembly[] asms = AppDomain.CurrentDomain.GetAssemblies();
             for (int ai = 0; ai < asms.Length; ai++)
             {
@@ -969,7 +1284,7 @@ internal static class WorkerThreadSafetyAuditor
                     if (t == null || t.IsAbstract || t.IsInterface) continue;
                     if (iface.IsAssignableFrom(t))
                     {
-                        if (!VerifyInterfaceGetterImpl(t, iface, methodName, isVanilla)) return false;
+                        if (!VerifyInterfaceGetterImpl(t, iface, methodName, isVanilla, verifiedImpls)) return false;
                     }
                 }
             }
@@ -989,6 +1304,7 @@ internal static class WorkerThreadSafetyAuditor
             {
                 return false;
             }
+            var verifiedImpls = new HashSet<MethodInfo>();
             Assembly[] asms = AppDomain.CurrentDomain.GetAssemblies();
             for (int ai = 0; ai < asms.Length; ai++)
             {
@@ -1015,7 +1331,7 @@ internal static class WorkerThreadSafetyAuditor
                             null,
                             new[] { typeof(Pawn) },
                             null);
-                        if (m == null || m.IsAbstract || !VerifySingleHolderGetterImpl(m, isVanilla))
+                        if (m == null || m.IsAbstract || (!verifiedImpls.Contains(m) && (!VerifySingleHolderGetterImpl(m, isVanilla) || !verifiedImpls.Add(m))))
                         {
                             return false;
                         }
@@ -1034,6 +1350,7 @@ internal static class WorkerThreadSafetyAuditor
     {
         try
         {
+            var verifiedImpls = new HashSet<MethodInfo>();
             Assembly[] asms = AppDomain.CurrentDomain.GetAssemblies();
             for (int ai = 0; ai < asms.Length; ai++)
             {
@@ -1055,17 +1372,17 @@ internal static class WorkerThreadSafetyAuditor
                     if (typeof(ThingOwner).IsAssignableFrom(t))
                     {
                         MethodInfo m = t.GetMethod("get_Count", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                        if (!VerifySingleHolderGetterImpl(m, isVanilla)) return false;
+                        if (m == null || (!verifiedImpls.Contains(m) && (!VerifySingleHolderGetterImpl(m, isVanilla) || !verifiedImpls.Add(m)))) return false;
                         MethodInfo mGetAt = t.GetMethod("GetAt", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(int) }, null);
-                        if (!VerifySingleHolderGetterImpl(mGetAt, isVanilla)) return false;
+                        if (mGetAt == null || (!verifiedImpls.Contains(mGetAt) && (!VerifySingleHolderGetterImpl(mGetAt, isVanilla) || !verifiedImpls.Add(mGetAt)))) return false;
                     }
                     if (typeof(IThingHolder).IsAssignableFrom(t))
                     {
-                        if (!VerifyInterfaceGetterImpl(t, typeof(IThingHolder), "get_ParentHolder", isVanilla)) return false;
+                        if (!VerifyInterfaceGetterImpl(t, typeof(IThingHolder), "get_ParentHolder", isVanilla, verifiedImpls)) return false;
                     }
                     if (typeof(IThingHolderWithDrawnPawn).IsAssignableFrom(t))
                     {
-                        if (!VerifyInterfaceGetterImpl(t, typeof(IThingHolderWithDrawnPawn), "get_HeldPawnPosture", isVanilla)) return false;
+                        if (!VerifyInterfaceGetterImpl(t, typeof(IThingHolderWithDrawnPawn), "get_HeldPawnPosture", isVanilla, verifiedImpls)) return false;
                     }
                 }
             }
@@ -1077,7 +1394,7 @@ internal static class WorkerThreadSafetyAuditor
         }
     }
 
-    private static bool VerifyInterfaceGetterImpl(Type concreteType, Type iface, string getterName, bool isVanilla)
+    private static bool VerifyInterfaceGetterImpl(Type concreteType, Type iface, string getterName, bool isVanilla, HashSet<MethodInfo> verifiedImpls)
     {
         if (concreteType.ContainsGenericParameters)
         {
@@ -1093,7 +1410,11 @@ internal static class WorkerThreadSafetyAuditor
                     if (m.Name == getterName || m.Name.EndsWith(dotSuffix, StringComparison.Ordinal))
                     {
                         foundAny = true;
-                        if (!VerifySingleHolderGetterImpl(m, cur.Assembly == VanillaAsm, 0)) return false;
+                        if (!verifiedImpls.Contains(m))
+                        {
+                            if (!VerifySingleHolderGetterImpl(m, cur.Assembly == VanillaAsm, 0)) return false;
+                            verifiedImpls.Add(m);
+                        }
                     }
                 }
             }
@@ -1104,7 +1425,12 @@ internal static class WorkerThreadSafetyAuditor
         {
             if (map.InterfaceMethods[i].Name == getterName)
             {
-                return VerifySingleHolderGetterImpl(map.TargetMethods[i], isVanilla, 0);
+                MethodInfo target = map.TargetMethods[i];
+                if (target == null) return false;
+                if (verifiedImpls.Contains(target)) return true;
+                if (!VerifySingleHolderGetterImpl(target, isVanilla, 0)) return false;
+                verifiedImpls.Add(target);
+                return true;
             }
         }
         return true;
@@ -1127,35 +1453,66 @@ internal static class WorkerThreadSafetyAuditor
         Type[] tArgs = impl.DeclaringType.IsGenericType ? impl.DeclaringType.GetGenericArguments() : Type.EmptyTypes;
         Type[] mArgs = impl.IsGenericMethod ? impl.GetGenericArguments() : Type.EmptyTypes;
         int off = 0;
+        bool sawLdflda = false;
         while (off < il.Length)
         {
             byte b = il[off++];
-            OpCode op = b == 0xFE ? (off < il.Length ? TwoByteOpCodes[il[off++]] : OpCodes.Nop) : SingleByteOpCodes[b];
-            if (op == OpCodes.Stfld || op == OpCodes.Stsfld || op == OpCodes.Newobj || op == OpCodes.Throw || op == OpCodes.Calli) return false;
+            if (b == 0xFE && off >= il.Length) return false;
+            OpCode op = b == 0xFE ? TwoByteOpCodes[il[off++]] : SingleByteOpCodes[b];
+            if (op == OpCodes.Ldflda) sawLdflda = true;
+            if (op == OpCodes.Stfld || op == OpCodes.Stsfld || op == OpCodes.Ldsflda ||
+                op == OpCodes.Newobj || op == OpCodes.Throw || op == OpCodes.Calli ||
+                op == OpCodes.Cpobj || op == OpCodes.Cpblk || op == OpCodes.Initblk || op == OpCodes.Localloc ||
+                op == OpCodes.Stind_Ref || op == OpCodes.Stind_I || op == OpCodes.Stind_I1 || op == OpCodes.Stind_I2 ||
+                op == OpCodes.Stind_I4 || op == OpCodes.Stind_I8 || op == OpCodes.Stind_R4 || op == OpCodes.Stind_R8 ||
+                op == OpCodes.Stelem || op == OpCodes.Stelem_Ref || op == OpCodes.Stelem_I || op == OpCodes.Stelem_I1 ||
+                op == OpCodes.Stelem_I2 || op == OpCodes.Stelem_I4 || op == OpCodes.Stelem_I8 || op == OpCodes.Stelem_R4 || op == OpCodes.Stelem_R8)
+            {
+                return false;
+            }
+            if ((op == OpCodes.Stobj || op == OpCodes.Initobj) &&
+                (sawLdflda || impl.Name != nameof(IBuildableDriver.TryGetBuildableRect)))
+            {
+                return false;
+            }
             switch (op.OperandType)
             {
                 case OperandType.InlineNone: break;
                 case OperandType.ShortInlineBrTarget:
                 case OperandType.ShortInlineI:
-                case OperandType.ShortInlineVar: off += 1; break;
-                case OperandType.InlineVar: off += 2; break;
+                case OperandType.ShortInlineVar:
+                    if (off + 1 > il.Length) return false;
+                    off += 1;
+                    break;
+                case OperandType.InlineVar:
+                    if (off + 2 > il.Length) return false;
+                    off += 2;
+                    break;
                 case OperandType.InlineBrTarget:
                 case OperandType.InlineI:
                 case OperandType.ShortInlineR:
                 case OperandType.InlineString:
                 case OperandType.InlineType:
-                case OperandType.InlineTok: off += 4; break;
+                case OperandType.InlineTok:
+                    if (off + 4 > il.Length) return false;
+                    off += 4;
+                    break;
                 case OperandType.InlineI8:
-                case OperandType.InlineR: off += 8; break;
+                case OperandType.InlineR:
+                    if (off + 8 > il.Length) return false;
+                    off += 8;
+                    break;
                 case OperandType.InlineField:
                 {
+                    if (off + 4 > il.Length) return false;
                     int tok = BitConverter.ToInt32(il, off); off += 4;
                     FieldInfo fi = mod.ResolveField(tok, tArgs, mArgs);
-                    if (fi == null || fi.IsStatic) return false;
+                    if (fi == null || fi.IsStatic || IsMutableInstanceScratchField(fi)) return false;
                     break;
                 }
                 case OperandType.InlineMethod:
                 {
+                    if (off + 4 > il.Length) return false;
                     int tok = BitConverter.ToInt32(il, off); off += 4;
                     if (op == OpCodes.Ldftn || op == OpCodes.Ldvirtftn) return false;
                     MethodBase callee = mod.ResolveMethod(tok, tArgs, mArgs);
@@ -1164,6 +1521,12 @@ internal static class WorkerThreadSafetyAuditor
                     bool okBcl = (calleeMi.DeclaringType == typeof(ThingOwner) && calleeMi.Name == "get_Owner") ||
                                  (calleeMi.DeclaringType.IsGenericType && calleeMi.DeclaringType.GetGenericTypeDefinition() == typeof(List<>) && (calleeMi.Name == "get_Count" || calleeMi.Name == "get_Item"));
                     if (okBcl) break;
+                    if (calleeMi.DeclaringType.Assembly == VanillaAsm &&
+                        (calleeMi.IsAbstract || calleeMi.DeclaringType.IsInterface) &&
+                        IsVerifiedTrivialHolderGetter(calleeMi.DeclaringType, calleeMi.Name))
+                    {
+                        break;
+                    }
                     if (calleeMi.DeclaringType.Assembly == VanillaAsm && !calleeMi.IsAbstract && !calleeMi.DeclaringType.IsInterface)
                     {
                         if (!calleeMi.IsVirtual || calleeMi.IsFinal || op == OpCodes.Call)
@@ -1421,11 +1784,22 @@ internal static class WorkerThreadSafetyAuditor
         {
             return true;
         }
-        // Cold-path guards: Priority.First DeferToMainIfInParallelPhasePrefix guarantees these never execute on worker threads!
-        if (decl == typeof(Pawn_AgeTracker) && method.Name == "RecalculateLifeStageIndex") return true;
-        if (decl == typeof(GravshipUtility) && method.Name == nameof(GravshipUtility.GetPlayerGravEngine_NewTemp)) return true;
-        if (decl == typeof(CaravanExitMapUtility) && method.Name == nameof(CaravanExitMapUtility.CanExitMapAndJoinOrCreateCaravanNow)) return true;
-        if (decl == typeof(ConfiguredTicksAbsAtGameStartCache) && method.Name == nameof(ConfiguredTicksAbsAtGameStartCache.Cache)) return true;
+        // Cold-path guards: Priority.First DeferToMainIfInParallelPhasePrefix guarantees these never execute on worker threads (yield if externally patched)!
+        if (((decl == typeof(Pawn_AgeTracker) && method.Name == "RecalculateLifeStageIndex") ||
+             (decl == typeof(GravshipUtility) && method.Name == nameof(GravshipUtility.GetPlayerGravEngine_NewTemp)) ||
+             (decl == typeof(CaravanExitMapUtility) && method.Name == nameof(CaravanExitMapUtility.CanExitMapAndJoinOrCreateCaravanNow)) ||
+             (decl == typeof(ConfiguredTicksAbsAtGameStartCache) && method.Name == nameof(ConfiguredTicksAbsAtGameStartCache.Cache))) &&
+            !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
+        if (decl == typeof(BodyDef) &&
+            (method.Name == nameof(BodyDef.GetPartsWithTag) || method.Name == nameof(BodyDef.GetPartsWithDef)) &&
+            _bodyDefPartTablesPrewarmed &&
+            !ModCompatibility.HasExternalHarmonyPatch(method))
+        {
+            return true;
+        }
         // TileTemperaturesComp.GetOutdoorTemp / GetSeasonalTemp are pre-warmed per active Map on Main Thread before InParallelPhase,
         // and RetrieveCachedData is guarded by Priority.First TileTempRetrieveCachedDataWorkerGuardPrefix on cache miss (yield if externally patched!).
         if (decl == typeof(TileTemperaturesComp) &&
@@ -1589,6 +1963,21 @@ internal static class WorkerThreadSafetyAuditor
         if (decl == typeof(TraitSet) && method.Name == "get_TraitsSorted")
         {
             reason = "TraitSetTmpTraitsRace";
+            return true;
+        }
+        if (decl == typeof(HediffSet) &&
+            (method.Name == nameof(HediffSet.FactorForDamage) ||
+             method.Name == nameof(HediffSet.GetCoverageOfNotMissingNaturalParts) ||
+             method.Name == nameof(HediffSet.GetMissingPartsCommonAncestors)))
+        {
+            reason = $"HediffSetScratchOrLazyCacheRace:{method.Name}";
+            return true;
+        }
+        if (decl == typeof(BodyDef) &&
+            (method.Name == nameof(BodyDef.GetPartsWithTag) || method.Name == nameof(BodyDef.GetPartsWithDef)) &&
+            (!_bodyDefPartTablesPrewarmed || ModCompatibility.HasExternalHarmonyPatch(method)))
+        {
+            reason = $"BodyDefColdOrPatched:{method.Name}";
             return true;
         }
         if (decl == typeof(Pawn_GeneTracker) &&

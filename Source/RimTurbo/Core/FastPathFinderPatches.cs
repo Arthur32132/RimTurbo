@@ -874,8 +874,9 @@ public static class FastPathFinderPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool RectHasAnyBlueprintOrFrame(Map map, CellRect tb)
     {
-        if (map.listerThings.ThingsInGroup(ThingRequestGroup.Blueprint).Count == 0 &&
-            map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingFrame).Count == 0)
+        bool hasBlueprints = map.listerThings.ThingsInGroup(ThingRequestGroup.Blueprint).Count > 0;
+        bool hasFrames = map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingFrame).Count > 0;
+        if (!hasBlueprints && !hasFrames)
         {
             return false;
         }
@@ -887,6 +888,7 @@ public static class FastPathFinderPatches
         int maxZ = Math.Min(mapZ - 1, tb.maxZ);
         List<Blueprint>[] bpArr = map.blueprintGrid.InnerArray;
         Building[] edArr = map.edificeGrid.InnerArray;
+        ThingGrid thingGrid = map.thingGrid;
         for (int z = minZ; z <= maxZ; z++)
         {
             int row = z * mapX;
@@ -897,6 +899,17 @@ public static class FastPathFinderPatches
                 if ((bps != null && bps.Count > 0) || edArr[idx] is Frame)
                 {
                     return true;
+                }
+                if (hasFrames)
+                {
+                    List<Thing> cellThings = thingGrid.ThingsListAtFast(idx);
+                    for (int k = 0; k < cellThings.Count; k++)
+                    {
+                        if (cellThings[k] is Frame)
+                        {
+                            return true;
+                        }
+                    }
                 }
             }
         }
@@ -1623,6 +1636,7 @@ public static class FastPathFinderPatches
 
             CellIndices cellIndices = job.map.cellIndices;
             int mapX = job.map.Size.x;
+            int mapZ = job.map.Size.z;
             Pawn thisPawn = job.pawn;
 
             if (job.doors is List<Thing> doorList)
@@ -1645,13 +1659,16 @@ public static class FastPathFinderPatches
                     else
                     {
                         CellRect rect = bd.OccupiedRect();
-                        for (int z = rect.minZ; z <= rect.maxZ; z++)
+                        int rMinZ = Math.Max(0, rect.minZ);
+                        int rMaxZ = Math.Min(mapZ - 1, rect.maxZ);
+                        int rMinX = Math.Max(0, rect.minX);
+                        int rMaxX = Math.Min(mapX - 1, rect.maxX);
+                        for (int z = rMinZ; z <= rMaxZ; z++)
                         {
                             int row = z * mapX;
-                            for (int x = rect.minX; x <= rect.maxX; x++)
+                            for (int x = rMinX; x <= rMaxX; x++)
                             {
-                                int idx = row + x;
-                                if ((uint)idx < (uint)numCells) RecordCostWrite(idx, dCost);
+                                RecordCostWrite(row + x, dCost);
                             }
                         }
                     }
@@ -1665,12 +1682,16 @@ public static class FastPathFinderPatches
                     ushort dCost = PathUtility.GetDoorCost(bd, job.traverseParams, thisPawn, job.tuning);
                     if (dCost == 0) continue;
                     CellRect rect = bd.OccupiedRect();
-                    for (int z = rect.minZ; z <= rect.maxZ; z++)
+                    int rMinZ = Math.Max(0, rect.minZ);
+                    int rMaxZ = Math.Min(mapZ - 1, rect.maxZ);
+                    int rMinX = Math.Max(0, rect.minX);
+                    int rMaxX = Math.Min(mapX - 1, rect.maxX);
+                    for (int z = rMinZ; z <= rMaxZ; z++)
                     {
-                        for (int x = rect.minX; x <= rect.maxX; x++)
+                        int row = z * mapX;
+                        for (int x = rMinX; x <= rMaxX; x++)
                         {
-                            int idx = cellIndices.CellToIndex(x, z);
-                            if ((uint)idx < (uint)numCells) RecordCostWrite(idx, dCost);
+                            RecordCostWrite(row + x, dCost);
                         }
                     }
                 }
@@ -1684,16 +1705,20 @@ public static class FastPathFinderPatches
                     for (int i = 0; i < prCount; i++)
                     {
                         IPathFindCostProvider prov = provList[i];
+                        if (prov == null) continue;
                         ushort add = prov.PathFindCostFor(thisPawn);
                         if (add == 0) continue;
                         CellRect rect = prov.GetOccupiedRect();
-                        for (int z = rect.minZ; z <= rect.maxZ; z++)
+                        int rMinZ = Math.Max(0, rect.minZ);
+                        int rMaxZ = Math.Min(mapZ - 1, rect.maxZ);
+                        int rMinX = Math.Max(0, rect.minX);
+                        int rMaxX = Math.Min(mapX - 1, rect.maxX);
+                        for (int z = rMinZ; z <= rMaxZ; z++)
                         {
                             int row = z * mapX;
-                            for (int x = rect.minX; x <= rect.maxX; x++)
+                            for (int x = rMinX; x <= rMaxX; x++)
                             {
-                                int idx = row + x;
-                                if ((uint)idx < (uint)numCells) RecordCostAdd(idx, add);
+                                RecordCostAdd(row + x, add);
                             }
                         }
                     }
@@ -1703,15 +1728,20 @@ public static class FastPathFinderPatches
                     for (int i = 0; i < job.providers.Count; i++)
                     {
                         IPathFindCostProvider prov = job.providers[i];
+                        if (prov == null) continue;
                         ushort add = prov.PathFindCostFor(thisPawn);
                         if (add == 0) continue;
                         CellRect rect = prov.GetOccupiedRect();
-                        for (int z = rect.minZ; z <= rect.maxZ; z++)
+                        int rMinZ = Math.Max(0, rect.minZ);
+                        int rMaxZ = Math.Min(mapZ - 1, rect.maxZ);
+                        int rMinX = Math.Max(0, rect.minX);
+                        int rMaxX = Math.Min(mapX - 1, rect.maxX);
+                        for (int z = rMinZ; z <= rMaxZ; z++)
                         {
-                            for (int x = rect.minX; x <= rect.maxX; x++)
+                            int row = z * mapX;
+                            for (int x = rMinX; x <= rMaxX; x++)
                             {
-                                int idx = cellIndices.CellToIndex(x, z);
-                                if ((uint)idx < (uint)numCells) RecordCostAdd(idx, add);
+                                RecordCostAdd(row + x, add);
                             }
                         }
                     }

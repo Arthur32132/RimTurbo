@@ -263,6 +263,7 @@ public static class FastMapAndWorldPatches
     }
 
     private static readonly Dictionary<Quest, ActiveQuestPlan> ActiveQuestPlans = new(32, ReferenceEqualityComparer.Instance);
+    private static readonly HashSet<Quest> TickedActiveQuestsScratch = new(32, ReferenceEqualityComparer.Instance);
     private static List<Quest> _histListRef;
     private static int _histListVer = -1;
     private static int _histListCount = -1;
@@ -517,7 +518,8 @@ public static class FastMapAndWorldPatches
             ModCompatibility.HasExternalHarmonyPatch(_miSubquestGravTick) ||
             ModCompatibility.HasExternalHarmonyPatch(_miSubquestGravCanGen) ||
             ModCompatibility.HasExternalHarmonyPatch(_miSubquestGravTryGen) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miQuestGetSubquests);
+            ModCompatibility.HasExternalHarmonyPatch(_miQuestGetSubquests) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Game), nameof(Game.AnyPlayerHomeMap)));
 
         _extMapCompTick =
             ModCompatibility.HasExternalHarmonyPatch(_miMapCompUtilTick) ||
@@ -2938,22 +2940,63 @@ public static class FastMapAndWorldPatches
         }
 
         bool anyBecameHistorical = false;
-        for (int j = 0; j < active.Count; j++)
+        TickedActiveQuestsScratch.Clear();
+        try
         {
-            Quest aq = active[j];
-            if (aq == null)
+            for (int j = 0; j < active.Count; j++)
             {
-                anyBecameHistorical = true;
-                continue;
+                Quest aq = active[j];
+                if (aq == null)
+                {
+                    anyBecameHistorical = true;
+                    continue;
+                }
+                if (!TickedActiveQuestsScratch.Add(aq))
+                {
+                    continue;
+                }
+                TickActiveQuestFast(aq, __instance, ticksGame);
+                if (j < active.Count && ReferenceEquals(active[j], aq))
+                {
+                    if (aq.Historical)
+                    {
+                        ActiveQuestPlans.Remove(aq);
+                        if (!historical.Contains(aq))
+                        {
+                            historical.Add(aq);
+                        }
+                        active[j] = null;
+                        anyBecameHistorical = true;
+                    }
+                }
+                else
+                {
+                    int actualIdx = active.IndexOf(aq);
+                    if (actualIdx >= 0)
+                    {
+                        if (aq.Historical)
+                        {
+                            ActiveQuestPlans.Remove(aq);
+                            if (!historical.Contains(aq))
+                            {
+                                historical.Add(aq);
+                            }
+                            active[actualIdx] = null;
+                            anyBecameHistorical = true;
+                        }
+                    }
+                    else
+                    {
+                        ActiveQuestPlans.Remove(aq);
+                    }
+                    // Active list shifted mid-tick (e.g. QuestManager.Remove): restart scan from 0 safely via TickedActiveQuestsScratch
+                    j = -1;
+                }
             }
-            TickActiveQuestFast(aq, __instance, ticksGame);
-            if (aq.Historical)
-            {
-                ActiveQuestPlans.Remove(aq);
-                historical.Add(aq);
-                active[j] = null;
-                anyBecameHistorical = true;
-            }
+        }
+        finally
+        {
+            TickedActiveQuestsScratch.Clear();
         }
 
         if (anyBecameHistorical)

@@ -414,7 +414,9 @@ public static class FastModdedLookupsPatches
         _extGetVacuumPatch = ModCompatibility.HasExternalHarmonyPatch(_miGetVacuum);
         _extCanBeResearchedAtPatch =
             ModCompatibility.HasExternalHarmonyPatch(_miCanBeResearchedAt) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miCompFacilityCanBeActive);
+            ModCompatibility.HasExternalHarmonyPatch(_miCompFacilityCanBeActive) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(CompPowerTrader), nameof(CompPowerTrader.PowerOn))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(CompAffectedByFacilities), nameof(CompAffectedByFacilities.IsFacilityActive)));
         _extIsValidStorageForPatch =
             ModCompatibility.HasExternalHarmonyPatch(_miIsValidStorageFor) ||
             ModCompatibility.HasExternalHarmonyPatch(_miNoStorageBlockersIn) ||
@@ -423,7 +425,12 @@ public static class FastModdedLookupsPatches
             ModCompatibility.HasExternalHarmonyPatch(_miZoneStockpileAccepts) ||
             ModCompatibility.HasExternalHarmonyPatch(_miBuildingStorageAccepts) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingCanStackWith) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsCanStackWith);
+            ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsCanStackWith) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThingComp), nameof(ThingComp.AllowStackWith))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(CompIngredients), nameof(CompIngredients.AllowStackWith))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(CompRottable), nameof(CompRottable.AllowStackWith))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(CompBiocodable), nameof(CompBiocodable.AllowStackWith))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(CompQuality), nameof(CompQuality.AllowStackWith)));
     }
 
     public static void Install(Harmony harmony)
@@ -2216,7 +2223,7 @@ public static class FastModdedLookupsPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsThingFilterWorkerSafe(ThingFilter filter)
     {
-        if (filter == null) return false;
+        if (filter == null || filter.GetType() != typeof(ThingFilter)) return false;
         List<SpecialThingFilterDef> disallowed = ThingFilterDisallowedSpecialFilters(filter);
         if (disallowed != null && disallowed.Count > 0)
         {
@@ -2230,6 +2237,39 @@ public static class FastModdedLookupsPatches
                     return false;
                 }
             }
+        }
+        return true;
+    }
+
+    private static bool IsStorageSettingsChainWorkerSafe(StorageSettings settings, Thing storable)
+    {
+        if (settings == null || storable == null) return false;
+        Thing inner = storable.GetInnerIfMinified();
+        if (inner is Book && inner.GetType() != typeof(Book)) return false;
+        int guard = 0;
+        for (StorageSettings cur = settings; cur != null; )
+        {
+            if (++guard > 8 || !IsThingFilterWorkerSafe(cur.filter)) return false;
+            IStoreSettingsParent owner = cur.owner;
+            if (owner == null) break;
+            Type ot = owner.GetType();
+            if (ot == typeof(StorageGroup))
+            {
+                StorageGroup sg = (StorageGroup)owner;
+                List<IStorageGroupMember> members = sg.members;
+                if (members != null && members.Count > 0)
+                {
+                    IStorageGroupMember m0 = members[0];
+                    if (m0 == null) return false;
+                    Type mt = m0.GetType();
+                    if (mt != typeof(Building_Storage) && mt != typeof(Zone_Stockpile)) return false;
+                }
+            }
+            else if (ot != typeof(Zone_Stockpile) && ot != typeof(Building_Storage) && ot != typeof(ThingDef))
+            {
+                return false;
+            }
+            cur = owner.GetParentStoreSettings();
         }
         return true;
     }
@@ -2283,12 +2323,7 @@ public static class FastModdedLookupsPatches
         }
 
         StorageSettings settings = parent.GetStoreSettings();
-        if (settings == null || !IsThingFilterWorkerSafe(settings.filter))
-        {
-            throw ParallelPreTickEngine.DeferToMainThreadSignal;
-        }
-        StorageSettings parentSettings = settings.owner?.GetParentStoreSettings();
-        if (parentSettings != null && !IsThingFilterWorkerSafe(parentSettings.filter))
+        if (!IsStorageSettingsChainWorkerSafe(settings, storable))
         {
             throw ParallelPreTickEngine.DeferToMainThreadSignal;
         }

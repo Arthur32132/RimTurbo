@@ -193,6 +193,7 @@ public static class ColonistBarGrouping
     private static readonly List<Pawn> TmpMapPawns = new(128);
     private static readonly List<Map> TmpMaps = new(8);
     private static readonly List<Caravan> TmpCaravans = new(8);
+    private static readonly List<ColonistBar.Entry> TmpAerialVehicleEntries = new(8);
     private static readonly HashSet<int> ExpandedKeys = new();
     private static readonly HashSet<int> PinnedKeys = new();
 
@@ -219,6 +220,7 @@ public static class ColonistBarGrouping
     private static bool _expandAllOverride;
     private static bool _userExplicitlyExpandedAll;
     private static bool _userExplicitlyCollapsed;
+    private static bool _userInteractedWithGroups;
     private static int _dismissedAlertCount;
     private static int _pendingJumpExpandedKey;
     private static float _lastHeaderBottomY = BarTopY + BaseChipHeight;
@@ -271,10 +273,15 @@ public static class ColonistBarGrouping
     private static int _lastExternalPatchCheckFrame = -1000;
     private static bool _externalPatchesResolved;
     private static bool _hasExternalBarOverhaulPatch;
+    private static string _externalBarOverhaulOwner;
     private static bool _hasExternalReorderPatch;
     private static bool _hasExternalScenEditPatch;
+    private static bool _vehicleHooksResolved;
+    private static Action<Map, List<Pawn>> _vehicleRecacheLocal;
+    private static Action<List<ColonistBar.Entry>, int> _vehicleRecacheAerial;
 
     internal static bool HasExternalBarOverhaulPatch => _hasExternalBarOverhaulPatch;
+    public static string ExternalBarOverhaulOwner => _externalBarOverhaulOwner;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void EnsureExternalPatchFlags()
@@ -304,6 +311,97 @@ public static class ColonistBarGrouping
         _externalPatchesResolved = true;
     }
 
+    private static void EnsureVehicleFrameworkHooks()
+    {
+        if (_vehicleHooksResolved) return;
+        _vehicleHooksResolved = true;
+        try
+        {
+            Type tPatch = AccessTools.TypeByName("Vehicles.Patch_Rendering");
+            if (tPatch != null)
+            {
+                MethodInfo mLocal = AccessTools.Method(tPatch, "RecacheLocalVehicleEntries", new[] { typeof(Map), typeof(List<Pawn>) });
+                if (mLocal != null && mLocal.IsStatic)
+                {
+                    _vehicleRecacheLocal = mLocal.CreateDelegate<Action<Map, List<Pawn>>>();
+                }
+                MethodInfo mAerial = AccessTools.Method(tPatch, "RecacheAerialVehicleEntries", new[] { typeof(List<ColonistBar.Entry>), typeof(int) });
+                if (mAerial != null && mAerial.IsStatic)
+                {
+                    _vehicleRecacheAerial = mAerial.CreateDelegate<Action<List<ColonistBar.Entry>, int>>();
+                }
+            }
+        }
+        catch
+        {
+            _vehicleRecacheLocal = null;
+            _vehicleRecacheAerial = null;
+        }
+    }
+
+    private static string DetectExternalBarOverhaulOwner()
+    {
+        // 1. Known full ColonistBar replacement mods
+        if (ModsConfig.IsActive("derekbickley.ltocolonygroupsfinal")) return "[LTO] Colony Groups";
+        if (ModsConfig.IsActive("owlchemist.owlscolonistbar")) return "Owl's Colonist Bar";
+        if (ModsConfig.IsActive("killface.colonistbarkf")) return "Colonist Bar KF";
+
+        // 2. Check CheckRecacheEntries for external bool-returning Prefixes or non-VehicleFramework Transpilers
+        if (_miCheckRecacheEntries != null)
+        {
+            Patches info = Harmony.GetPatchInfo(_miCheckRecacheEntries);
+            if (info != null)
+            {
+                if (info.Prefixes != null)
+                {
+                    for (int i = 0; i < info.Prefixes.Count; i++)
+                    {
+                        Patch p = info.Prefixes[i];
+                        if (p != null && p.owner != "rimturbo.perf17" && p.PatchMethod?.ReturnType == typeof(bool))
+                        {
+                            return p.owner;
+                        }
+                    }
+                }
+                if (info.Transpilers != null)
+                {
+                    for (int i = 0; i < info.Transpilers.Count; i++)
+                    {
+                        Patch p = info.Transpilers[i];
+                        if (p == null || p.owner == "rimturbo.perf17") continue;
+                        string asmName = p.PatchMethod?.DeclaringType?.Assembly?.GetName().Name ?? "";
+                        if (string.Equals(asmName, "Vehicles", StringComparison.OrdinalIgnoreCase))
+                        {
+                            EnsureVehicleFrameworkHooks();
+                            if (_vehicleRecacheLocal != null) continue;
+                        }
+                        return p.owner;
+                    }
+                }
+            }
+        }
+
+        // 3. Check ColonistBarOnGUI ONLY for external bool-returning Prefixes that skip/replace ColonistBarOnGUI
+        // (Void prefixes, postfixes, and weapon-icon transpilers like UsefulColonistBar still execute cleanly!)
+        if (_miColonistBarOnGui != null)
+        {
+            Patches guiInfo = Harmony.GetPatchInfo(_miColonistBarOnGui);
+            if (guiInfo?.Prefixes != null)
+            {
+                for (int i = 0; i < guiInfo.Prefixes.Count; i++)
+                {
+                    Patch p = guiInfo.Prefixes[i];
+                    if (p != null && p.owner != "rimturbo.perf17" && p.PatchMethod?.ReturnType == typeof(bool))
+                    {
+                        return p.owner;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
     private static void ComputeExternalPatchFlags()
     {
         _miCheckRecacheEntries ??= AccessTools.Method(typeof(ColonistBar), "CheckRecacheEntries");
@@ -311,8 +409,9 @@ public static class ColonistBarGrouping
         _miReorder ??= AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.Reorder), new[] { typeof(int), typeof(int), typeof(int) });
         _miScenEdit ??= AccessTools.Method(typeof(ScenPart_ConfigPage_ConfigureStartingPawns), nameof(ScenPart_ConfigPage_ConfigureStartingPawns.DoEditInterface));
 
-        _hasExternalBarOverhaulPatch = ModCompatibility.HasExternalHarmonyPatch(_miCheckRecacheEntries) ||
-                                       ModCompatibility.HasExternalHarmonyPatch(_miColonistBarOnGui);
+        EnsureVehicleFrameworkHooks();
+        _externalBarOverhaulOwner = DetectExternalBarOverhaulOwner();
+        _hasExternalBarOverhaulPatch = _externalBarOverhaulOwner != null;
         _hasExternalReorderPatch = ModCompatibility.HasExternalHarmonyPatch(_miReorder);
         _hasExternalScenEditPatch = ModCompatibility.HasExternalHarmonyPatch(_miScenEdit);
     }
@@ -352,6 +451,7 @@ public static class ColonistBarGrouping
         _expandAllOverride = false;
         _userExplicitlyExpandedAll = false;
         _userExplicitlyCollapsed = false;
+        _userInteractedWithGroups = false;
         _dismissedAlertCount = 0;
         _pendingJumpExpandedKey = 0;
         _nextPeriodicCheckRealtime = 0f;
@@ -640,6 +740,7 @@ public static class ColonistBarGrouping
         if (RimTurboMod.Settings == null) return;
         RimTurboMod.Settings.colonistGroupMode = newMode;
         _initializedForContext = false;
+        _userInteractedWithGroups = false;
         _dismissedAlertCount = 0;
         _cachedModeBtnLabel = null;
         MarkColonistsDirtySafe();
@@ -670,6 +771,7 @@ public static class ColonistBarGrouping
             JumpToBucketMapOrCaravan(target);
         }
 
+        _userInteractedWithGroups = true;
         _expandAllOverride = false;
         _userExplicitlyExpandedAll = false;
         bool wasOnlyUnpinnedExpanded = !caravanNeedsWorldSelect &&
@@ -705,6 +807,7 @@ public static class ColonistBarGrouping
 
     public static void ToggleGroupMulti(int key)
     {
+        _userInteractedWithGroups = true;
         if (_expandAllOverride)
         {
             _expandAllOverride = false;
@@ -746,6 +849,7 @@ public static class ColonistBarGrouping
 
     public static void ToggleExpandOrCollapseAll()
     {
+        _userInteractedWithGroups = true;
         bool allCurrentlyExpanded = AreAllActiveGroupsExpanded();
         if (allCurrentlyExpanded)
         {
@@ -925,10 +1029,12 @@ public static class ColonistBarGrouping
                 ExpandedKeys.Add(_pendingJumpExpandedKey);
                 _pendingJumpExpandedKey = 0;
                 _needsInitialAutoFocus = false;
+                _userInteractedWithGroups = true;
             }
             else
             {
                 _needsInitialAutoFocus = true;
+                _userInteractedWithGroups = false;
             }
         }
         else
@@ -1023,6 +1129,44 @@ public static class ColonistBarGrouping
             ActiveBuckets.Add(cb);
         }
 
+        // Next process any Vehicle Framework AerialVehicleInFlight world objects
+        if (_vehicleRecacheAerial != null)
+        {
+            TmpAerialVehicleEntries.Clear();
+            try
+            {
+                _vehicleRecacheAerial(TmpAerialVehicleEntries, 0);
+                int lastVehicleGrp = int.MinValue;
+                GroupBucket avBucket = null;
+                int avIdx = 0;
+                for (int i = 0; i < TmpAerialVehicleEntries.Count; i++)
+                {
+                    ColonistBar.Entry ve = TmpAerialVehicleEntries[i];
+                    Pawn vp = ve.pawn;
+                    if (vp == null || AllOrderedColonists.Contains(vp)) continue;
+                    if (avBucket == null || ve.group != lastVehicleGrp)
+                    {
+                        lastVehicleGrp = ve.group;
+                        avIdx++;
+                        string avTitle = WorkAutoAssigner.TrFmt("RimTurbo_CB_Grp_CaravanFmt", "Caravan: {0}", $"#{avIdx}");
+                        avBucket = RentBucket(poolCursor++, KeyCaravanBase + 900_000 + avIdx, avTitle, null, null, offFocus: !worldSelected, isAlert: false, icon: _icoCaravan);
+                        ActiveBuckets.Add(avBucket);
+                    }
+                    avBucket.Pawns.Add(vp);
+                    AllOrderedColonists.Add(vp);
+                    ChipSeverity sev = EvaluatePawnSeverity(vp, out _);
+                    if (sev > avBucket.WorstSeverity) avBucket.WorstSeverity = sev;
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                TmpAerialVehicleEntries.Clear();
+            }
+        }
+
         TmpMapPawns.Clear();
         TmpMaps.Clear();
         TmpCaravans.Clear();
@@ -1073,7 +1217,7 @@ public static class ColonistBarGrouping
         }
         else if (!_userExplicitlyCollapsed && !_expandAllOverride)
         {
-            if (relevantCount > 0 && relevantCount <= AutoCollapseColonistThreshold && (!worldSelected || AllOrderedColonists.Count <= AutoCollapseColonistThreshold))
+            if (!_userInteractedWithGroups && relevantCount > 0 && relevantCount <= AutoCollapseColonistThreshold && (!worldSelected || AllOrderedColonists.Count <= AutoCollapseColonistThreshold))
             {
                 _expandAllOverride = true;
                 _userExplicitlyExpandedAll = false;
@@ -1095,6 +1239,7 @@ public static class ColonistBarGrouping
                     {
                         _expandAllOverride = true;
                         _userExplicitlyExpandedAll = false;
+                        _userInteractedWithGroups = false;
                     }
                     else
                     {
@@ -1285,6 +1430,27 @@ public static class ColonistBarGrouping
                 {
                     outPawns.Add(carriedCorpse.InnerPawn);
                 }
+            }
+        }
+
+        if (_vehicleRecacheLocal != null)
+        {
+            try
+            {
+                int countBeforeVeh = outPawns.Count;
+                _vehicleRecacheLocal(map, outPawns);
+                // Deduplicate any vehicle crew pawn already present
+                for (int i = outPawns.Count - 1; i >= countBeforeVeh; i--)
+                {
+                    Pawn vp = outPawns[i];
+                    if (vp == null || outPawns.IndexOf(vp) < i)
+                    {
+                        outPawns.RemoveAt(i);
+                    }
+                }
+            }
+            catch
+            {
             }
         }
 
@@ -2422,6 +2588,7 @@ public static class ColonistBarGrouping
                 : WorkAutoAssigner.Tr("RimTurbo_CB_Ctx_Pin", "Pin group always expanded"),
             () =>
             {
+                _userInteractedWithGroups = true;
                 if (PinnedKeys.Contains(groupKey))
                 {
                     PinnedKeys.Remove(groupKey);

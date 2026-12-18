@@ -1044,6 +1044,11 @@ public static class MapSpatialCache
         {
             harmony.Patch(stackChanged, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnThingStackChanged)));
         }
+        var thingSplitOff = AccessTools.Method(typeof(Thing), nameof(Thing.SplitOff), new[] { typeof(int) });
+        if (thingSplitOff != null)
+        {
+            harmony.Patch(thingSplitOff, postfix: new HarmonyMethod(typeof(MapSpatialCache), nameof(OnThingSplitOffPostfix)));
+        }
 
         // Replace BeautyUtility.AverageBeautyPerceptible with our thread-safe cell-cached implementation
         _miAverageBeauty = AccessTools.Method(typeof(BeautyUtility), nameof(BeautyUtility.AverageBeautyPerceptible));
@@ -1153,12 +1158,18 @@ public static class MapSpatialCache
         RefreshExternalPatchFlags();
     }
 
+    public static void OnThingSplitOffPostfix(Thing __instance)
+    {
+        if (__instance == null || __instance.Spawned) return; // Spawned items already fired ListerMergeables.Notify_ThingStackChanged
+        OnThingStackChanged(__instance);
+    }
+
     public static void OnThingStackChanged(Thing t)
     {
         if (t == null) return;
         FastStatCache.BumpThingVersion(t);
         FastWorkAndSearchPatches.BumpWorkEpoch();
-        Map map = t.Map;
+        Map map = t.Map ?? t.MapHeld;
         if (map != null)
         {
             MapData d = GetOrCreate(map);
@@ -1671,6 +1682,10 @@ public static class MapSpatialCache
             if (cat != ThingCategory.Projectile && cat != ThingCategory.Mote && cat != ThingCategory.Gas)
             {
                 _lastDeregStaticThing = t;
+                if (map != null && cat != ThingCategory.Filth)
+                {
+                    SpatialChunkIndex.BumpStaticThingMoveEpoch(map);
+                }
             }
         }
         else if (map != null && c == t.Position)

@@ -28,6 +28,8 @@ public static class OverlayAndSpeedPatches
     private static int _lastOverlayFrames;
     private static float _displayTps;
     private static float _displayFps;
+    [ThreadStatic]
+    private static int _clampVisualTickRateDepth;
     internal static bool ForceOverlayInTest;
     internal static string LastRenderedOverlayText;
 
@@ -489,6 +491,69 @@ public static class OverlayAndSpeedPatches
         {
             harmony.Patch(_miCfgDrawPawnList, prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(ConfigureStartingPawnsDrawPawnListPrefix)) { priority = Priority.Last });
         }
+
+        // Prevent Uncapped Speed 4 (20000x TickRateMultiplier) from overflowing float32 weather UV offsets & shader GameSeconds!
+        var weatherTick = AccessTools.Method(typeof(WeatherWorker), nameof(WeatherWorker.WeatherTick), new[] { typeof(Map), typeof(float) });
+        if (weatherTick != null)
+        {
+            harmony.Patch(weatherTick,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(BeginVisualTickRateClampPrefix)) { priority = Priority.First },
+                finalizer: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(EndVisualTickRateClampFinalizer)));
+        }
+        var dualPannerTick = AccessTools.Method(typeof(WeatherOverlayDualPanner), nameof(WeatherOverlayDualPanner.TickOverlay), new[] { typeof(Map), typeof(float) });
+        if (dualPannerTick != null)
+        {
+            harmony.Patch(dualPannerTick,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(BeginVisualTickRateClampPrefix)) { priority = Priority.First },
+                postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(WeatherDualPannerWrapPostfix)),
+                finalizer: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(EndVisualTickRateClampFinalizer)));
+        }
+        var texPannerType = typeof(WeatherOverlayDualPanner).Assembly.GetType("Verse.TexturePanner");
+        var texPannerTick = texPannerType != null ? AccessTools.Method(texPannerType, "Tick") : null;
+        if (texPannerTick != null)
+        {
+            _fiTexPannerPan = AccessTools.Field(texPannerType, "pan");
+            _fiTexPannerMat = AccessTools.Field(texPannerType, "material");
+            _fiTexPannerPropId = AccessTools.Field(texPannerType, "propertyID");
+            harmony.Patch(texPannerTick,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(BeginVisualTickRateClampPrefix)) { priority = Priority.First },
+                postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(TexturePannerWrapPostfix)),
+                finalizer: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(EndVisualTickRateClampFinalizer)));
+        }
+        var texPannerCurveType = typeof(WeatherOverlayDualPanner).Assembly.GetType("Verse.TexturePannerSpeedCurve");
+        var texPannerCurveTick = texPannerCurveType != null ? AccessTools.Method(texPannerCurveType, "Tick") : null;
+        if (texPannerCurveTick != null && texPannerCurveTick.DeclaringType == texPannerCurveType)
+        {
+            harmony.Patch(texPannerCurveTick,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(BeginVisualTickRateClampPrefix)) { priority = Priority.First },
+                postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(TexturePannerWrapPostfix)),
+                finalizer: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(EndVisualTickRateClampFinalizer)));
+        }
+        var realTimeUpdate = AccessTools.Method(typeof(RealTime), nameof(RealTime.Update));
+        if (realTimeUpdate != null)
+        {
+            harmony.Patch(realTimeUpdate,
+                prefix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(BeginVisualTickRateClampPrefix)) { priority = Priority.First },
+                finalizer: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(EndVisualTickRateClampFinalizer)));
+        }
+
+        // Prevent Uncapped Speed 4 multi-hundred-tick frame bursts from burning through TimeSlower's 240-tick forced slowdown
+        // inside a single 45ms frame or batching independent letters separated by hundreds of ticks onto the exact same frame!
+        var slowerNormal = AccessTools.Method(typeof(TimeSlower), nameof(TimeSlower.SignalForceNormalSpeed));
+        if (slowerNormal != null)
+        {
+            harmony.Patch(slowerNormal, postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(OnSpeed4ForceSlowdownPostfix)));
+        }
+        var slowerShort = AccessTools.Method(typeof(TimeSlower), nameof(TimeSlower.SignalForceNormalSpeedShort));
+        if (slowerShort != null)
+        {
+            harmony.Patch(slowerShort, postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(OnSpeed4ForceSlowdownPostfix)));
+        }
+        var receiveLetter = AccessTools.Method(typeof(LetterStack), nameof(LetterStack.ReceiveLetter), new[] { typeof(Letter), typeof(string), typeof(int), typeof(bool) });
+        if (receiveLetter != null)
+        {
+            harmony.Patch(receiveLetter, postfix: new HarmonyMethod(typeof(OverlayAndSpeedPatches), nameof(OnSpeed4ReceiveLetterPostfix)));
+        }
     }
 
     private static void ExecutePreDrawItem(int idx)
@@ -571,7 +636,7 @@ public static class OverlayAndSpeedPatches
 
             if (preDrawCount > 0)
             {
-                bool runParallelPreDraw = preDrawCount >= 4 &&
+                bool runParallelPreDraw = preDrawCount >= 20 &&
                                           RimTurboMod.Settings.enableParallelTicking &&
                                           !SpatialChunkIndex.HasExternalPawnDynamicDrawPhasePatch &&
                                           TurboSpinPool.WorkerCount > 0;
@@ -2198,8 +2263,91 @@ public static class OverlayAndSpeedPatches
         }
     }
 
+    private static FieldInfo _fiTexPannerPan;
+    private static FieldInfo _fiTexPannerMat;
+    private static FieldInfo _fiTexPannerPropId;
+    private static readonly int ShaderIdMainTex = Shader.PropertyToID("_MainTex");
+    private static readonly int ShaderIdMainTex2 = Shader.PropertyToID("_MainTex2");
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "worldPan1")]
+    private static extern ref Vector2 WeatherDualPan1(WeatherOverlayDualPanner instance);
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "worldPan2")]
+    private static extern ref Vector2 WeatherDualPan2(WeatherOverlayDualPanner instance);
+
+    public static void BeginVisualTickRateClampPrefix()
+    {
+        _clampVisualTickRateDepth++;
+    }
+
+    public static Exception EndVisualTickRateClampFinalizer(Exception __exception)
+    {
+        if (_clampVisualTickRateDepth > 0)
+        {
+            _clampVisualTickRateDepth--;
+        }
+        return __exception;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static bool WrapUvVector(ref Vector2 v)
+    {
+        bool changed = false;
+        if (!float.IsFinite(v.x) || Mathf.Abs(v.x) >= 16f)
+        {
+            v.x = float.IsFinite(v.x) ? (v.x % 1f) : 0f;
+            changed = true;
+        }
+        if (!float.IsFinite(v.y) || Mathf.Abs(v.y) >= 16f)
+        {
+            v.y = float.IsFinite(v.y) ? (v.y % 1f) : 0f;
+            changed = true;
+        }
+        return changed;
+    }
+
+    public static void WeatherDualPannerWrapPostfix(WeatherOverlayDualPanner __instance)
+    {
+        if (__instance == null) return;
+        Material mat = __instance.worldOverlayMat;
+        ref Vector2 p1 = ref WeatherDualPan1(__instance);
+        if (WrapUvVector(ref p1) && mat != null)
+        {
+            mat.SetTextureOffset(ShaderIdMainTex, p1);
+        }
+        ref Vector2 p2 = ref WeatherDualPan2(__instance);
+        if (WrapUvVector(ref p2) && mat != null && mat.HasProperty(ShaderIdMainTex2))
+        {
+            mat.SetTextureOffset(ShaderIdMainTex2, p2);
+        }
+    }
+
+    public static void TexturePannerWrapPostfix(object __instance)
+    {
+        if (__instance == null || _fiTexPannerPan == null) return;
+        Vector2 pan = (Vector2)_fiTexPannerPan.GetValue(__instance);
+        if (WrapUvVector(ref pan))
+        {
+            _fiTexPannerPan.SetValue(__instance, pan);
+            if (_fiTexPannerMat?.GetValue(__instance) is Material mat && _fiTexPannerPropId != null)
+            {
+                int propId = (int)_fiTexPannerPropId.GetValue(__instance);
+                mat.SetTextureOffset(propId, pan);
+            }
+        }
+    }
+
     public static void TickRateMultiplierPostfix(TickManager __instance, ref float __result)
     {
+        if (_clampVisualTickRateDepth > 0)
+        {
+            if (__result > 15f)
+            {
+                __result = 15f;
+            }
+            return;
+        }
+
         // Do not interfere when benchmark runner controls UltraSpeedBoost directly
         if (RimTurboMod.BenchMode != null) return;
         if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableUncappedSpeed4) return;
@@ -2219,6 +2367,29 @@ public static class OverlayAndSpeedPatches
             {
                 __result = 20000f;
             }
+        }
+    }
+
+    public static void OnSpeed4ForceSlowdownPostfix()
+    {
+        if (RimTurboMod.BenchMode != null) return;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableUncappedSpeed4) return;
+        TickManager tm = Find.TickManager;
+        if (tm != null && tm.CurTimeSpeed == TimeSpeed.Ultrafast)
+        {
+            FieldAccess.TickManagerRealTimeToTickThrough(tm) = 0f;
+        }
+    }
+
+    public static void OnSpeed4ReceiveLetterPostfix(Letter let, int delayTicks)
+    {
+        if (RimTurboMod.BenchMode != null) return;
+        if (!RimTurboMod.Settings.enableOptimizations || !RimTurboMod.Settings.enableUncappedSpeed4) return;
+        if (delayTicks > 0 || let == null || !let.CanShowInLetterStack) return;
+        TickManager tm = Find.TickManager;
+        if (tm != null && tm.CurTimeSpeed == TimeSpeed.Ultrafast)
+        {
+            FieldAccess.TickManagerRealTimeToTickThrough(tm) = 0f;
         }
     }
 

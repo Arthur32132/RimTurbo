@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -53,7 +54,25 @@ public static class FastReservationCache
         _extPhysFirstReserver = ModCompatibility.HasExternalHarmonyPatch(_miPhysFirstReserver);
         _extPhysIsReservedBy = ModCompatibility.HasExternalHarmonyPatch(_miPhysIsReservedBy);
         _extPhysIsReserved = ModCompatibility.HasExternalHarmonyPatch(_miPhysIsReserved);
-        _extCanReserve = ModCompatibility.HasExternalHarmonyPatch(_miCanReserve) || _extPhysIsReserved || _extPhysIsReservedBy;
+        _extCanReserve =
+            ModCompatibility.HasExternalHarmonyPatch(_miCanReserve) ||
+            _extTryGetReserver ||
+            _extPhysIsReserved ||
+            _extPhysIsReservedBy ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.InteractionCell))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(ThingUtility), nameof(ThingUtility.InteractionCellWhenAt)));
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> BuildingUsesBaseInteractionCell = new();
+
+    private static bool UsesVanillaInteractionCell(Type buildingType)
+    {
+        if (buildingType == typeof(Building)) return true;
+        return BuildingUsesBaseInteractionCell.GetOrAdd(buildingType, static t =>
+        {
+            PropertyInfo p = t.GetProperty(nameof(Thing.InteractionCell), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            return p?.GetMethod != null && p.GetMethod.DeclaringType == typeof(Thing);
+        });
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "reservations")]
@@ -74,7 +93,7 @@ public static class FastReservationCache
 
     public static void Install(Harmony harmony)
     {
-        HarmonyMethod deferIfParallel = new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(FastWorkAndSearchPatches.DeferToMainIfInParallelPhasePrefix));
+        HarmonyMethod deferIfParallel = new HarmonyMethod(typeof(FastWorkAndSearchPatches), nameof(FastWorkAndSearchPatches.DeferToMainIfInParallelPhasePrefix)) { priority = Priority.First };
 
         // ReservationManager mutators -> Reserve always marks ResIndex dirty (without wiping EmptyScannerCache); Releases only invalidate when a reservation is actually removed!
         var resReserve = AccessTools.Method(typeof(ReservationManager), nameof(ReservationManager.Reserve));
@@ -98,7 +117,7 @@ public static class FastReservationCache
             if (mi != null)
             {
                 harmony.Patch(mi,
-                    prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(CaptureResCountPrefix)),
+                    prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(CaptureResCountPrefix)) { priority = Priority.First },
                     postfix: new HarmonyMethod(typeof(FastReservationCache), nameof(OnResReleasedPostfix)));
             }
         }
@@ -131,7 +150,7 @@ public static class FastReservationCache
             if (mi != null)
             {
                 harmony.Patch(mi,
-                    prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(CapturePhysCountPrefix)),
+                    prefix: new HarmonyMethod(typeof(FastReservationCache), nameof(CapturePhysCountPrefix)) { priority = Priority.First },
                     postfix: new HarmonyMethod(typeof(FastReservationCache), nameof(OnPhysReleasedPostfix)));
             }
         }
@@ -274,9 +293,9 @@ public static class FastReservationCache
         if (rm != null)
         {
             List<ReservationManager.Reservation> list = GetResList(rm);
+            int curVer = GetResListVersion(list);
             if (list.Count > 0)
             {
-                int curVer = GetResListVersion(list);
                 ResIndex idx = ResTable.GetOrCreateValue(rm);
                 if (idx.Dirty || idx.SyncedListVersion != curVer)
                 {
@@ -286,15 +305,21 @@ public static class FastReservationCache
                     idx.Dirty = false;
                 }
             }
+            else if (ResTable.TryGetValue(rm, out ResIndex emptyIdx) && (emptyIdx.Dirty || emptyIdx.ReservedTargets.Count > 0))
+            {
+                emptyIdx.ReservedTargets.Clear();
+                emptyIdx.SyncedListVersion = curVer;
+                emptyIdx.Dirty = false;
+            }
         }
 
         PhysicalInteractionReservationManager pm = map.physicalInteractionReservationManager;
         if (pm != null)
         {
             List<PhysicalInteractionReservationManager.PhysicalInteractionReservation> pList = GetPhysList(pm);
+            int curPVer = GetPhysListVersion(pList);
             if (pList.Count > 0)
             {
-                int curPVer = GetPhysListVersion(pList);
                 ResIndex pIdx = PhysTable.GetOrCreateValue(pm);
                 if (pIdx.Dirty || pIdx.SyncedListVersion != curPVer)
                 {
@@ -303,6 +328,12 @@ public static class FastReservationCache
                     pIdx.SyncedListVersion = curPVer;
                     pIdx.Dirty = false;
                 }
+            }
+            else if (PhysTable.TryGetValue(pm, out ResIndex emptyPIdx) && (emptyPIdx.Dirty || emptyPIdx.ReservedTargets.Count > 0))
+            {
+                emptyPIdx.ReservedTargets.Clear();
+                emptyPIdx.SyncedListVersion = curPVer;
+                emptyPIdx.Dirty = false;
             }
         }
     }
@@ -498,6 +529,10 @@ public static class FastReservationCache
                 __result = true;
                 return false;
             }
+            if (ParallelPreTickEngine.ShouldDeferToMainThread && !UsesVanillaInteractionCell(b.GetType()))
+            {
+                throw ParallelPreTickEngine.DeferToMainThreadSignal;
+            }
             IntVec3 ic = b.InteractionCell;
             if (!ic.InBounds(map))
             {
@@ -526,7 +561,21 @@ public static class FastReservationCache
             __result = null;
             return false;
         }
-        if (ParallelPreTickEngine.ShouldDeferToMainThread) throw ParallelPreTickEngine.DeferToMainThreadSignal;
+        if (ParallelPreTickEngine.ShouldDeferToMainThread)
+        {
+            List<PhysicalInteractionReservationManager.PhysicalInteractionReservation> list = GetPhysList(__instance);
+            for (int i = 0; i < list.Count; i++)
+            {
+                var r = list[i];
+                if (r != null && r.target == target)
+                {
+                    __result = r.claimant;
+                    return false;
+                }
+            }
+            __result = null;
+            return false;
+        }
         return true;
     }
 

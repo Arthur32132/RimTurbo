@@ -35,6 +35,7 @@ public static class ChangelogNotifier
     // Newest first. Add a line here (plus RimTurbo_Changelog_X_Y_Z in both Keyed files) on every release.
     public static readonly Entry[] Entries =
     {
+        new Entry("1.4.1", "2026-12-18"),
         new Entry("1.4.0", "2026-12-15"),
         new Entry("1.3.1", "2026-12-13"),
         new Entry("1.3.0", "2026-12-10"),
@@ -195,7 +196,10 @@ public static class ChangelogNotifier
                 MarkSeen();
                 return;
             }
-            PostLetterNow(pending, welcome);
+            if (PostLetterNow(pending, welcome) != null)
+            {
+                MarkSeen();
+            }
         }
         catch (Exception ex)
         {
@@ -243,6 +247,7 @@ public static class ChangelogNotifier
     public static void LetterStackExposeDataPrefix(LetterStack __instance)
     {
         if (Scribe.mode != LoadSaveMode.Saving || __instance == null) return;
+        _detachedForSave.Clear();
         List<Letter> letters = __instance.LettersListForReading;
         if (letters == null) return;
         for (int i = letters.Count - 1; i >= 0; i--)

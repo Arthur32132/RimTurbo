@@ -81,7 +81,7 @@
 
 ---
 
-## 6. Автоматический набор из 71 теста корректности и граничных случаев
+## 6. Автоматический набор из 73 тестов корректности и граничных случаев
 
 Запускается командой:
 ```powershell
@@ -91,7 +91,7 @@ powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edge
 powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edgecases -Save Bench100_Colony -Language "ChineseSimplified (简体中文)"
 ```
 
-Все **71 / 71** in-engine тестов проходят с `errorCount = 0` на английском, русском и китайском (упрощённом) языке игры:
+Все **73 / 73** in-engine тестов проходят с `errorCount = 0` на английском, русском и китайском (упрощённом) языке игры:
 1. `1_MasterToggleLiveSwitch` — горячее переключение главного рубильника оптимизаций на живой колонии из 100 пешек.
 2. `2_WorkerThreadConfigurations` — работа при `1` потоке (только Main), `Auto` P-cores и кастомном числе воркеров.
 3. `3_SaveAndClearCachesEpochReset` — сохранение игры и полный сброс эпох кэшей без рассинхронизации.
@@ -163,3 +163,5 @@ powershell -ExecutionPolicy Bypass -File Benchmarks\Run-Benchmark.ps1 -Mode edge
 69. `69_BlockBDoBillSubsetTwoTierSpinPoolWorkerIntervalAndQuestTick` — регистрация коллекций в `SpatialChunkIndex.IsMapManagedCollection` (вкл. `Scribe`-гвард и null-def защиту), subset-поиск и однократная мемоизация `WorkGiver_DoBill.JobOnThing`, двухступенчатый `TurboSpinPool.ParallelForTwoTier` (>2.8 оборота кольца), воркерный `TickInterval` с `SafeCatchUpWorkerIntervalJobChange` (вкл. переходы `Toil` внутри `JobDriver`), 6-клеточный `TryInteractRandomly` и 30-дневный `O(1)` гейт `QuestManagerTick` (вкл. самоудаляющиеся `QuestPart` и `SubquestGenerator`).
 70. `70_BlockCLabelCacheAlertsZoomProgressBarPreDrawAndInvisibility` — отсутствие взаимного вытеснения слотов `LabelCache` (`9999f` vs `52f`) и изоляция шрифтов `ThingLabelWidthCache` от `GenUI.GetWidthCached()`, same-tick / same-frame дедупликация `Alert.Recalculate` без задержки `Alert_Critical`, однопроходный `BreakRiskAlertUtility` (с `ThingVersion` и караванами), `Alert_FireInHomeArea` (`FireCountDirty`), зум-отсечение `MoteProgressBar`, фильтрация `_preDrawThings` и SeqLock-кэш `InvisibilityUtility`.
 71. `71_PreProdAuditRuntimeHarmonyProgressBarGravshipSlaveCatchUpAndStatGuards` — автоматическая lock-free детекция динамических runtime-патчей и анпатчей Harmony 3.0 (`state` / `originals` / `Installing.v1`), поэкземплярная изоляция стабов `SubEffecter_ProgressBar` (`alwaysShow` без перехвата чужим баром и без off-screen пинг-понга спавна), сохранение `jobsGivenRecentTicks.Count == 0` при `delta == 1` в `SafeCatchUpWorkerIntervalJobChange`, инвалидация `FastStatCache` по `BumpRoleEpoch`, тик добавленных частей у самозаменяющихся `QuestPartActivable`, стабильность кэша `JoyousPresence` для рабов колонии, отсутствие двойного вызова внешних `GetValue(StatRequest)`-постфиксов на `MinifiedThing`, отложенное выполнение внешне пропатченного `PawnCapacitiesHandler.GetLevel` на воркерах, исключение `Alert_Custom` из троттлинга и проверка `IsModdedAssembly` для имён `Systems*` / `Unity*`.
+72. `72_ModdedHolderAuditorCoInductiveRecursionGuard` — коиндуктивная защита `WorkerThreadSafetyAuditor` (`EvaluateHolderGroup`, `_activeVerificationMask`, условные гипотезы `_currentHypothesesUsed` / `ProvisionalDeps`) от взаимной бесконечной рекурсии `StackOverflowException` на модовых сборках (`IThingHolder`, `Thing.SpawnedParentOrMe as IThingHolder`, 2-групповые циклы геттеров на примере `ISEKAI RPG Leveling`).
+73. `73_PreProdHardeningHarmonyReflectedTypeStaleNeg1BarSmallColonyWeatherUvAndQuestShift` — нормализация `ReflectedType != DeclaringType` и open generic-токенов (`ThingOwner<T>.GetAt`) в `ModCompatibility`, мгновенное обновление `stat.cacheable` характеристик при `cacheStaleAfterTicks = -1` (`ISEKAI LiveMaxHitPoints`), совместимость `ColonistBarGrouping` с `Vehicle Framework` / `Useful Marks` и сворачивание групп на колониях `<= 24` пешек, обёртка UV-координат погоды/шейдеров на Uncapped Speed 4 и защита `QuestManagerTick` от сдвига списка при самоудалении квеста в середине тика.

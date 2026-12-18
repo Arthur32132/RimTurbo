@@ -134,10 +134,26 @@ public class RimTurboSettings : ModSettings
             {
                 ColonistBarGrouping.ResetAll();
             }
+            else if (colonistGroupMode == ColonistGroupMode.Vanilla)
+            {
+                colonistGroupMode = ColonistGroupMode.ByRole;
+            }
             ColonistBarGrouping.MarkColonistsDirtySafe();
         }
         if (enableColonistBarGrouping)
         {
+            ColonistBarGrouping.RefreshExternalPatchFlags();
+            if (ColonistBarGrouping.HasExternalBarOverhaulPatch)
+            {
+                Color prevGuiCol = GUI.color;
+                GUI.color = new Color(1f, 0.85f, 0.35f);
+                listing.Label(WorkAutoAssigner.TrFmt(
+                    "RimTurbo_Settings_PortraitGroupsConflict",
+                    "Note: Colonist Bar Grouping is currently yielding to another colonist-bar overhaul mod ({0}).",
+                    ColonistBarGrouping.ExternalBarOverhaulOwner ?? "External Mod"));
+                GUI.color = prevGuiCol;
+            }
+
             bool prevSepAlerts = separateAlertGroup;
             listing.CheckboxLabeled(
                 WorkAutoAssigner.Tr("RimTurbo_Settings_SepAlerts", "Separate \"Alerts\" Priority Group on Colonist Bar"),

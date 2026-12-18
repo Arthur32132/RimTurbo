@@ -399,6 +399,44 @@ public static class ModCompatibility
         UI.ColonistBarGrouping.RefreshExternalPatchFlags();
     }
 
+    private static MethodBase NormalizeDeclaredMethod(MethodBase method)
+    {
+        if (method == null) return null;
+        try
+        {
+            return method.GetDeclaredMember() ?? method;
+        }
+        catch
+        {
+            return method;
+        }
+    }
+
+    private static bool TryGetOpenGenericMetadataMethod(MethodBase method, out MethodBase openDef)
+    {
+        openDef = null;
+        if (method == null) return false;
+        try
+        {
+            if (method is MethodInfo mi && mi.IsGenericMethod)
+            {
+                openDef = NormalizeDeclaredMethod(mi.GetGenericMethodDefinition());
+                return openDef != null && !ReferenceEquals(openDef, method);
+            }
+            Type decl = method.DeclaringType;
+            if (decl != null && decl.IsGenericType && !decl.IsGenericTypeDefinition)
+            {
+                MethodBase resolved = method.Module.ResolveMethod(method.MetadataToken);
+                openDef = NormalizeDeclaredMethod(resolved);
+                return openDef != null && !ReferenceEquals(openDef, method);
+            }
+        }
+        catch
+        {
+        }
+        return false;
+    }
+
     private static void RefreshExternallyPatchedGenericDefinitions()
     {
         var set = new HashSet<MethodBase>();
@@ -406,9 +444,22 @@ public static class ModCompatibility
         {
             foreach (MethodBase pm in Harmony.GetAllPatchedMethods())
             {
-                if (pm is MethodInfo mi && mi.IsGenericMethod && HasDirectExternalHarmonyPatch(mi))
+                MethodBase norm = NormalizeDeclaredMethod(pm);
+                if (norm == null || !HasDirectExternalHarmonyPatch(norm)) continue;
+                if (norm is MethodInfo mi && mi.IsGenericMethod)
                 {
-                    set.Add(mi.GetGenericMethodDefinition());
+                    set.Add(NormalizeDeclaredMethod(mi.GetGenericMethodDefinition()));
+                }
+                if (norm.DeclaringType != null && norm.DeclaringType.IsGenericType)
+                {
+                    if (norm.DeclaringType.IsGenericTypeDefinition)
+                    {
+                        set.Add(norm);
+                    }
+                    else if (TryGetOpenGenericMetadataMethod(norm, out MethodBase openTypeMethod))
+                    {
+                        set.Add(openTypeMethod);
+                    }
                 }
             }
         }
@@ -420,8 +471,9 @@ public static class ModCompatibility
 
     private static bool HasDirectExternalHarmonyPatch(MethodBase method)
     {
-        if (method == null) return false;
-        Patches info = Harmony.GetPatchInfo(method);
+        MethodBase norm = NormalizeDeclaredMethod(method);
+        if (norm == null) return false;
+        Patches info = Harmony.GetPatchInfo(norm);
         if (info == null) return false;
         return HasPatchFromExternalOwner(info.Prefixes) ||
                HasPatchFromExternalOwner(info.Postfixes) ||
@@ -434,12 +486,13 @@ public static class ModCompatibility
 
     public static bool HasExternalHarmonyPatch(MethodBase method)
     {
-        if (method == null) return false;
-        if (HasDirectExternalHarmonyPatch(method)) return true;
-        if (method is MethodInfo mi && mi.IsGenericMethod)
+        MethodBase norm = NormalizeDeclaredMethod(method);
+        if (norm == null) return false;
+        if (HasDirectExternalHarmonyPatch(norm)) return true;
+        if (_externallyPatchedGenericDefs.Contains(norm)) return true;
+        if (TryGetOpenGenericMetadataMethod(norm, out MethodBase openDef))
         {
-            MethodInfo gDef = mi.GetGenericMethodDefinition();
-            if (_externallyPatchedGenericDefs.Contains(gDef) || (!ReferenceEquals(gDef, mi) && HasDirectExternalHarmonyPatch(gDef)))
+            if (_externallyPatchedGenericDefs.Contains(openDef) || HasDirectExternalHarmonyPatch(openDef))
             {
                 return true;
             }
@@ -447,28 +500,52 @@ public static class ModCompatibility
         return false;
     }
 
-    public static bool HasExternalPrefixOrTranspiler(MethodBase method)
+    private static bool HasDirectExternalPrefixOrTranspiler(MethodBase norm)
     {
-        if (method == null) return false;
-        Patches info = Harmony.GetPatchInfo(method);
+        if (norm == null) return false;
+        Patches info = Harmony.GetPatchInfo(norm);
         if (info == null) return false;
         return HasPatchFromExternalOwner(info.Prefixes) ||
                HasPatchFromExternalOwner(info.Transpilers) ||
                HasPatchFromExternalOwner(info.InnerPrefixes);
     }
 
+    public static bool HasExternalPrefixOrTranspiler(MethodBase method)
+    {
+        MethodBase norm = NormalizeDeclaredMethod(method);
+        if (norm == null) return false;
+        if (HasDirectExternalPrefixOrTranspiler(norm)) return true;
+        return TryGetOpenGenericMetadataMethod(norm, out MethodBase openDef) && HasDirectExternalPrefixOrTranspiler(openDef);
+    }
+
+    private static bool HasDirectExternalTranspiler(MethodBase norm)
+    {
+        if (norm == null) return false;
+        Patches info = Harmony.GetPatchInfo(norm);
+        return info != null && HasPatchFromExternalOwner(info.Transpilers);
+    }
+
     public static bool HasExternalTranspiler(MethodBase method)
     {
-        if (method == null) return false;
-        Patches info = Harmony.GetPatchInfo(method);
-        return info != null && HasPatchFromExternalOwner(info.Transpilers);
+        MethodBase norm = NormalizeDeclaredMethod(method);
+        if (norm == null) return false;
+        if (HasDirectExternalTranspiler(norm)) return true;
+        return TryGetOpenGenericMetadataMethod(norm, out MethodBase openDef) && HasDirectExternalTranspiler(openDef);
+    }
+
+    private static bool HasDirectExternalPostfix(MethodBase norm)
+    {
+        if (norm == null) return false;
+        Patches info = Harmony.GetPatchInfo(norm);
+        return info != null && (HasPatchFromExternalOwner(info.Postfixes) || HasPatchFromExternalOwner(info.InnerPostfixes));
     }
 
     public static bool HasExternalPostfix(MethodBase method)
     {
-        if (method == null) return false;
-        Patches info = Harmony.GetPatchInfo(method);
-        return info != null && (HasPatchFromExternalOwner(info.Postfixes) || HasPatchFromExternalOwner(info.InnerPostfixes));
+        MethodBase norm = NormalizeDeclaredMethod(method);
+        if (norm == null) return false;
+        if (HasDirectExternalPostfix(norm)) return true;
+        return TryGetOpenGenericMetadataMethod(norm, out MethodBase openDef) && HasDirectExternalPostfix(openDef);
     }
 
     public static bool HasPatchFromExternalOwner(IList<Patch> patches)

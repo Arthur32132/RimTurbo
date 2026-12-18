@@ -239,6 +239,7 @@ public static class FastWorkAndSearchPatches
         _extTryFindBestBillIngredients =
             ModCompatibility.HasExternalHarmonyPatch(_miTryFindBestBillIngredients) ||
             ModCompatibility.HasExternalHarmonyPatch(_miTryFindBestBillIngredientsInSet) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestIngredientsHelper")) ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestBillIngredientsInSet_AllowMix")) ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestIngredientsInSet_NoMixHelper")) ||
             ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestBillIngredientsInSet_NoMix"));
@@ -3685,24 +3686,29 @@ public static class FastWorkAndSearchPatches
                  giver is WorkGiver_TakeToBedToOperate ||
                  giver is Workgiver_AdministerHemogen)
         {
-            if (giver is Workgiver_AdministerHemogen &&
-                (!ModsConfig.BiotechActive || ThingDefOf.HemogenPack == null || map.listerThings.ThingsOfDef(ThingDefOf.HemogenPack).Count == 0))
+            if (giver.GetType().Assembly == typeof(WorkGiver).Assembly &&
+                Find.TickManager?.Paused != true &&
+                FloatMenuMakerMap.makingFor == null)
             {
-                __result = false;
-                return false;
-            }
-
-            MapSpatialCache.MapData data = MapSpatialCache.GetOrCreate(map);
-            if (data != null)
-            {
-                MapSpatialCache.EnsureMedicalCounts(data, ticksGame);
-                if ((giver is WorkGiver_Tend && data.TendablePawnCount == 0) ||
-                    (giver is WorkGiver_RescueDowned && data.DownedUnbeddedCount == 0) ||
-                    ((giver is WorkGiver_FeedPatient || giver is WorkGiver_VisitSickPawn || giver is Workgiver_AdministerHemogen) && data.MedicalRestInBedCount == 0) ||
-                    (giver is WorkGiver_TakeToBedToOperate && data.SurgeryQueuedCount == 0))
+                if (giver is Workgiver_AdministerHemogen &&
+                    (!ModsConfig.BiotechActive || ThingDefOf.HemogenPack == null || map.listerThings.ThingsOfDef(ThingDefOf.HemogenPack).Count == 0))
                 {
                     __result = false;
                     return false;
+                }
+
+                MapSpatialCache.MapData data = MapSpatialCache.GetOrCreate(map);
+                if (data != null)
+                {
+                    MapSpatialCache.EnsureMedicalCounts(data, ticksGame);
+                    if ((giver is WorkGiver_Tend && data.TendablePawnCount == 0) ||
+                        (giver is WorkGiver_RescueDowned && data.DownedUnbeddedCount == 0) ||
+                        ((giver is WorkGiver_FeedPatient || giver is WorkGiver_VisitSickPawn || giver is Workgiver_AdministerHemogen) && data.MedicalRestInBedCount == 0) ||
+                        (giver is WorkGiver_TakeToBedToOperate && data.SurgeryQueuedCount == 0))
+                    {
+                        __result = false;
+                        return false;
+                    }
                 }
             }
         }
@@ -5940,6 +5946,29 @@ public static class FastWorkAndSearchPatches
         BumpWorkEpoch();
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ThingDef, bool> DefCustomAllowStackWithCache = new();
+
+    private static bool DefHasCustomAllowStackWithComp(ThingDef def)
+    {
+        if (def?.comps == null || def.comps.Count == 0) return false;
+        return DefCustomAllowStackWithCache.GetOrAdd(def, static d =>
+        {
+            List<CompProperties> comps = d.comps;
+            if (comps == null) return false;
+            for (int i = 0; i < comps.Count; i++)
+            {
+                Type cc = comps[i]?.compClass;
+                if (cc == null || cc == typeof(ThingComp)) continue;
+                MethodInfo m = cc.GetMethod(nameof(ThingComp.AllowStackWith), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(Thing) }, null);
+                if (m != null && m.DeclaringType != typeof(ThingComp))
+                {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
     // --- 7. StoreUtility.TryFindBestBetterStoreCellFor Fast-Skip for Unaccepted or Full-Stockpile Simple Resource Defs ---
     public static bool TryFindBestBetterStoreCellForPrefix(
         Thing t,
@@ -5967,6 +5996,7 @@ public static class FastWorkAndSearchPatches
         Type thingType = t.GetType();
         if ((thingType == typeof(Thing) || thingType == typeof(ThingWithComps)) &&
             !def.MadeFromStuff &&
+            !DefHasCustomAllowStackWithComp(def) &&
             !def.HasComp(typeof(CompQuality)) &&
             !def.HasComp(typeof(CompIngredients)) &&
             !def.HasComp(typeof(CompBiocodable)) &&

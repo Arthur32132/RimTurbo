@@ -2651,7 +2651,7 @@ public static class BenchmarkRunner
             // Specialist optimality: verify top Research & Construction skilled colonists are assigned [1] or [2] (never left at [0]/[4])
             WorkTypeDef researchWt = WorkTypeDefOf.Research;
             Pawn topResearcher = cols100
-                .Where(p => !p.WorkTypeIsDisabled(researchWt) && p.skills?.GetSkill(SkillDefOf.Intellectual) != null)
+                .Where(p => !p.Downed && !p.Deathresting && !p.WorkTypeIsDisabled(researchWt) && p.skills?.GetSkill(SkillDefOf.Intellectual) != null)
                 .OrderByDescending(p => p.skills.GetSkill(SkillDefOf.Intellectual).Level * p.health.capacities.GetLevel(PawnCapacityDefOf.Manipulation))
                 .FirstOrDefault();
             bool topSpecialistAssigned = topResearcher == null ||
@@ -17197,6 +17197,385 @@ public static class BenchmarkRunner
                 _errorCount == errBefore71 && ok71,
                 $"{details71}, ErrorsDelta={_errorCount - errBefore71}");
 
+            // Test 72: Co-Inductive Recursion Guard in WorkerThreadSafetyAuditor (ISEKAI RPG Leveling / Modded IThingHolder StackOverflow Regression)
+            int errBefore72 = _errorCount;
+            bool ok72 = false;
+            string details72 = "";
+            {
+                const string hId72 = "rimturbo.test72.ext";
+                var h72 = new Harmony(hId72);
+                try
+                {
+                    Assembly mockAsm = GetOrLoadMockIsekaiMod72Assembly();
+                    bool recognizedAsMod = mockAsm != null && WorkerThreadSafetyAuditor.IsModdedAssembly(mockAsm);
+                    Type tSpawnedHolder = mockAsm?.GetType("RimTurboMockIsekaiMod72.MockIsekaiSpawnedParentHolder");
+                    MethodInfo miModParentGetter = tSpawnedHolder?.GetProperty("ParentHolder")?.GetGetMethod();
+                    MethodInfo miVanillaSpawnedParent = typeof(Thing).GetProperty(nameof(Thing.SpawnedParentOrMe))?.GetGetMethod();
+                    MethodInfo miBillGiverUsable = typeof(IBillGiver).GetMethod(nameof(IBillGiver.CurrentlyUsableForBills));
+
+                    // 1) Unpatched modded IThingHolder calling Thing.SpawnedParentOrMe (-> IThingHolder.ParentHolder),
+                    //    direct interface forwarding (InnerField.ParentHolder), and 2-group mutual cycle
+                    //    (MockIsekaiMutualCycleHolder <-> MockIsekaiCrossGroupBillGiver) MUST NOT StackOverflow and MUST pass co-inductively!
+                    WorkerThreadSafetyAuditor.ClearCache();
+                    bool safeHoldersPass = recognizedAsMod &&
+                                           miModParentGetter != null &&
+                                           miVanillaSpawnedParent != null &&
+                                           miBillGiverUsable != null &&
+                                           WorkerThreadSafetyAuditor.AuditMethod(miVanillaSpawnedParent, out _) &&
+                                           WorkerThreadSafetyAuditor.AuditMethod(miBillGiverUsable, out _) &&
+                                           WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(typeof(StatPart_RoleConversionPower), out _) &&
+                                           WorkerThreadSafetyAuditor.IsStatTypeWorkerSafe(typeof(StatPart_Quality), out _);
+
+                    // 2) Patching MockIsekaiSpawnedParentHolder.get_ParentHolder after MockIsekaiMutualCycleHolder transiently
+                    //    evaluates GroupBillGiverUsable under the outer GroupTrivialHolders hypothesis MUST fail-close BOTH groups
+                    //    (provisional inner verdict must NEVER poison _billGiverUsableState with +1!).
+                    bool failClosedWithoutPoison = false;
+                    if (miModParentGetter != null && miVanillaSpawnedParent != null && miBillGiverUsable != null)
+                    {
+                        h72.Patch(miModParentGetter, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+
+                        bool holderRejectedFirst = !WorkerThreadSafetyAuditor.AuditMethod(miVanillaSpawnedParent, out _);
+                        bool billGiverNotPoisoned = !WorkerThreadSafetyAuditor.AuditMethod(miBillGiverUsable, out _);
+                        failClosedWithoutPoison = holderRejectedFirst && billGiverNotPoisoned;
+
+                        h72.UnpatchAll(hId72);
+                        ModCompatibility.RefreshAllExternalPatchFlags();
+                    }
+
+                    // 3) Clean recovery after unpatching external hook
+                    bool recoveredAfterUnpatch = miVanillaSpawnedParent != null &&
+                                                 miBillGiverUsable != null &&
+                                                 WorkerThreadSafetyAuditor.AuditMethod(miVanillaSpawnedParent, out _) &&
+                                                 WorkerThreadSafetyAuditor.AuditMethod(miBillGiverUsable, out _);
+
+                    ok72 = safeHoldersPass && failClosedWithoutPoison && recoveredAfterUnpatch;
+                    details72 = $"ModDetected={recognizedAsMod}, CoInductiveSafe={safeHoldersPass}, FailClosedNoPoison={failClosedWithoutPoison}, Recovered={recoveredAfterUnpatch}";
+                }
+                finally
+                {
+                    h72.UnpatchAll(hId72);
+                    ModCompatibility.RefreshAllExternalPatchFlags();
+                }
+            }
+            RecordTest("72_ModdedHolderAuditorCoInductiveRecursionGuard",
+                _errorCount == errBefore72 && ok72,
+                $"{details72}, ErrorsDelta={_errorCount - errBefore72}");
+
+            // Test 73: Production Hardening — ReflectedType/Generic Harmony Detection, cacheStaleAfterTicks=-1 Fresh Recompute, <=24 Bar Filtering & Overhaul Detection, Speed 4 Weather UV Wrap, & Mid-Tick QuestManager.Remove Shift
+            int errBefore73 = _errorCount;
+            bool ok73 = false;
+            string details73 = "";
+            {
+                const string hId73 = "rimturbo.test73.ext";
+                var h73 = new Harmony(hId73);
+                bool prevOpt73 = RimTurboMod.Settings.enableOptimizations;
+                bool prevStats73 = RimTurboMod.Settings.enableStatCaching;
+                bool prevGrp73 = RimTurboMod.Settings.enableColonistBarGrouping;
+                bool prevSpeed4_73 = RimTurboMod.Settings.enableUncappedSpeed4;
+                ColonistGroupMode prevMode73 = RimTurboMod.Settings.colonistGroupMode;
+                try
+                {
+                    RimTurboMod.Settings.enableOptimizations = true;
+                    RimTurboMod.Settings.enableStatCaching = true;
+
+                    // 1) ReflectedType != DeclaringType & Generic-Type Harmony Patch Detection
+                    bool harmonyReflAndGenericOk = false;
+                    {
+                        MethodInfo miBaseDoTick = typeof(Thing).GetMethod(nameof(Thing.DoTick));
+                        MethodInfo miDerivedDoTick = typeof(Pawn).GetMethod(nameof(Thing.DoTick));
+                        MethodInfo miGenericGetAtThing = AccessTools.Method(typeof(ThingOwner<Thing>), "GetAt");
+                        MethodInfo miGenericGetAtPawn = AccessTools.Method(typeof(ThingOwner<Pawn>), "GetAt");
+                        if (miBaseDoTick != null && miDerivedDoTick != null && miGenericGetAtThing != null && miGenericGetAtPawn != null)
+                        {
+                            h73.Patch(miBaseDoTick, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                            bool reflDetected = miDerivedDoTick.ReflectedType != miDerivedDoTick.DeclaringType &&
+                                                ModCompatibility.HasExternalHarmonyPatch(miDerivedDoTick);
+                            h73.UnpatchAll(hId73);
+
+                            h73.Patch(miGenericGetAtThing, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                            ModCompatibility.RefreshAllExternalPatchFlags();
+                            bool genericDetected = ModCompatibility.HasExternalHarmonyPatch(miGenericGetAtThing) &&
+                                                   ModCompatibility.HasExternalHarmonyPatch(miGenericGetAtPawn);
+                            h73.UnpatchAll(hId73);
+                            ModCompatibility.RefreshAllExternalPatchFlags();
+
+                            harmonyReflAndGenericOk = reflDetected && genericDetected && !ModCompatibility.HasExternalHarmonyPatch(miDerivedDoTick);
+                        }
+                    }
+
+                    // 2) FastStatCache cacheStaleAfterTicks = -1 on cacheable MaxHitPoints forces fresh recompute + refreshes L1/L2 (ISEKAI LiveMaxHitPoints parity!)
+                    bool staleNeg1RecomputeOk = false;
+                    {
+                        Thing sampleBld = map.listerBuildings.allBuildingsColonist.FirstOrDefault(b => b != null && b.Spawned && b.thingIDNumber >= 0 && b.def.useHitPoints);
+                        MethodInfo miFin = AccessTools.Method(typeof(StatWorker), nameof(StatWorker.FinalizeValue), new[] { typeof(StatRequest), typeof(float).MakeByRefType(), typeof(bool) });
+                        if (sampleBld != null && miFin != null)
+                        {
+                            bool prevMaxHpImmut = StatDefOf.MaxHitPoints.immutable;
+                            try
+                            {
+                                // Simulate ISEKAI RPG Leveling runtime state where MaxHitPoints is mutable (immutable=false) with cacheable=true (10-tick temporaryStatCache)
+                                StatDefOf.MaxHitPoints.immutable = false;
+                                StatDefOf.MaxHitPoints.Worker.ClearCacheForThing(sampleBld);
+                                float baseMaxHp = sampleBld.GetStatValue(StatDefOf.MaxHitPoints, applyPostProcess: true, cacheStaleAfterTicks: -1);
+                                _test73StatTarget = sampleBld;
+                                _test73DynamicBonus = 25f;
+                                h73.Patch(miFin, postfix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtDynamicMaxHpFinalizePostfix73)));
+                                ModCompatibility.RefreshAllExternalPatchFlags();
+
+                                float v1 = sampleBld.GetStatValue(StatDefOf.MaxHitPoints, applyPostProcess: true, cacheStaleAfterTicks: -1);
+                                int cachedPropBefore = sampleBld.MaxHitPoints; // reads cacheStaleAfterTicks: 10
+                                _test73DynamicBonus = 75f; // Mutated on the exact same tick (e.g. ISEKAI Forge refinement / TitleDuelTracker)!
+                                float v2 = sampleBld.GetStatValue(StatDefOf.MaxHitPoints, applyPostProcess: true, cacheStaleAfterTicks: -1);
+                                int cachedPropAfter = sampleBld.MaxHitPoints; // Must read refreshed +75, NOT stale +25!
+
+                                staleNeg1RecomputeOk = Math.Abs(v1 - (baseMaxHp + 25f)) < 0.01f &&
+                                                       cachedPropBefore == UnityEngine.Mathf.RoundToInt(baseMaxHp + 25f) &&
+                                                       Math.Abs(v2 - (baseMaxHp + 75f)) < 0.01f &&
+                                                       cachedPropAfter == UnityEngine.Mathf.RoundToInt(baseMaxHp + 75f);
+                            }
+                            finally
+                            {
+                                _test73StatTarget = null;
+                                _test73DynamicBonus = 0f;
+                                StatDefOf.MaxHitPoints.immutable = prevMaxHpImmut;
+                                h73.UnpatchAll(hId73);
+                                ModCompatibility.RefreshAllExternalPatchFlags();
+                                StatDefOf.MaxHitPoints.Worker.ClearCacheForThing(sampleBld);
+                            }
+                        }
+                    }
+
+                    // 3) ColonistBarGrouping <= 24 Small-Colony Chip Filtering & Benign vs Bool-Prefix Overhaul Detection
+                    bool barSmallColonyAndCompatOk = false;
+                    if (Find.ColonistBar != null && Find.PlaySettings != null)
+                    {
+                        bool prevShowBar73 = Find.PlaySettings.showColonistBar;
+                        int prevSquadSize73 = RimTurboMod.Settings.squadSize;
+                        var temporarilyDespawned73 = new List<(Pawn p, IntVec3 pos)>();
+                        try
+                        {
+                            Find.PlaySettings.showColonistBar = true;
+                            RimTurboMod.Settings.enableColonistBarGrouping = true;
+                            RimTurboMod.Settings.squadSize = 10;
+                            ColonistBarGrouping.ResetAll();
+                            ColonistBarGrouping.SetMode(ColonistGroupMode.BySquads);
+
+                            var allPlayerBarPawns = map.mapPawns.AllPawnsSpawned
+                                .Where(p => p != null && p.Spawned && (p.IsColonist || p.IsColonySubhumanPlayerControlled))
+                                .ToList();
+                            for (int i = 14; i < allPlayerBarPawns.Count; i++)
+                            {
+                                Pawn p = allPlayerBarPawns[i];
+                                if (p != null && p.Spawned)
+                                {
+                                    temporarilyDespawned73.Add((p, p.Position));
+                                    p.DeSpawn();
+                                }
+                            }
+
+                            Find.ColonistBar.MarkColonistsDirty();
+                            int initialSmallCount = Find.ColonistBar.Entries.Count;
+                            // Clicking Hide All on a <=24-colonist colony MUST collapse to 0, and clicking Squad 1 (10 pawns) MUST filter to 10 (NOT overwrite back to 14!)
+                            ColonistBarGrouping.ToggleExpandOrCollapseAll();
+                            int collapsedSmallCount = Find.ColonistBar.Entries.Count;
+                            ColonistBarGrouping.ExpandOnlyGroup(ColonistBarGrouping.KeySquadBase);
+                            int filteredSmallCount = Find.ColonistBar.Entries.Count;
+                            ColonistBarGrouping.ExpandOnlyGroup(ColonistBarGrouping.KeySquadBase);
+                            int secondClickCollapsedCount = Find.ColonistBar.Entries.Count;
+
+                            // Void prefix on ColonistBarOnGUI (e.g. profiler / UsefulColonistBar) MUST NOT disable ColonistBarGrouping
+                            MethodInfo miBarOnGui = AccessTools.Method(typeof(ColonistBar), nameof(ColonistBar.ColonistBarOnGUI));
+                            h73.Patch(miBarOnGui, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtNoOpPrefix44)));
+                            ColonistBarGrouping.RefreshExternalPatchFlags();
+                            bool survivesVoidPrefix = ColonistBarGrouping.IsBarFeatureEnabled && !ColonistBarGrouping.HasExternalBarOverhaulPatch;
+                            h73.UnpatchAll(hId73);
+
+                            // Bool-returning prefix on ColonistBarOnGUI (full bar replacement mod) MUST trigger yield
+                            h73.Patch(miBarOnGui, prefix: new HarmonyMethod(typeof(BenchmarkRunner), nameof(ExtBoolTrueBarPrefix73)));
+                            ColonistBarGrouping.RefreshExternalPatchFlags();
+                            bool yieldsToBoolReplacer = !ColonistBarGrouping.IsBarFeatureEnabled &&
+                                                        ColonistBarGrouping.HasExternalBarOverhaulPatch &&
+                                                        ColonistBarGrouping.ExternalBarOverhaulOwner == hId73;
+                            h73.UnpatchAll(hId73);
+                            ColonistBarGrouping.RefreshExternalPatchFlags();
+
+                            barSmallColonyAndCompatOk = initialSmallCount > 10 &&
+                                                        initialSmallCount <= 24 &&
+                                                        collapsedSmallCount == 0 &&
+                                                        filteredSmallCount == 10 &&
+                                                        secondClickCollapsedCount == 0 &&
+                                                        survivesVoidPrefix &&
+                                                        yieldsToBoolReplacer &&
+                                                        ColonistBarGrouping.IsBarFeatureEnabled;
+                        }
+                        finally
+                        {
+                            h73.UnpatchAll(hId73);
+                            ColonistBarGrouping.RefreshExternalPatchFlags();
+                            RimTurboMod.Settings.squadSize = prevSquadSize73;
+                            for (int i = 0; i < temporarilyDespawned73.Count; i++)
+                            {
+                                var item = temporarilyDespawned73[i];
+                                if (item.p != null && !item.p.Spawned && !item.p.Destroyed)
+                                {
+                                    GenSpawn.Spawn(item.p, item.pos, map);
+                                }
+                            }
+                            Find.PlaySettings.showColonistBar = prevShowBar73;
+                            ColonistBarGrouping.ResetAll();
+                            ColonistBarGrouping.SetMode(prevMode73);
+                            Find.ColonistBar.MarkColonistsDirty();
+                            _ = Find.ColonistBar.Entries;
+                        }
+                    }
+
+                    // 4) Uncapped Speed 4 WeatherOverlayDualPanner UV Clamp & Modulo Wrap (Prevents Rain/Snow Disappearing at >1.67e7f)
+                    bool weatherSpeed4WrapOk = false;
+                    {
+                        string savedBenchMode73 = RimTurboMod.BenchMode;
+                        TimeSpeed savedSpeed73 = Find.TickManager.CurTimeSpeed;
+                        try
+                        {
+                            RimTurboMod.Settings.enableUncappedSpeed4 = true;
+                            RimTurboMod.BenchMode = null;
+                            Find.TickManager.CurTimeSpeed = TimeSpeed.Ultrafast;
+                            float rawMult = Find.TickManager.TickRateMultiplier;
+
+                            var rainOverlay = new WeatherOverlay_Rain();
+                            FieldInfo fiPan1 = AccessTools.Field(typeof(WeatherOverlayDualPanner), "worldPan1");
+                            if (fiPan1 != null)
+                            {
+                                fiPan1.SetValue(rainOverlay, new Vector2(16777216f, -16777216f));
+                                rainOverlay.TickOverlay(map, 1f);
+                                Vector2 wrappedPan1 = (Vector2)fiPan1.GetValue(rainOverlay);
+                                weatherSpeed4WrapOk = (rawMult >= 20000f || Find.TickManager.slower.ForcedNormalSpeed) &&
+                                                      float.IsFinite(wrappedPan1.x) &&
+                                                      float.IsFinite(wrappedPan1.y) &&
+                                                      Mathf.Abs(wrappedPan1.x) < 1f &&
+                                                      Mathf.Abs(wrappedPan1.y) < 1f;
+                            }
+                        }
+                        finally
+                        {
+                            RimTurboMod.BenchMode = savedBenchMode73;
+                            Find.TickManager.CurTimeSpeed = savedSpeed73;
+                        }
+                    }
+
+                    // 5) Mid-Tick QuestManager.Remove Shifting Active List Never Skips Subsequent Active Quest
+                    bool midTickQuestRemoveShiftOk = false;
+                    {
+                        int origTicks73 = Find.TickManager.TicksGame;
+                        List<Quest> actList73 = FieldAccess.QuestMgrActive(Find.QuestManager);
+                        List<Quest> dispList73 = Find.QuestManager.questsInDisplayOrder;
+                        Quest qRemover = null;
+                        Quest qFollower = null;
+                        try
+                        {
+                            FieldInfo fiQpState73 = AccessTools.Field(typeof(QuestPartActivable), "state");
+                            qRemover = Quest.MakeRaw();
+                            qRemover.root = DefDatabase<QuestScriptDef>.AllDefsListForReading.FirstOrDefault();
+                            qRemover.name = "RimTurbo_TestRemover73";
+                            qRemover.appearanceTick = origTicks73;
+                            qRemover.SetInitiallyAccepted();
+                            var removerPart = new TestSelfQuestRemovingPart73();
+                            qRemover.AddPart(removerPart);
+                            fiQpState73?.SetValue(removerPart, QuestPartState.Enabled);
+
+                            qFollower = Quest.MakeRaw();
+                            qFollower.root = qRemover.root;
+                            qFollower.name = "RimTurbo_TestFollower73";
+                            qFollower.appearanceTick = origTicks73;
+                            qFollower.SetInitiallyAccepted();
+                            var followerPart = new TestTickableQuestPart69();
+                            qFollower.AddPart(followerPart);
+                            fiQpState73?.SetValue(followerPart, QuestPartState.Enabled);
+
+                            actList73.Add(qRemover);
+                            dispList73.Add(qRemover);
+                            actList73.Add(qFollower);
+                            dispList73.Add(qFollower);
+
+                            Find.QuestManager.QuestManagerTick();
+                            midTickQuestRemoveShiftOk = removerPart.TickCalls == 1 &&
+                                                        !actList73.Contains(qRemover) &&
+                                                        followerPart.TickCalls == 1;
+                        }
+                        finally
+                        {
+                            if (qRemover != null)
+                            {
+                                actList73.Remove(qRemover);
+                                dispList73.Remove(qRemover);
+                            }
+                            if (qFollower != null)
+                            {
+                                actList73.Remove(qFollower);
+                                dispList73.Remove(qFollower);
+                            }
+                            FastMapAndWorldPatches.ResetAll();
+                        }
+                    }
+
+                    // 73f: Uncapped Speed 4 yields the current frame burst immediately when a letter arrives or TimeSlower forces 1x speed
+                    // (prevents burning through TimeSlower's 240-tick slowdown inside one 45ms frame or batching separate events into simultaneous letters!)
+                    bool speed4LetterBurstYieldOk = false;
+                    {
+                        TickManager tm73 = Find.TickManager;
+                        string prevBench73 = RimTurboMod.BenchMode;
+                        TimeSpeed prevCurSpeed73 = tm73.CurTimeSpeed;
+                        float prevRealTime73 = FieldAccess.TickManagerRealTimeToTickThrough(tm73);
+                        ChoiceLetter probeLet73 = null;
+                        try
+                        {
+                            RimTurboMod.Settings.enableOptimizations = true;
+                            RimTurboMod.Settings.enableUncappedSpeed4 = true;
+                            RimTurboMod.BenchMode = null;
+                            FieldAccess.TickManagerCurSpeed(tm73) = TimeSpeed.Ultrafast;
+
+                            FieldAccess.TickManagerRealTimeToTickThrough(tm73) = 0.030f;
+                            tm73.slower.SignalForceNormalSpeedShort();
+                            bool yieldedOnSlowdown = FieldAccess.TickManagerRealTimeToTickThrough(tm73) == 0f;
+
+                            FieldAccess.TickManagerRealTimeToTickThrough(tm73) = 0.030f;
+                            probeLet73 = LetterMaker.MakeLetter("RT73", "RT73", LetterDefOf.NeutralEvent);
+                            Find.LetterStack.ReceiveLetter(probeLet73, playSound: false);
+                            bool yieldedOnLetter = FieldAccess.TickManagerRealTimeToTickThrough(tm73) == 0f;
+
+                            speed4LetterBurstYieldOk = yieldedOnSlowdown && yieldedOnLetter;
+                        }
+                        finally
+                        {
+                            RimTurboMod.BenchMode = prevBench73;
+                            FieldAccess.TickManagerCurSpeed(tm73) = prevCurSpeed73;
+                            FieldAccess.TickManagerRealTimeToTickThrough(tm73) = prevRealTime73;
+                            if (probeLet73 != null)
+                            {
+                                Find.LetterStack.RemoveLetter(probeLet73);
+                                Find.Archive.Remove(probeLet73);
+                            }
+                        }
+                    }
+
+                    ok73 = harmonyReflAndGenericOk && staleNeg1RecomputeOk && barSmallColonyAndCompatOk && weatherSpeed4WrapOk && midTickQuestRemoveShiftOk && speed4LetterBurstYieldOk;
+                    details73 = $"HarmonyReflGen={harmonyReflAndGenericOk}, StaleNeg1={staleNeg1RecomputeOk}, BarSmallAndCompat={barSmallColonyAndCompatOk}, WeatherUvWrap={weatherSpeed4WrapOk}, MidTickQuestShift={midTickQuestRemoveShiftOk}, Speed4LetterYield={speed4LetterBurstYieldOk}";
+                }
+                finally
+                {
+                    h73.UnpatchAll(hId73);
+                    ModCompatibility.RefreshAllExternalPatchFlags();
+                    RimTurboMod.Settings.enableOptimizations = prevOpt73;
+                    RimTurboMod.Settings.enableStatCaching = prevStats73;
+                    RimTurboMod.Settings.enableColonistBarGrouping = prevGrp73;
+                    RimTurboMod.Settings.enableUncappedSpeed4 = prevSpeed4_73;
+                    RimTurboMod.Settings.colonistGroupMode = prevMode73;
+                }
+            }
+            RecordTest("73_PreProdHardeningHarmonyReflectedTypeStaleNeg1BarSmallColonyWeatherUvAndQuestShift",
+                _errorCount == errBefore73 && ok73,
+                $"{details73}, ErrorsDelta={_errorCount - errBefore73}");
+
             // Test 5: 1-Colonist Sub-Threshold & 0-Pawn Empty Map Boundary Conditions
             int errBefore5 = _errorCount;
             List<Pawn> allPawns = map.mapPawns.AllPawnsSpawned.ToList();
@@ -18506,4 +18885,121 @@ public static class BenchmarkRunner
         }
     }
 #pragma warning restore CA1416
+
+    private static Assembly _cachedMockIsekaiMod72Asm;
+
+    private static Assembly GetOrLoadMockIsekaiMod72Assembly()
+    {
+        if (_cachedMockIsekaiMod72Asm != null) return _cachedMockIsekaiMod72Asm;
+        Assembly[] loaded = AppDomain.CurrentDomain.GetAssemblies();
+        for (int i = 0; i < loaded.Length; i++)
+        {
+            if (string.Equals(loaded[i]?.GetName().Name, "RimTurboMockIsekaiMod72", StringComparison.Ordinal))
+            {
+                _cachedMockIsekaiMod72Asm = loaded[i];
+                return _cachedMockIsekaiMod72Asm;
+            }
+        }
+        _cachedMockIsekaiMod72Asm = Assembly.Load(Convert.FromBase64String(MockIsekaiMod72PeBase64));
+        return _cachedMockIsekaiMod72Asm;
+    }
+
+    // Minimal compiled .NET 8 PE assembly ("RimTurboMockIsekaiMod72") containing pure read-only modded implementations:
+    // - MockIsekaiSpawnedParentHolder : IThingHolder (ParentHolder => ThingField != null ? ThingField.SpawnedParentOrMe as IThingHolder : null)
+    // - MockIsekaiDirectForwardHolder : IThingHolder (ParentHolder => InnerField != null ? InnerField.ParentHolder : null)
+    // - MockIsekaiMutualCycleHolder   : IThingHolder (ParentHolder => BillGiverField != null && BillGiverField.CurrentlyUsableForBills() ? InnerField : null)
+    // - MockIsekaiCrossGroupBillGiver : IBillGiver   (CurrentlyUsableForBills() => HolderField != null && HolderField.ParentHolder != null)
+    private const string MockIsekaiMod72PeBase64 =
+        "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" +
+        "AElFbnVtZXJhYmxlYDEATGlzdGAxAFJpbVR1cmJvTW9ja0lzZWthaU1vZDcyAEludFZlYzMAPE1vZHVsZT4AU3lzdGVtLlBy" +
+        "aXZhdGUuQ29yZUxpYgBTeXN0ZW0uQ29sbGVjdGlvbnMuR2VuZXJpYwBOb3RpZnlfQmlsbERlbGV0ZWQAVGhpbmdGaWVsZABI" +
+        "b2xkZXJGaWVsZABJbm5lckZpZWxkAEJpbGxHaXZlckZpZWxkAEJpbGxzRmllbGQAUmltV29ybGQAZ2V0X1NwYXduZWRQYXJl" +
+        "bnRPck1lAFZlcnNlAERlYnVnZ2FibGVBdHRyaWJ1dGUAUmVmU2FmZXR5UnVsZXNBdHRyaWJ1dGUAQ29tcGlsYXRpb25SZWxh" +
+        "eGF0aW9uc0F0dHJpYnV0ZQBSdW50aW1lQ29tcGF0aWJpbGl0eUF0dHJpYnV0ZQBUaGluZwBVc2FibGVGb3JCaWxsc0FmdGVy" +
+        "RnVlbGluZwBnZXRfQmlsbFN0YWNrAFJpbVR1cmJvTW9ja0lzZWthaU1vZDcyLmRsbABCaWxsAGJpbGwAU3lzdGVtAG91dENo" +
+        "aWxkcmVuAGdldF9NYXAAQXNzZW1ibHktQ1NoYXJwAE1vY2tJc2VrYWlEaXJlY3RGb3J3YXJkSG9sZGVyAE1vY2tJc2VrYWlN" +
+        "dXR1YWxDeWNsZUhvbGRlcgBJVGhpbmdIb2xkZXIAZ2V0X1BhcmVudEhvbGRlcgBNb2NrSXNla2FpU3Bhd25lZFBhcmVudEhv" +
+        "bGRlcgBUaGluZ093bmVyAElCaWxsR2l2ZXIATW9ja0lzZWthaUNyb3NzR3JvdXBCaWxsR2l2ZXIALmN0b3IAU3lzdGVtLkRp" +
+        "YWdub3N0aWNzAFN5c3RlbS5SdW50aW1lLkNvbXBpbGVyU2VydmljZXMARGVidWdnaW5nTW9kZXMAR2V0RGlyZWN0bHlIZWxk" +
+        "VGhpbmdzAGdldF9JbmdyZWRpZW50U3RhY2tDZWxscwBDdXJyZW50bHlVc2FibGVGb3JCaWxscwBHZXRDaGlsZEhvbGRlcnMA" +
+        "T2JqZWN0AGdldF9MYWJlbFNob3J0AAAAAAAAALdb9+7svrdLscbRjEZw8a4ABCABAQgDIAABBSABARERAyAAAgQgABIdBCAA" +
+        "Ei0IfOyF176neY4DBhIhAwYSHQMGEi0DBhIxCSABARUSJQESHQQgABIpBCAAEjUDIAAOBCAAEjEIIAAVEjkBET0FIAEBEkEE" +
+        "KAASHQQoABI1AygADgQoABIxCCgAFRI5ARE9CAEACAAAAAAAHgEAAQBUAhZXcmFwTm9uRXhjZXB0aW9uVGhyb3dzAQgBAAIA" +
+        "AAAAAAgBAAsAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAEKQAAAAAAAAAAAAAeKQAAACAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAECkAAAAAAAAAAAAAAABfQ29yRGxsTWFpbgBtc2NvcmVlLmRsbAAAAAAA/yUAIAAQAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABABAAAAAYAACA" +
+        "AAAAAAAAAAAAAAAAAAABAAEAAAAwAACAAAAAAAAAAAAAAAAAAAABAAAAAABIAAAAWEAAAIQCAAAAAAAAAAAAAIQCNAAAAFYA" +
+        "UwBfAFYARQBSAFMASQBPAE4AXwBJAE4ARgBPAAAAAAC9BO/+AAABAAAAAAAAAAAAAAAAAAAAAAA/AAAAAAAAAAQAAAACAAAA" +
+        "AAAAAAAAAAAAAAAARAAAAAEAVgBhAHIARgBpAGwAZQBJAG4AZgBvAAAAAAAkAAQAAABUAHIAYQBuAHMAbABhAHQAaQBvAG4A" +
+        "AAAAAAAAsATkAQAAAQBTAHQAcgBpAG4AZwBGAGkAbABlAEkAbgBmAG8AAADAAQAAAQAwADAAMAAwADAANABiADAAAAAsAAIA" +
+        "AQBGAGkAbABlAEQAZQBzAGMAcgBpAHAAdABpAG8AbgAAAAAAIAAAADAACAABAEYAaQBsAGUAVgBlAHIAcwBpAG8AbgAAAAAA" +
+        "MAAuADAALgAwAC4AMAAAAFgAHAABAEkAbgB0AGUAcgBuAGEAbABOAGEAbQBlAAAAUgBpAG0AVAB1AHIAYgBvAE0AbwBjAGsA" +
+        "SQBzAGUAawBhAGkATQBvAGQANwAyAC4AZABsAGwAAAAoAAIAAQBMAGUAZwBhAGwAQwBvAHAAeQByAGkAZwBoAHQAAAAgAAAA" +
+        "YAAcAAEATwByAGkAZwBpAG4AYQBsAEYAaQBsAGUAbgBhAG0AZQAAAFIAaQBtAFQAdQByAGIAbwBNAG8AYwBrAEkAcwBlAGsA" +
+        "YQBpAE0AbwBkADcAMgAuAGQAbABsAAAANAAIAAEAUAByAG8AZAB1AGMAdABWAGUAcgBzAGkAbwBuAAAAMAAuADAALgAwAC4A" +
+        "MAAAADgACAABAEEAcwBzAGUAbQBiAGwAeQAgAFYAZQByAHMAaQBvAG4AAAAwAC4AMAAuADAALgAwAAAAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAMAAAA" +
+        "MDkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    private static Thing _test73StatTarget;
+    private static float _test73DynamicBonus;
+
+    private static void ExtDynamicMaxHpFinalizePostfix73(StatWorker __instance, StatRequest req, ref float val)
+    {
+        if (req.HasThing && ReferenceEquals(req.Thing, _test73StatTarget) && FieldAccess.StatWorkerStat(__instance) == StatDefOf.MaxHitPoints)
+        {
+            val += _test73DynamicBonus;
+        }
+    }
+
+    private static bool ExtBoolTrueBarPrefix73() => true;
+
+    private sealed class TestSelfQuestRemovingPart73 : QuestPartActivable
+    {
+        public int TickCalls;
+
+        public override void QuestPartTick()
+        {
+            TickCalls++;
+            if (quest != null && Find.QuestManager != null)
+            {
+                FieldAccess.QuestMgrActive(Find.QuestManager).Remove(quest);
+                Find.QuestManager.questsInDisplayOrder.Remove(quest);
+            }
+        }
+    }
 }

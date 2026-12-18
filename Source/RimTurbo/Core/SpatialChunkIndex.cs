@@ -866,6 +866,22 @@ public static class SpatialChunkIndex
     /// Zero overhead on moving Pawns (MapSpatialCache returns early before calling OnNonPawnCellChanged).
     /// Handles rare static Thing.Position mutations while spawned without needing a hot Thing.set_Position patch.
     /// </summary>
+    public static void BumpStaticThingMoveEpoch(Map map)
+    {
+        if (map == null) return;
+        int mapIdx = map.Index;
+        MapSearchCache[] sArr = _searchCaches;
+        if ((uint)mapIdx < (uint)sArr.Length)
+        {
+            MapSearchCache sc = sArr[mapIdx];
+            if (sc != null && sc.Map == map)
+            {
+                sc.StaticThingMoveEpoch++;
+                if (sc.StaticThingMoveEpoch <= 0) sc.StaticThingMoveEpoch = 1;
+            }
+        }
+    }
+
     public static void OnStaticThingRegisteredAtPosition(Map map, Thing t, bool detectedInPlaceMove)
     {
         if (map == null || t == null) return;
@@ -873,16 +889,7 @@ public static class SpatialChunkIndex
         int mapIdx = map.Index;
         if (detectedInPlaceMove)
         {
-            MapSearchCache[] sArr = _searchCaches;
-            if ((uint)mapIdx < (uint)sArr.Length)
-            {
-                MapSearchCache sc = sArr[mapIdx];
-                if (sc != null && sc.Map == map)
-                {
-                    sc.StaticThingMoveEpoch++;
-                    if (sc.StaticThingMoveEpoch <= 0) sc.StaticThingMoveEpoch = 1;
-                }
-            }
+            BumpStaticThingMoveEpoch(map);
         }
 
         if (t.def.drawerType == DrawerType.MapMeshOnly || t.def.drawerType == DrawerType.None)

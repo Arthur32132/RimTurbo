@@ -1338,6 +1338,7 @@ public static class FastFrameRenderPatches
             for (int i = 0; i < n; i++)
             {
                 Thing thing = items[i];
+                if (thing == null || !thing.Spawned) continue;
                 IntVec3 pos = thing.Position;
                 if (pos.x < minX || pos.x > maxX || pos.z < minZ || pos.z > maxZ) continue;
                 if (fogCreated && (uint)pos.x < (uint)mapX && (uint)pos.z < (uint)mapZ && fogGrid.IsSet(pos.z * mapX + pos.x)) continue;
@@ -1353,10 +1354,10 @@ public static class FastFrameRenderPatches
         }
         else
         {
-            ReadOnlySpan<Thing> span = CollectionsMarshal.AsSpan(list);
-            for (int i = 0; i < span.Length; i++)
+            for (int i = 0; i < list.Count; i++)
             {
-                Thing thing = span[i];
+                Thing thing = list[i];
+                if (thing == null || !thing.Spawned) continue;
                 IntVec3 pos = thing.Position;
                 if (pos.x < minX || pos.x > maxX || pos.z < minZ || pos.z > maxZ) continue;
                 if (fogCreated && (uint)pos.x < (uint)mapX && (uint)pos.z < (uint)mapZ && fogGrid.IsSet(pos.z * mapX + pos.x)) continue;

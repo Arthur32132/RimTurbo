@@ -13,7 +13,7 @@ public class RimTurboMod : Mod
 {
     public static RimTurboSettings Settings { get; private set; }
     public static Harmony HarmonyInstance { get; private set; }
-    public static string BenchMode { get; private set; }
+    public static string BenchMode { get; internal set; }
     public static bool OptimizationsActive { get; internal set; }
     public static bool ProfileActive { get; private set; }
     public static ModContentPack ContentPack { get; private set; }

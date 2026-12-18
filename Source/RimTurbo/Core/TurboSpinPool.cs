@@ -47,9 +47,9 @@ public static class TurboSpinPool
     private static volatile bool _preWakeActive;
     private static volatile bool _inFrameTickBurst;
     private static long _lastJobTimestamp;
-    // Stay hot across back-to-back ticks inside a single TickManagerUpdate frame burst (<2.5ms apart), but park within 65us as soon as the frame's tick burst ends!
-    private static readonly long BurstSpinTicks = Math.Max(1L, Stopwatch.Frequency * 2500L / 1_000_000L);
-    private static readonly long IdleGraceSpinTicks = Math.Max(1L, Stopwatch.Frequency * 65L / 1_000_000L);
+    // Brief 55us inter-batch spin covers immediate back-to-back micro-dispatches without keeping cores pegged in C0 across sequential tick phases (PostCommit, MapPreTick/Waylith PathFinder, WorldTick), preserving single-core Turbo Boost!
+    private static readonly long BurstSpinTicks = Math.Max(1L, Stopwatch.Frequency * 55L / 1_000_000L);
+    private static readonly long IdleGraceSpinTicks = Math.Max(1L, Stopwatch.Frequency * 35L / 1_000_000L);
     private static int _parkedCount;
     private static int _excessSleepingMask;
     private static int _jobGeneration;
@@ -66,8 +66,11 @@ public static class TurboSpinPool
 
     private static ulong _pCoreAffinityMask;
     private static ulong _pCorePrimaryMask;
+    private static ulong _workerPrimaryMask;
     private static int _pCorePhysicalCount;
     private static int _pCoreLogicalCount;
+    private static bool _isHybridCpu;
+    private static int _workerConfigEpoch = 1;
     private static bool _mainThreadConfigured;
     private static bool _timerPeriodSet;
     private static bool _processPriorityPromoted;
@@ -104,6 +107,7 @@ public static class TurboSpinPool
     private const int ThreadPowerThrottling = 0;
     private const uint PowerThrottlingExecutionSpeed = 0x1;
     private const int RelationProcessorCore = 0;
+    private const int RelationCache = 2;
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr GetCurrentProcess();
@@ -140,6 +144,50 @@ public static class TurboSpinPool
         if (!OperatingSystem.IsWindows()) return;
         try
         {
+            // 1. Discover L3 cache domains (Group 0) so dual-CCD Ryzen (e.g. 5900X/7950X/9950X) keeps workers inside one L3/CCD!
+            Span<ulong> l3Masks = stackalloc ulong[16];
+            int l3Count = 0;
+            uint cacheLen = 0;
+            GetLogicalProcessorInformationEx(RelationCache, IntPtr.Zero, ref cacheLen);
+            if (cacheLen > 0 && cacheLen <= 131072)
+            {
+                IntPtr cBuf = Marshal.AllocHGlobal((int)cacheLen);
+                try
+                {
+                    if (GetLogicalProcessorInformationEx(RelationCache, cBuf, ref cacheLen))
+                    {
+                        uint cOff = 0;
+                        byte* cBase = (byte*)cBuf;
+                        while (cOff + 8 <= cacheLen && l3Count < l3Masks.Length)
+                        {
+                            int rel = *(int*)(cBase + cOff);
+                            uint sz = *(uint*)(cBase + cOff + 4);
+                            if (sz < 8 || cOff + sz > cacheLen) break;
+                            if (rel == RelationCache && sz >= 40 + sizeof(GroupAffinity))
+                            {
+                                byte level = *(cBase + cOff + 8);
+                                ushort gCount = *(ushort*)(cBase + cOff + 38);
+                                if (level == 3 && gCount >= 1)
+                                {
+                                    GroupAffinity ga = *(GroupAffinity*)(cBase + cOff + 40);
+                                    if (ga.Group == 0)
+                                    {
+                                        ulong cm = ga.Mask.ToUInt64();
+                                        if (cm != 0UL) l3Masks[l3Count++] = cm;
+                                    }
+                                }
+                            }
+                            cOff += sz;
+                        }
+                    }
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(cBuf);
+                }
+            }
+
+            // 2. Discover physical cores across BOTH Hybrid Intel (P-cores vs E-cores) AND Non-Hybrid SMT CPUs (Intel 8th-11th Gen i9-10850K, AMD Ryzen 3000-9000/X3D)!
             uint len = 0;
             GetLogicalProcessorInformationEx(RelationProcessorCore, IntPtr.Zero, ref len);
             if (len == 0 || len > 65536) return;
@@ -168,15 +216,13 @@ public static class TurboSpinPool
                     offset += size;
                 }
 
-                // Hybrid architecture detected (e.g. Intel 12th/13th/14th Gen 14600KF: 6 P-cores / 12 threads + 8 E-cores)
-                if (maxEfficiency > minEfficiency)
+                if (minEfficiency <= maxEfficiency)
                 {
-                    ulong pMask = 0UL;
-                    ulong pPrimaryMask = 0UL;
-                    int pCoresPhysical = 0;
-                    int pLogical = 0;
+                    _isHybridCpu = maxEfficiency > minEfficiency;
+                    Span<ulong> coreFullMasks = stackalloc ulong[64];
+                    int totalMaxEffCores = 0;
                     offset = 0;
-                    while (offset + 8 <= len)
+                    while (offset + 8 <= len && totalMaxEffCores < coreFullMasks.Length)
                     {
                         int rel = *(int*)(basePtr + offset);
                         uint size = *(uint*)(basePtr + offset + 4);
@@ -191,27 +237,65 @@ public static class TurboSpinPool
                                 if (ga.Group == 0)
                                 {
                                     ulong m = ga.Mask.ToUInt64();
-                                    pMask |= m;
-                                    if (m != 0UL)
-                                    {
-                                        pPrimaryMask |= (m & (0UL - m)); // One dedicated primary thread per physical P-core (zero SMT contention!)
-                                    }
-                                    pCoresPhysical++;
-                                    pLogical += System.Numerics.BitOperations.PopCount(m);
+                                    if (m != 0UL) coreFullMasks[totalMaxEffCores++] = m;
                                 }
                             }
                         }
                         offset += size;
                     }
 
+                    // If multiple L3/CCD domains exist, select the L3 domain containing the most max-efficiency physical cores (if >= 4 cores)
+                    ulong domainFilter = ulong.MaxValue;
+                    if (l3Count > 1 && totalMaxEffCores >= 4)
+                    {
+                        ulong bestDomain = 0UL;
+                        int bestCores = 0;
+                        for (int d = 0; d < l3Count; d++)
+                        {
+                            int cInDomain = 0;
+                            for (int c = 0; c < totalMaxEffCores; c++)
+                            {
+                                if ((coreFullMasks[c] & l3Masks[d]) != 0UL) cInDomain++;
+                            }
+                            if (cInDomain > bestCores)
+                            {
+                                bestCores = cInDomain;
+                                bestDomain = l3Masks[d];
+                            }
+                        }
+                        if (bestCores >= 4) domainFilter = bestDomain;
+                    }
+
+                    ulong pMask = 0UL;
+                    ulong pPrimaryMask = 0UL;
+                    ulong firstPrimaryBit = 0UL;
+                    int pCoresPhysical = 0;
+                    int pLogical = 0;
+                    for (int c = 0; c < totalMaxEffCores; c++)
+                    {
+                        ulong m = coreFullMasks[c] & domainFilter;
+                        if (m == 0UL) continue;
+                        pMask |= m;
+                        ulong primaryBit = m & (0UL - m); // One dedicated primary SMT thread per physical core (zero hyperthread sibling contention!)
+                        pPrimaryMask |= primaryBit;
+                        if (firstPrimaryBit == 0UL) firstPrimaryBit = primaryBit;
+                        pCoresPhysical++;
+                        pLogical += System.Numerics.BitOperations.PopCount(m);
+                    }
+
                     if (pMask != 0UL && pCoresPhysical >= 2)
                     {
                         _pCoreAffinityMask = pMask;
                         _pCorePrimaryMask = pPrimaryMask != 0UL ? pPrimaryMask : pMask;
+                        // Reserve at least 1 primary physical core exclusively away from workers when >= 3 physical cores exist so workers never share an SMT pair with core 0!
+                        ulong strippedWorkerMask = pCoresPhysical >= 3 ? (_pCorePrimaryMask & ~firstPrimaryBit) : _pCorePrimaryMask;
+                        _workerPrimaryMask = strippedWorkerMask != 0UL ? strippedWorkerMask : _pCorePrimaryMask;
                         _pCorePhysicalCount = pCoresPhysical;
                         _pCoreLogicalCount = pLogical;
-                        // Use 4 workers + 1 Main Thread across 6+ physical P-cores (each pinned to its own primary P-core — zero SMT contention!)
-                        AutoWorkerCount = Math.Clamp(pCoresPhysical >= 6 ? 4 : Math.Max(1, pCoresPhysical - 1), 1, 5);
+                        int maxAuto = _isHybridCpu
+                            ? (pCoresPhysical >= 6 ? 4 : Math.Max(1, pCoresPhysical - 1))
+                            : (pCoresPhysical >= 8 ? 3 : (pCoresPhysical >= 6 ? 3 : Math.Max(1, pCoresPhysical - 2)));
+                        AutoWorkerCount = Math.Clamp(maxAuto, 1, 5);
                     }
                 }
             }
@@ -298,7 +382,10 @@ public static class TurboSpinPool
             uint sz = (uint)Marshal.SizeOf<PowerThrottlingState>();
             SetThreadInformation(hThread, ThreadPowerThrottling, ref state, sz);
 
-            ulong mask = (preferPrimaryPCore && _pCorePrimaryMask != 0UL) ? _pCorePrimaryMask : _pCoreAffinityMask;
+            ulong primaryMask = isMainThread
+                ? _pCorePrimaryMask
+                : (_workerPrimaryMask != 0UL ? _workerPrimaryMask : _pCorePrimaryMask);
+            ulong mask = (preferPrimaryPCore && primaryMask != 0UL) ? primaryMask : _pCoreAffinityMask;
             if (pinToPCores && mask != 0UL)
             {
                 UIntPtr prev = SetThreadAffinityMask(hThread, (UIntPtr)mask);
@@ -315,6 +402,8 @@ public static class TurboSpinPool
 
     public static void ApplyRuntimeOptimizationState(bool enabled)
     {
+        Interlocked.Increment(ref _workerConfigEpoch);
+        bool masterActive = RimTurboMod.OptimizationsActive && (RimTurboMod.Settings == null || RimTurboMod.Settings.enableOptimizations);
         if (!enabled)
         {
             _inFrameTickBurst = false;
@@ -343,32 +432,44 @@ public static class TurboSpinPool
             {
                 try
                 {
-                    if (_timerPeriodSet)
+                    if (!masterActive)
                     {
-                        _timerPeriodSet = false;
-                        timeEndPeriod(1u);
-                    }
+                        if (_timerPeriodSet)
+                        {
+                            _timerPeriodSet = false;
+                            timeEndPeriod(1u);
+                        }
 
-                    IntPtr hProc = GetCurrentProcess();
-                    if (_processPriorityPromoted && _origProcessPriorityClass != 0u)
-                    {
-                        _processPriorityPromoted = false;
-                        SetPriorityClass(hProc, _origProcessPriorityClass);
-                    }
+                        IntPtr hProc = GetCurrentProcess();
+                        if (_processPriorityPromoted && _origProcessPriorityClass != 0u)
+                        {
+                            _processPriorityPromoted = false;
+                            SetPriorityClass(hProc, _origProcessPriorityClass);
+                        }
 
-                    PowerThrottlingState defaultState = new PowerThrottlingState
+                        PowerThrottlingState defaultState = new PowerThrottlingState
+                        {
+                            Version = 1,
+                            ControlMask = 0,
+                            StateMask = 0
+                        };
+                        uint sz = (uint)Marshal.SizeOf<PowerThrottlingState>();
+                        SetProcessInformation(hProc, ProcessPowerThrottling, ref defaultState, sz);
+                    }
+                    else
                     {
-                        Version = 1,
-                        ControlMask = 0,
-                        StateMask = 0
-                    };
-                    uint sz = (uint)Marshal.SizeOf<PowerThrottlingState>();
-                    SetProcessInformation(hProc, ProcessPowerThrottling, ref defaultState, sz);
+                        TryPromoteProcessHighQoS();
+                    }
 
                     if (_mainThreadConfigured && Thread.CurrentThread.ManagedThreadId == _mainThreadManagedId)
                     {
                         IntPtr hThread = GetCurrentThread();
-                        SetThreadInformation(hThread, ThreadPowerThrottling, ref defaultState, sz);
+                        if (!masterActive)
+                        {
+                            PowerThrottlingState defaultState = new PowerThrottlingState { Version = 1, ControlMask = 0, StateMask = 0 };
+                            uint sz = (uint)Marshal.SizeOf<PowerThrottlingState>();
+                            SetThreadInformation(hThread, ThreadPowerThrottling, ref defaultState, sz);
+                        }
                         if (_origMainThreadAffinity != UIntPtr.Zero)
                         {
                             SetThreadAffinityMask(hThread, _origMainThreadAffinity);
@@ -383,7 +484,7 @@ public static class TurboSpinPool
             if (_mainThreadConfigured && Thread.CurrentThread.ManagedThreadId == _mainThreadManagedId)
             {
                 _mainThreadConfigured = false;
-                try { Thread.CurrentThread.Priority = _origMainThreadPriority; } catch { }
+                try { Thread.CurrentThread.Priority = masterActive ? ThreadPriority.AboveNormal : _origMainThreadPriority; } catch { }
             }
         }
         else
@@ -407,7 +508,8 @@ public static class TurboSpinPool
                         Thread w = workers[i];
                         if (w != null && w.IsAlive)
                         {
-                            try { w.Priority = ThreadPriority.AboveNormal; } catch { }
+                            // Keep workers at Normal so spinning workers never preempt Main Thread or WaylithJobRuntime (AboveNormal) pathfinding jobs!
+                            try { w.Priority = ThreadPriority.Normal; } catch { }
                         }
                     }
                 }
@@ -438,9 +540,13 @@ public static class TurboSpinPool
     {
         DetectHybridPCores();
         TryPromoteProcessHighQoS();
-        EnsureWorkersStarted(GetDesiredWorkerCount());
+        if (RimTurboMod.OptimizationsActive &&
+            (RimTurboMod.Settings == null || (RimTurboMod.Settings.enableOptimizations && RimTurboMod.Settings.enableParallelTicking && RimTurboMod.Settings.maxWorkerThreads != 1)))
+        {
+            EnsureWorkersStarted(GetDesiredWorkerCount());
+        }
 
-        Log.Message($"[RimTurbo 1.7] TurboSpinPool ready: AutoWorkers={AutoWorkerCount} (+ Main Thread), PCoreLogical={_pCoreLogicalCount}, PCoreMask=0x{_pCoreAffinityMask:X}");
+        Log.Message($"[RimTurbo 1.7] TurboSpinPool ready: AutoWorkers={AutoWorkerCount} (+ Main Thread), Hybrid={_isHybridCpu}, Physical={_pCorePhysicalCount}, Logical={_pCoreLogicalCount}, PrimaryMask=0x{_pCorePrimaryMask:X}, WorkerMask=0x{_workerPrimaryMask:X}");
 
         harmony.Patch(
             AccessTools.Method(typeof(TickManager), nameof(TickManager.TickManagerUpdate)),
@@ -535,7 +641,7 @@ public static class TurboSpinPool
                 {
                     Name = $"RimTurboWorker-{id}",
                     IsBackground = true,
-                    Priority = RimTurboMod.OptimizationsActive ? ThreadPriority.AboveNormal : ThreadPriority.Normal
+                    Priority = ThreadPriority.Normal
                 };
                 t.Start();
                 arr[i] = t;
@@ -551,6 +657,7 @@ public static class TurboSpinPool
         int activeWorkers = GetDesiredWorkerCount();
         if (activeWorkers <= 0 || count < 20 || _inParallelExecution)
         {
+            if (!_inParallelExecution) _preWakeActive = false;
             for (int i = 0; i < count; i++) body(i);
             return;
         }
@@ -656,6 +763,7 @@ public static class TurboSpinPool
         int activeWorkers = GetDesiredWorkerCount();
         if (activeWorkers <= 0 || count < 2 || _inParallelExecution)
         {
+            if (!_inParallelExecution) _preWakeActive = false;
             for (int i = 0; i < count; i++) bodyWithThreadSlot(i, 0);
             return;
         }
@@ -760,6 +868,7 @@ public static class TurboSpinPool
         int activeWorkers = GetDesiredWorkerCount();
         if (activeWorkers <= 0 || count < 20 || _inParallelExecution)
         {
+            if (!_inParallelExecution) _preWakeActive = false;
             for (int i = 0; i < count; i++) body(i);
             return;
         }
@@ -927,7 +1036,8 @@ public static class TurboSpinPool
     {
         int maxPrimaryWorkers = _pCorePhysicalCount > 1 ? (_pCorePhysicalCount - 1) : AutoWorkerCount;
         int maxPCoreWorkers = _pCoreLogicalCount > 2 ? (_pCoreLogicalCount - 2) : AutoWorkerCount;
-        TryConfigureSimThread(pinToPCores: workerId < maxPCoreWorkers, targetPriority: ThreadPriority.AboveNormal, isMainThread: false, preferPrimaryPCore: workerId < maxPrimaryWorkers);
+        TryConfigureSimThread(pinToPCores: workerId < maxPCoreWorkers, targetPriority: ThreadPriority.Normal, isMainThread: false, preferPrimaryPCore: workerId < maxPrimaryWorkers);
+        int appliedConfigEpoch = Volatile.Read(ref _workerConfigEpoch);
         int seenGen = Volatile.Read(ref _jobGeneration);
         int checkCounter = 0;
 
@@ -935,6 +1045,12 @@ public static class TurboSpinPool
         {
             try
             {
+                int curCfg = Volatile.Read(ref _workerConfigEpoch);
+                if (curCfg != appliedConfigEpoch)
+                {
+                    appliedConfigEpoch = curCfg;
+                    TryConfigureSimThread(pinToPCores: workerId < maxPCoreWorkers, targetPriority: ThreadPriority.Normal, isMainThread: false, preferPrimaryPCore: workerId < maxPrimaryWorkers);
+                }
                 int curGen = Volatile.Read(ref _jobGeneration);
                 if (curGen != seenGen)
                 {

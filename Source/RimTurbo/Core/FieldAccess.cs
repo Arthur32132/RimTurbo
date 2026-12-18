@@ -40,7 +40,13 @@ internal static class FieldAccess
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "mapIndexOrState")]
     public static extern ref sbyte ThingMapIndexOrState(Thing instance);
 
-    // TickList
+    // TickList & TickManager
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "realTimeToTickThrough")]
+    public static extern ref float TickManagerRealTimeToTickThrough(TickManager instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "curTimeSpeed")]
+    public static extern ref TimeSpeed TickManagerCurSpeed(TickManager instance);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "tickType")]
     public static extern ref TickerType TickListType(TickList instance);
 

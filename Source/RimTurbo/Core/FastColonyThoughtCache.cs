@@ -171,7 +171,10 @@ public static class FastColonyThoughtCache
         _extObserveSurrounding =
             ModCompatibility.HasExternalHarmonyPatch(_miObserveSurrounding) ||
             ModCompatibility.HasExternalHarmonyPatch(_miPawnGiveObservedThought) ||
-            ModCompatibility.HasExternalHarmonyPatch(_miPawnGiveObservedHistoryEvent);
+            ModCompatibility.HasExternalHarmonyPatch(_miPawnGiveObservedHistoryEvent) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(TerrorUtility), nameof(TerrorUtility.TryCreateTerrorThought))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(TerrorUtility), nameof(TerrorUtility.RemoveAllTerrorThoughts))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(TerrorUtility), "TakeTopTerrorThoughts"));
         _extChildrenWithMood = ModCompatibility.HasExternalHarmonyPatch(_miChildrenWithMood);
         _extJoyousPresence = ModCompatibility.HasExternalHarmonyPatch(_miJoyousPresence);
         _extBedroomJealous = ModCompatibility.HasExternalHarmonyPatch(_miBedroomJealous);
@@ -622,7 +625,9 @@ public static class FastColonyThoughtCache
             {
                 Thing item = list[j];
                 if (item == null || item.Position != c) continue;
-                if (item is not Corpse && !(item.def.IsBuildingArtificial && item is IObservedThoughtGiver))
+                if (item is not Corpse &&
+                    !(item.def.IsBuildingArtificial && item is IObservedThoughtGiver) &&
+                    !(item is Pawn op && op.GetType() != typeof(Pawn) && item is IObservedThoughtGiver))
                 {
                     continue;
                 }
@@ -640,6 +645,10 @@ public static class FastColonyThoughtCache
                 }
             }
             if (overflow) break;
+        }
+        if (slot.Candidates != null && candCount < slot.Candidates.Length)
+        {
+            System.Array.Clear(slot.Candidates, candCount, slot.Candidates.Length - candCount);
         }
 
         slot.PawnId = pawn.thingIDNumber;
@@ -778,8 +787,9 @@ public static class FastColonyThoughtCache
                 if (item is Pawn otherPawn)
                 {
                     bool isChimera = anomalyActive && !otherPawn.Downed && otherPawn.mindState?.duty?.def == DutyDefOf.ChimeraAttack;
-                    if (!isChimera && !checkTerror) continue;
-                    if (isChimera) giver = otherPawn;
+                    bool isModdedPawnGiver = otherPawn.GetType() != typeof(Pawn) && otherPawn is IObservedThoughtGiver;
+                    if (!isChimera && !isModdedPawnGiver && !checkTerror) continue;
+                    if (isChimera || isModdedPawnGiver) giver = otherPawn;
                     canGiveTerror = checkTerror;
                 }
                 else if (item is Corpse corpse)
@@ -941,7 +951,7 @@ public static class FastColonyThoughtCache
         for (int i = 0; i < playerPawns.Count; i++)
         {
             Pawn p = playerPawns[i];
-            if (p == null || p.HostFaction != null || !p.RaceProps.Humanlike || p.ownership == null) continue;
+            if (p == null || p.HostFaction != null || p.ownership == null) continue;
             Room owned = p.ownership.OwnedRoom;
             if (owned == null) continue;
 
@@ -1002,7 +1012,7 @@ public static class FastColonyThoughtCache
         ref MapColonyStats st = ref GetUpdatedMapStats(map, ticksGame);
         Pawn joy = st.FirstJoyousColonist;
         if (joy == p) joy = st.SecondJoyousColonist;
-        if (joy != null && (joy.Dead || !joy.Spawned || joy.Map != map || !joy.IsFreeColonist || (ModsConfig.AnomalyActive && joy.IsSubhuman) || joy.story?.traits == null || !joy.story.traits.HasTrait(TraitDefOf.Joyous)))
+        if (joy != null && (joy.Dead || !joy.Spawned || joy.Map != map || !joy.IsFreeColonist || joy.story?.traits == null || !joy.story.traits.HasTrait(TraitDefOf.Joyous)))
         {
             st.ValidUntilTick = -1;
             st = ref GetUpdatedMapStats(map, ticksGame);

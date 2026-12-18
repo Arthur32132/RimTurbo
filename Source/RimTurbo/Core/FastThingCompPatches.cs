@@ -28,9 +28,16 @@ public static class FastThingCompPatches
         public int MaxIntervalRate;
     }
 
+    private sealed class RuntimeCompListSchedule
+    {
+        public int SyncedVersion = -1;
+        public DefCompSchedule Schedule;
+    }
+
     private static DefCompSchedule[] _byDefIndex = new DefCompSchedule[16384];
     private static readonly object ByDefIndexLock = new();
     private static readonly DefCompSchedule[] ByDefShortHash = new DefCompSchedule[65536];
+    private static readonly ConditionalWeakTable<List<ThingComp>, RuntimeCompListSchedule> RuntimeCompSchedules = new();
     private static readonly ConcurrentDictionary<Type, bool> CompOverridesTick = new();
     private static readonly ConcurrentDictionary<Type, bool> CompOverridesTickInterval = new();
     private static readonly ConcurrentDictionary<Type, (bool baseTick, bool baseInterval, bool baseRate, bool stdClamp, int minRate, int maxRate)> ThingTypeBaseTickInfo = new();
@@ -86,7 +93,14 @@ public static class FastThingCompPatches
         _hasExtInitializeComps =
             ModCompatibility.HasExternalHarmonyPatch(_miInitializeComps) ||
             ModCompatibility.HasExternalHarmonyPatch(_miThingWithCompsPostMake);
-        _hasExtGatherableCompTick = ModCompatibility.HasExternalHarmonyPatch(_miGatherableCompTick);
+        _hasExtGatherableCompTick =
+            ModCompatibility.HasExternalHarmonyPatch(_miGatherableCompTick) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(RimWorld.CompHasGatherableBodyResource), "Active")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(RimWorld.CompMilkable), "Active")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(RimWorld.CompShearable), "Active")) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.Suspended))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.PropertyGetter(typeof(Pawn), nameof(Pawn.Suspended))) ||
+            ModCompatibility.HasExternalHarmonyPatch(AccessTools.Method(typeof(RimWorld.PawnUtility), nameof(RimWorld.PawnUtility.BodyResourceGrowthSpeed)));
         _hasExtIdlePawnCompTick =
             _hasExtGatherableCompTick ||
             ModCompatibility.HasExternalHarmonyPatch(_miAttachBaseCompTick) ||
@@ -212,34 +226,108 @@ public static class FastThingCompPatches
                 !ReferenceEquals(sched.InstanceType, instType) ||
                 sched.ExpectedCompCount != count)
             {
-                return null;
+                return GetOrBuildRuntimeSchedule(def, instType, rawComps, count);
             }
 
-            // Tier 1 (O(1), zero loop, zero GetType()):
+            // Tier 1 (O(1), zero loop): verify list _version, first & last comp types
             if (count == 0)
             {
                 return sched;
             }
+            Type[] expTypes = sched.ExpectedCompTypes;
             if (!_hasExtInitializeComps &&
                 FieldAccess.ThingCompListVersion(rawComps) == count &&
-                ReferenceEquals(FieldAccess.ThingWithCompsByTypeLast(instance), rawComps[count - 1]))
+                ReferenceEquals(FieldAccess.ThingWithCompsByTypeLast(instance), rawComps[count - 1]) &&
+                ReferenceEquals(rawComps[0]?.GetType(), expTypes[0]) &&
+                (count <= 2 || ReferenceEquals(rawComps[count >> 1]?.GetType(), expTypes[count >> 1])))
             {
                 return sched;
             }
 
             // Tier 2 (fallback when _version != count or _hasExtInitializeComps or compsByTypeLast differs):
-            Type[] expTypes = sched.ExpectedCompTypes;
+            bool allMatch = true;
             for (int i = 0; i < expTypes.Length; i++)
             {
                 if (!ReferenceEquals(rawComps[i]?.GetType(), expTypes[i]))
                 {
-                    return null;
+                    allMatch = false;
+                    break;
                 }
             }
-            return sched;
+            if (allMatch)
+            {
+                return sched;
+            }
+            return GetOrBuildRuntimeSchedule(def, instType, rawComps, count);
         }
 
-        return BuildCanonicalScheduleCold(def, defIdx, hash, instType, rawComps, count);
+        return BuildCanonicalScheduleCold(def, defIdx, hash, instType, rawComps, count)
+               ?? GetOrBuildRuntimeSchedule(def, instType, rawComps, count);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static DefCompSchedule GetOrBuildRuntimeSchedule(ThingDef def, Type instType, List<ThingComp> rawComps, int count)
+    {
+        if (rawComps == null || count <= 0) return null;
+        int curVer = FieldAccess.ThingCompListVersion(rawComps);
+        if (RuntimeCompSchedules.TryGetValue(rawComps, out RuntimeCompListSchedule box))
+        {
+            DefCompSchedule cached = box.Schedule;
+            if (cached != null && box.SyncedVersion == curVer && cached.ExpectedCompCount == count && ReferenceEquals(cached.InstanceType, instType))
+            {
+                return cached;
+            }
+        }
+        else
+        {
+            box = RuntimeCompSchedules.GetOrCreateValue(rawComps);
+        }
+        var tickIdx = new List<int>(count);
+        var intervalIdx = new List<int>(count);
+        for (int i = 0; i < count; i++)
+        {
+            ThingComp rc = rawComps[i];
+            if (rc == null) return null;
+            Type ct = rc.GetType();
+            if (DoesCompOverrideTick(ct)) tickIdx.Add(i);
+            if (DoesCompOverrideTickInterval(ct)) intervalIdx.Add(i);
+        }
+        var typeInfo = ThingTypeBaseTickInfo.GetOrAdd(instType, static t =>
+        {
+            MethodInfo m1 = t.GetMethod("Tick", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+            MethodInfo m2 = t.GetMethod("TickInterval", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(int) }, null);
+            PropertyInfo pRate = t.GetProperty(nameof(Thing.UpdateRateTicks), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            PropertyInfo pMin = t.GetProperty("MinTickIntervalRate", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            PropertyInfo pMax = t.GetProperty("MaxTickIntervalRate", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            bool b1 = m1 != null && (m1.DeclaringType == typeof(ThingWithComps) || m1.DeclaringType == typeof(Entity));
+            bool b2 = m2 != null && (m2.DeclaringType == typeof(ThingWithComps) || m2.DeclaringType == typeof(Entity));
+            bool bRate = pRate?.GetMethod != null && pRate.GetMethod.DeclaringType == typeof(Thing);
+            Type minDecl = pMin?.GetMethod?.DeclaringType;
+            Type maxDecl = pMax?.GetMethod?.DeclaringType;
+            bool stdMin = minDecl == typeof(Thing) || minDecl == typeof(Building);
+            bool stdMax = maxDecl == typeof(Thing);
+            int minR = minDecl == typeof(Building) ? 6 : 1;
+            int maxR = 15;
+            return (b1, b2, bRate, stdMin && stdMax, minR, maxR);
+        });
+        var built = new DefCompSchedule
+        {
+            Def = def,
+            InstanceType = instType,
+            ExpectedCompCount = count,
+            TickIndices = tickIdx.Count == 0 ? Array.Empty<int>() : tickIdx.ToArray(),
+            TickIntervalIndices = intervalIdx.Count == 0 ? Array.Empty<int>() : intervalIdx.ToArray(),
+            IsThingHolder = typeof(IThingHolder).IsAssignableFrom(instType),
+            UsesBaseThingWithCompsTick = typeInfo.baseTick,
+            UsesBaseThingWithCompsInterval = typeInfo.baseInterval,
+            UsesBaseUpdateRateTicks = typeInfo.baseRate,
+            UsesStandardIntervalClamp = typeInfo.stdClamp,
+            MinIntervalRate = typeInfo.minRate,
+            MaxIntervalRate = typeInfo.maxRate
+        };
+        box.Schedule = built;
+        System.Threading.Volatile.Write(ref box.SyncedVersion, curVer);
+        return built;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -362,15 +450,22 @@ public static class FastThingCompPatches
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_UpdateRateTickOffset")]
     private static extern int CallUpdateRateTickOffset(Thing instance);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "fullness")]
+    private static extern ref float GatherableFullnessField(RimWorld.CompHasGatherableBodyResource instance);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_GatherResourcesIntervalDays")]
+    private static extern int CallGatherResourcesIntervalDays(RimWorld.CompHasGatherableBodyResource instance);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool IsPawnCompIdleNow(ThingComp c, Pawn pawn, bool pawnSpawned)
     {
-        if (_hasExtIdlePawnCompTick) return false;
-        if (c is CompAttachBase cab)
+        if (_hasExtIdlePawnCompTick || c == null) return false;
+        Type ct = c.GetType();
+        if (ct == typeof(CompAttachBase))
         {
+            var cab = (CompAttachBase)c;
             return cab.attachments == null || cab.attachments.Count == 0;
         }
-        Type ct = c.GetType();
         if (ct == typeof(RimWorld.CompHoldingPlatformTarget))
         {
             if (!pawnSpawned)
@@ -413,9 +508,10 @@ public static class FastThingCompPatches
             if (ct == typeof(RimWorld.CompMechanoid)) return !((RimWorld.CompMechanoid)c).Deactivated;
             return false;
         }
-        if (c is RimWorld.CompHasGatherableBodyResource gbr)
+        if (ct == typeof(RimWorld.CompMilkable) || ct == typeof(RimWorld.CompShearable))
         {
-            return pawn.Faction == null || gbr.Fullness >= 1f || (c is RimWorld.CompMilkable milk && milk.Props.milkFemaleOnly && pawn.gender != Gender.Female);
+            var gbr = (RimWorld.CompHasGatherableBodyResource)c;
+            return pawn.Faction == null || gbr.Fullness >= 1f || (ct == typeof(RimWorld.CompMilkable) && ((RimWorld.CompMilkable)c).Props.milkFemaleOnly && pawn.gender != Gender.Female);
         }
         return false;
     }
@@ -423,7 +519,7 @@ public static class FastThingCompPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool IsPawnIntervalCompIdleNow(ThingComp c, Pawn pawn, bool pawnSpawned, int delta)
     {
-        if (_hasExtIdlePawnCompTickInterval) return false;
+        if (_hasExtIdlePawnCompTickInterval || c == null) return false;
         Type ct = c.GetType();
         if (ct == typeof(RimWorld.CompHunterDrone))
         {
@@ -439,23 +535,30 @@ public static class FastThingCompPatches
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsWorkerSafeGatherableComp(ThingComp c)
     {
-        if (_hasExtGatherableCompTick) return false;
+        if (_hasExtGatherableCompTick || c == null) return false;
         Type ct = c.GetType();
         return ct == typeof(RimWorld.CompShearable) || ct == typeof(RimWorld.CompMilkable);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static void TickWorkerSafeGatherableCompsInline(Pawn pawn)
+    internal static void TickWorkerSafeGatherableCompsInline(Pawn pawn, float precomputedGrowthSpeed)
     {
+        if (!pawn.Spawned || pawn.Faction == null || pawn.GetType() != typeof(Pawn)) return;
         List<ThingComp> comps = FieldAccess.ThingWithCompsList(pawn);
         if (comps == null) return;
         int count = comps.Count;
         for (int i = 0; i < count; i++)
         {
             ThingComp c = comps[i];
-            if (IsWorkerSafeGatherableComp(c))
+            if (!IsWorkerSafeGatherableComp(c)) continue;
+            if (c is RimWorld.CompMilkable milk && milk.Props.milkFemaleOnly && pawn.gender != Gender.Female) continue;
+            var gbr = (RimWorld.CompHasGatherableBodyResource)c;
+            int days = CallGatherResourcesIntervalDays(gbr);
+            if (days > 0)
             {
-                c.CompTick();
+                float step = precomputedGrowthSpeed / (60000f * days);
+                ref float full = ref GatherableFullnessField(gbr);
+                full = UnityEngine.Mathf.Clamp01(full + step);
             }
         }
     }
@@ -492,6 +595,7 @@ public static class FastThingCompPatches
         for (int i = 0; i < count; i++)
         {
             ThingComp c = comps[i];
+            if (c == null) continue;
             if (DoesCompOverrideTick(c.GetType()) && !IsPawnCompIdleNow(c, pawn, spawned))
             {
                 if (IsWorkerSafeGatherableComp(c))
@@ -630,6 +734,7 @@ public static class FastThingCompPatches
                 if ((uint)idx < (uint)comps.Count)
                 {
                     ThingComp c = comps[idx];
+                    if (c == null) continue;
                     if (asPawn != null && IsPawnCompIdleNow(c, asPawn, pawnSpawned)) continue;
                     c.CompTick();
                 }
@@ -640,6 +745,7 @@ public static class FastThingCompPatches
         for (int i = 0; i < comps.Count; i++)
         {
             ThingComp c = comps[i];
+            if (c == null) continue;
             if (DoesCompOverrideTick(c.GetType()))
             {
                 if (asPawn != null && IsPawnCompIdleNow(c, asPawn, pawnSpawned)) continue;
@@ -682,6 +788,7 @@ public static class FastThingCompPatches
         for (int i = 0; i < count; i++)
         {
             ThingComp c = comps[i];
+            if (c == null) continue;
             if (DoesCompOverrideTickInterval(c.GetType()) && !IsPawnIntervalCompIdleNow(c, pawn, pawnSpawned, delta))
             {
                 return false;
@@ -710,6 +817,7 @@ public static class FastThingCompPatches
                 if ((uint)idx < (uint)comps.Count)
                 {
                     ThingComp c = comps[idx];
+                    if (c == null) continue;
                     if (asPawn != null && IsPawnIntervalCompIdleNow(c, asPawn, pawnSpawned, delta)) continue;
                     c.CompTickInterval(delta);
                 }
@@ -720,6 +828,7 @@ public static class FastThingCompPatches
         for (int i = 0; i < comps.Count; i++)
         {
             ThingComp c = comps[i];
+            if (c == null) continue;
             if (DoesCompOverrideTickInterval(c.GetType()))
             {
                 if (asPawn != null && IsPawnIntervalCompIdleNow(c, asPawn, pawnSpawned, delta)) continue;
